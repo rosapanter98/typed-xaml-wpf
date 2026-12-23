@@ -88,6 +88,32 @@ when rolling back. Restore the previous CLI version if you updated it.
 
 An edit that waits for `Debounce` is written to its own model if the view closes or its data context changes first.
 
+### Select by nullable value in 3.2
+
+With both direct binding options enabled, the compiler can handle a
+single-select `ListBox` or non-editable `ComboBox` and its selection together.
+For example, `LoanNumbers` can contain `int` values and `LoanNumber` can be
+`int?`. Clearing the selection writes `null`.
+
+```xml
+<ListBox ItemsSource="{tx:Bind LoanNumbers}"
+         SelectedItem="{tx:Bind LoanNumber, Mode=TwoWay}" />
+<ComboBox ItemsSource="{tx:Bind Suppliers}" DisplayMemberPath="Name"
+          SelectedValuePath="Id" SelectedValue="{tx:Bind SupplierId, Mode=TwoWay}" />
+```
+
+For `SelectedValue`, use a stable, read-only or init-only key on a sealed,
+non-notifying item. The key must match the underlying type of the nullable
+property. Use one property for the key and one for the selection. The compiler
+keeps ambiguous pairs on WPF. TX0241 on `ItemsSource` includes the reason the
+selection fell back when available.
+
+Direct edits read back the value accepted by the setter. If a setter silently
+rejects or normalizes a key, the direct selector restores the accepted selection.
+WPF can leave the clicked row selected. Use ordinary `{Binding}` for both
+properties if the application depends on that behavior or changes selection
+mode through external styles or code.
+
 ### When WPF handles the binding
 
 Check [TX0241](Diagnostics.md#tx0241) for coverage per view. In 3.1 the report explains each direct or WPF decision. WPF also handles `Popup.IsOpen`, an `ItemsSource` whose selection or editable text is bound by WPF, a two-way editor with a XAML handler for the same change, such as `TextChanged`, and a two-way path through an interface or abstract class. Unnamed content inside a control that XAML defines, such as `<local:Card><TextBlock .../></local:Card>`, also uses WPF, because the content is outside the view's name scope. Give the element an `x:Name` only if that control has no XAML of its own. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates and default update triggers on derived controls. For one-way numeric text, the direct binder formats non-nullable `double`, `float` and `decimal` values, including simple formats like `StringFormat=N2`. Simple formats also work directly for `int` and `long`. A separate WPF binding observes the target’s inherited `Language` so changing it refreshes the text. For notifying models, WPF still handles composite formats, nullable formatted values, custom converters and object-valued display paths. This preserves inherited `Language`, type converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A property with its own `NameChanged` event or a registered dependency property can use WPF notifications within a checked path. For a direct text editor with a pause before writing, use `Debounce=200`.

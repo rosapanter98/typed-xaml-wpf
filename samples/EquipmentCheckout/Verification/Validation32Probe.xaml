@@ -1,0 +1,20 @@
+<UserControl x:Class="EquipmentCheckout.Verification.Validation32Probe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             xmlns:tx="urn:typed-xaml"
+             tx:Scope.DataType="local:Validation32Draft">
+    <UserControl.Resources>
+        <DataTemplate x:Key="Status" DataType="{x:Type local:Validation32Draft}">
+            <TextBlock Text="{tx:Error Borrower}" IsEnabled="{tx:Not HasError(Borrower)}" />
+        </DataTemplate>
+    </UserControl.Resources>
+    <AdornerDecorator>
+        <StackPanel>
+            <TextBox x:Name="Typed" Text="{tx:Bind Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBox x:Name="Stock" Text="{Binding Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBox x:Name="TypedOptOut" Text="{tx:Bind Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnNotifyDataErrors=False}" />
+            <TextBox x:Name="StockOptOut" Text="{Binding Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnNotifyDataErrors=False}" />
+        </StackPanel>
+    </AdornerDecorator>
+</UserControl>

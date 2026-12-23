@@ -63,6 +63,27 @@ A listener reads the selection count on each notification. Both models must
 produce 1,024 live reads and one batched read. Toolkit uses hand-written
 listeners for this fixed set of rows. The timed loops exclude setup and UI rendering.
 
+### Compare selection and validation
+
+Build the same verification sources against each local 3.x package with
+`CheckoutIncludeVerification=true` and `TypedXamlDirectBindings=true`. The sample
+also enables direct edits unless you override `TypedXamlDirectTwoWayBindings`.
+Run each executable separately in Release.
+
+```powershell
+dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-selection
+dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-validation
+```
+
+The selection probe checks the actual route for both the items and the
+selection. It compares nullable values and supplier IDs with stock WPF during
+late loading, removals, model changes, 1,000 pairs of edits and 100 reattachments.
+The validation probe checks multiple errors, worker notifications, rejected
+writes and model changes. It times 500 error-message refreshes and 2,000 edits
+per case. Compare the same validation settings. The opt-out editor deliberately
+has no native error display. Both probes use hidden windows, exclude warmup
+and report elapsed milliseconds and bytes allocated on the UI thread.
+
 ### Measure shared binding paths
 
 Use the verification build below with `TypedXamlDirectBindings=true`, then run
@@ -137,6 +158,14 @@ and seed, and keeps a log per process. Times are per-run medians in milliseconds
 ```powershell
 ./eng/Compare-CheckoutGrid.ps1 -BeforeDll $before -AfterDll $after -Variant compiled -Pairs 4 -OutputDirectory ./artifacts/paired
 ```
+
+For updates posted from another thread, set `$env:CHECKOUT_GRID_WORKER = '1'`
+before the comparison. Build both packages against the same version of the
+probe. After the normal replay, the producer changes two properties on 16
+visible rows eight times per batch. The extra 64 batches report posting time,
+dispatcher time and end-to-end latency. Worker and UI allocations are separate.
+The UI waits for each burst before draining the queue, so this measures a backlog.
+Set `$env:CHECKOUT_GRID_WORKER = $null` to return to the normal replay.
 
 The defaults for a single `grid-live` run are 250,000 rows, 256 steps and both grids. For timing comparisons run `stock` and `compiled` in separate processes with matching seeds, alternate order and use fresh log folders. For 2.10 set `CheckoutPackageVersion=2.10.2` and disable direct bindings. For 3.0 compare both values of `TypedXamlDirectBindings`. The probe checks the actual cell binding paths. The text column still uses WPF even in direct mode.
 

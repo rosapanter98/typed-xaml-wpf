@@ -17,6 +17,7 @@ if ($apps.Before -eq $apps.After) { throw 'Supply separate build outputs.' }
 $folder = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
 $previous = $env:CHECKOUT_GRID_VARIANT
 $reference = $null
+$referenceBurst = $null
 try {
     $env:CHECKOUT_GRID_VARIANT = $Variant
     for ($pair = 1; $pair -le $Pairs; $pair++) {
@@ -31,16 +32,37 @@ try {
             foreach ($key in 'Grid','Rows','Steps','Seed') {
                 if ($null -eq $run.$key -or $reference.$key -ne $run.$key) { throw "Inconsistent $key in $out." }
             }
-            [pscustomobject]@{
+            $measurements = [ordered]@{
                 Pair = $pair
                 Build = $side
+                SetterMs = $run.Setters.MedianMs
+                PumpMs = $run.UpdatePump.MedianMs
                 UpdateMs = $run.Updates.MedianMs
+                UpdateBytes = $run.Updates.UiBytesPerBatch
                 BeginMs = $run.BeginEdit.MedianMs
                 CommitMs = $run.Commit.MedianMs
                 EditMs = $run.Edits.MedianMs
                 EditBytes = $run.Edits.UiBytesPerBatch
                 PeakRows = $run.PeakRealized
             }
+            if ($env:CHECKOUT_GRID_WORKER -eq '1') {
+                $bursts = @($lines | Where-Object { $_ -like 'GRID-WORKER *' })
+                if ($bursts.Count -ne 1) { throw "Expected one worker measurement in $out." }
+                $burst = $bursts[0].Substring('GRID-WORKER '.Length) | ConvertFrom-Json
+                if ($burst.Grid -ne $run.Grid -or !$burst.Changes -or !$burst.Updates.Count) {
+                    throw "Unexpected worker workload in $out."
+                }
+                if (!$referenceBurst) { $referenceBurst = $burst }
+                if ($burst.Changes -ne $referenceBurst.Changes -or $burst.Updates.Count -ne $referenceBurst.Updates.Count) {
+                    throw "Inconsistent worker workload in $out."
+                }
+                $measurements.WorkerSetterMs = $burst.Setters.MedianMs
+                $measurements.WorkerPumpMs = $burst.Pump.MedianMs
+                $measurements.WorkerTotalMs = $burst.Updates.MedianMs
+                $measurements.WorkerBytes = $burst.Setters.WorkerBytesPerBatch
+                $measurements.WorkerUiBytes = $burst.Updates.UiBytesPerBatch
+            }
+            [pscustomobject]$measurements
         }
     }
 }

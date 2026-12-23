@@ -73,10 +73,66 @@ internal static partial class GridStress
         using var host = new HeadlessWindow(grid, 640, 800);
         // Keep sort, filter, validation, and forced collections out of the timing samples.
         var result = Replay(grid, rows, steps, seed);
+        if (Environment.GetEnvironmentVariable("CHECKOUT_GRID_WORKER") == "1")
+            MeasureWorker(grid, rows);
         await RaceRecyclingAsync(grid, rows);
         ExerciseLiveEdits(grid, rows);
         await ExerciseLiveLifetimeAsync(grid, rows);
         Console.WriteLine("GRID " + JsonSerializer.Serialize(result));
+    }
+
+    // Keep the dispatcher busy until the producer finishes a burst. This separates
+    // notification posting from draining the queue and updating visible controls.
+    private static void MeasureWorker(DataGrid grid, ObservableCollection<CheckoutDraft> rows)
+    {
+        const int ticks = 8;
+        var scroll = BindingSmoke.FindChild<DataGridRowsPresenter>(grid)!;
+        scroll.SetVerticalOffset(0);
+        grid.UpdateLayout();
+        HeadlessWindow.Pump();
+        var visible = rows.Take(HotRows).ToArray();
+        var setters = new Samples();
+        var pump = new Samples();
+        var total = new Samples();
+        var equipment = new string[ticks * HotRows];
+        var names = new string[ticks * HotRows];
+        for (int batch = -Warmup; batch < 64; batch++)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                equipment[i] = $"Tool {i} tick {batch}";
+                names[i] = $"Borrower {i} tick {batch}";
+            }
+            var start = Sample.Start();
+            var worker = Task.Run(() =>
+            {
+                var begin = Sample.Start();
+                for (int i = 0; i < names.Length; i++)
+                {
+                    visible[i % HotRows].Equipment = equipment[i];
+                    visible[i % HotRows].Borrower = names[i];
+                }
+                return (begin, end: Sample.Start());
+            }).GetAwaiter().GetResult();
+            var written = Sample.Start();
+            // WPF can split worker notifications across several ContextIdle callbacks.
+            // Wait below that priority so all three routes include the final UI transfer.
+            grid.Dispatcher.Invoke(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            if (batch >= 0)
+            {
+                var done = Sample.Start();
+                setters.Add(worker.begin, worker.end);
+                pump.Add(written, done);
+                total.Add(start, done);
+            }
+            for (int j = 0; j < HotRows; j++)
+                CheckLiveRow(grid, Realized(grid, j), visible[j]);
+        }
+        Console.WriteLine("GRID-WORKER " + JsonSerializer.Serialize(new
+        {
+            Grid = GridName(grid), Changes = ticks * HotRows * 2,
+            Setters = setters.Summary(worker: true), Pump = pump.Summary(), Updates = total.Summary()
+        }));
     }
 
     private static TextBox BorrowerEditor(DataGridColumn column, DataGridRow row) =>
@@ -153,6 +209,7 @@ internal static partial class GridStress
         var nearby = new Samples();
         var jump = new Samples();
         var update = new Samples();
+        var updatePump = new Samples();
         var setters = new Samples();
         var edit = new Samples();
         var begin = new Samples();
@@ -212,7 +269,9 @@ internal static partial class GridStress
             HeadlessWindow.Pump();
             if (i >= 0)
             {
-                update.Add(start);
+                var done = Sample.Start();
+                update.Add(start, done);
+                updatePump.Add(written, done);
                 setters.Add(start, written);
             }
             for (int j = 0; j < HotRows; j++)
@@ -258,7 +317,7 @@ internal static partial class GridStress
             WeakEventMemory = AppContext.TryGetSwitch("Switch.MS.Internal.EnableWeakEventMemoryImprovements", out var memory) && memory,
             CleanupScheduling = AppContext.TryGetSwitch("Switch.MS.Internal.EnableCleanupSchedulingImprovements", out var scheduling) && scheduling,
             Reused = reused, Nearby = nearby.Summary(), Jump = jump.Summary(),
-            Setters = setters.Summary(), Updates = update.Summary(), Edits = edit.Summary(),
+            Setters = setters.Summary(), UpdatePump = updatePump.Summary(), Updates = update.Summary(), Edits = edit.Summary(),
             BeginEdit = begin.Summary(), BeginCall = open.Summary(), BeginPump = beginPump.Summary(),
             Input = input.Summary(), Commit = commit.Summary(),
             CommitCall = rowCommit.Summary(), CommitPump = settle.Summary()
@@ -284,12 +343,15 @@ internal static partial class GridStress
             milliseconds.Add(elapsed);
         }
 
-        internal object Summary()
+        internal object Summary(bool worker = false)
         {
             milliseconds.Sort();
             int n = milliseconds.Count;
-            return new { Count = n, MedianMs = (milliseconds[(n - 1) / 2] + milliseconds[n / 2]) / 2,
-                P95Ms = milliseconds[(int)Math.Ceiling(n * 0.95) - 1], UiBytesPerBatch = bytes / n };
+            double median = (milliseconds[(n - 1) / 2] + milliseconds[n / 2]) / 2;
+            double p95 = milliseconds[(int)Math.Ceiling(n * 0.95) - 1];
+            return worker
+                ? new { Count = n, MedianMs = median, P95Ms = p95, WorkerBytesPerBatch = bytes / n }
+                : new { Count = n, MedianMs = median, P95Ms = p95, UiBytesPerBatch = bytes / n };
         }
     }
 }

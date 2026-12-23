@@ -306,6 +306,17 @@ public sealed partial class DirectBindingTests
         });
     }
 
+    [Theory]
+    [InlineData("""ItemsSource="{Bind Names}" SelectedItem="{Bind Choice}" """)]
+    [InlineData("""SelectedItem="{Bind Choice}" ItemsSource="{Bind Names}" """)]
+    public void ItemsSource_reports_why_selection_needs_Wpf(string attributes)
+    {
+        var fixture = PrepareEdge($"""<ListBox {attributes} SelectionChanged="OnChanged" />""", report: true);
+        Assert.Contains(fixture.Result.Diagnostics, item => item.Id == "TX0241" &&
+            item.Message.Contains("[selection-pair]", StringComparison.Ordinal) &&
+            item.Message.Contains("SelectionChanged handler", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ItemsSource_respects_only_selection_styles_compatible_with_each_control()
     {

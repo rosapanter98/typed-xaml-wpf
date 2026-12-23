@@ -439,6 +439,16 @@ until direct editing is enabled. A binding using a custom converter still
 reports `[converter]`. Keep WPF when you depend on its conversion or
 validation behavior.
 
+For a list, check both decisions. If the selection reports
+`[selection-items-source]`, read the `ItemsSource` decision. A
+`[selection-pair]` message includes the underlying cause when known,
+such as a `SelectionChanged` handler that expects the source to have
+been updated already. See [nullable selection](Upgrade3.md#select-by-nullable-value-in-32).
+
+`[notify-data-errors]` means WPF owns the live validation state. Retain
+that binding if the form needs error adorners, cancellation or the
+`BindingExpression` associated with a validation error.
+
 Hover a typed binding in Visual Studio or run
 [`dotnet typed-xaml fix App.csproj --json`](Migration.md#preview-and-verify-binding-repairs)
 to inspect the same decisions.

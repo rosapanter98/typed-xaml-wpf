@@ -73,6 +73,16 @@ internal static class Program
             return 0;
         }
 #endif
+        if (args is ["--benchmark-selection"])
+        {
+            Selection32Probe.Measure();
+            return 0;
+        }
+        if (args is ["--benchmark-validation"])
+        {
+            Validation32Probe.Measure();
+            return 0;
+        }
         if (args is ["--benchmark-shared-paths"])
         {
             SharedPathProbe.Measure();

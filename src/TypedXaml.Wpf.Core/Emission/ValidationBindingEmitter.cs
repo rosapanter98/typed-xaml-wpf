@@ -144,7 +144,11 @@ internal static class ValidationBindingEmitter
                         if (values != null && values.Length > 2 && values[2] is global::System.Windows.DependencyObject target)
                         {
                             if (model != null)
-                                observation = targets.GetValue(target, Observe);
+                            {
+                                // Avoid allocating a factory delegate on every validation refresh.
+                                if (!targets.TryGetValue(target, out observation))
+                                    observation = targets.GetValue(target, Observe);
+                            }
                             else if (targets.TryGetValue(target, out observation))
                                 observation.SetSource(null);
                         }
@@ -214,6 +218,7 @@ internal static class ValidationBindingEmitter
                         private readonly Observer<TModel> owner;
                         private readonly global::System.WeakReference<global::System.Windows.DependencyObject> target;
                         private readonly object refreshLock = new object();
+                        private readonly global::System.WeakReference<Observation> weakSelf;
                         private volatile global::System.WeakReference<TModel> source;
                         private RevisionSignal pending;
                         private RevisionSignal ready;
@@ -225,6 +230,7 @@ internal static class ValidationBindingEmitter
                             this.owner = owner;
                             this.target = new global::System.WeakReference<global::System.Windows.DependencyObject>(target);
                             DuringRead = RouteNotification;
+                            weakSelf = new global::System.WeakReference<Observation>(this);
                         }
 
                         internal ReadState EnterRead(TModel model, Pulse notice)
@@ -282,7 +288,13 @@ internal static class ValidationBindingEmitter
                                 }
                                 next = pending = new RevisionSignal(owner.Address, histories);
                             }
-                            var observation = new global::System.WeakReference<Observation>(this);
+                            Post(dispatcher, next, weakSelf);
+                        }
+
+                        // Keep queued callbacks weak. Only the first change in a burst needs a closure.
+                        private static void Post(global::System.Windows.Threading.Dispatcher dispatcher,
+                            RevisionSignal next, global::System.WeakReference<Observation> observation)
+                        {
                             var operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
                                 new global::System.Action(() =>
                                 {
@@ -292,8 +304,9 @@ internal static class ValidationBindingEmitter
                             {
                                 if (observation.TryGetTarget(out var owner)) owner.Cancel(next);
                             };
-                            if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                                Cancel(next);
+                            if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted &&
+                                observation.TryGetTarget(out var current))
+                                current.Cancel(next);
                         }
 
                         private void Publish(RevisionSignal next)

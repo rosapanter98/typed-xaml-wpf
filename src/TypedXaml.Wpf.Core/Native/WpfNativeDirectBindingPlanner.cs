@@ -14,7 +14,7 @@ using TypedXaml.Wpf.Core.Parsing;
 namespace TypedXaml.Wpf.Core.Native;
 
 /// <summary>Plans eligible OneWay/OneTime/TwoWay typed bindings (including DataTemplates) for zero-boxing direct C# assignment.</summary>
-internal sealed class WpfNativeDirectBindingPlanner
+internal sealed partial class WpfNativeDirectBindingPlanner
 {
     private static readonly XNamespace Xaml = WpfXmlNamespaces.Xaml;
     private static readonly XNamespace Presentation = WpfXmlNamespaces.Presentation;
@@ -225,8 +225,11 @@ internal sealed class WpfNativeDirectBindingPlanner
                 var selection = node.PropertyAssignments.FirstOrDefault(a => a.PropertyName == name && a.XmlNamespace.Length == 0);
                 if (selection is null || !TryPlanBinding(node, targetOwner, selection, context, inControlTemplate, inOtherDeferredScope, probeSelection: true))
                 {
-                    rejection = null;
-                    return Reject("selection-pair", "The list and its " + name + " must use the same binding engine.");
+                    // Selection itself may report only that ItemsSource fell back. Keep the cause here.
+                    var message = "The list and its " + name + " must use the same binding engine.";
+                    if (rejection is { } cause) message += " " + cause.Description;
+                    rejection = new Reason("selection-pair", message, rejection?.Suggestion);
+                    return false;
                 }
             }
 
@@ -267,7 +270,7 @@ internal sealed class WpfNativeDirectBindingPlanner
         var owner = steps.Length == 1 ? sourceType : steps[steps.Length - 2].PropertyType;
         if (validateNotifyErrors && context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyDataErrorInfo") is { } errors &&
             (Implements(owner, errors) || Implements(leaf.PropertyType, errors)))
-            return Reject("notify-data-errors", "The source reports validation errors through INotifyDataErrorInfo.");
+            return Reject("notify-data-errors", "WPF listens for INotifyDataErrorInfo changes and associates Validation.Errors with the target binding.");
 
         var formatNumber = false;
         var twoWayKind = TwoWayKind.None;
@@ -291,6 +294,14 @@ internal sealed class WpfNativeDirectBindingPlanner
                 return Reject("default-trigger", "A custom control can choose its own UpdateSourceTrigger.",
                     "Set UpdateSourceTrigger explicitly to match the default of the control.");
             twoWayKind = ResolveTwoWayKind(targetOwner, targetProp, leaf.PropertyType, effectiveTrigger, debounceMs);
+            if (targetProp.Name is "SelectedItem" or "SelectedValue" &&
+                leaf.PropertyType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable &&
+                debounceMs == 0 && effectiveTrigger is null or "" or "Default" or "PropertyChanged")
+            {
+                if (steps.Length != 1 || !CanWriteNullableSelection(node, element, targetOwner, targetProp.Name, nullable.TypeArguments[0], context))
+                    return Reject("selection-type", "A nullable selection needs a matching item or read-only key on a single-select list.");
+                twoWayKind = targetProp.Name == "SelectedItem" ? TwoWayKind.SelectorSelectedItem : TwoWayKind.SelectorSelectedValue;
+            }
             // DataGrid commits its row BindingGroup before a pending text edit
             // necessarily loses focus. Explicit live writes need no such handoff.
             if ((twoWayKind == TwoWayKind.TextBoxLostFocus || debounceMs > 0) &&

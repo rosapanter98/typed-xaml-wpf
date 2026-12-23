@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Support direct two-way nullable selection on eligible single-select lists
+  and explain why paired bindings fall back to WPF.
+- Keep rejected text visible when a live setter raises a change before
+  throwing. Avoid a second read on successful single-property edits.
+- Skip unrelated worker notifications in direct single-property bindings
+  and reduce allocations when validation messages refresh.
+
 - Explain direct and WPF binding decisions in opt-in TX0241 reports, Quick Info
   and CLI JSON. Keep authored ranges when replaying unchanged pages.
 - Support direct one-way named text and length displays in simple page scopes.

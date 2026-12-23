@@ -502,9 +502,82 @@ popup. See [live checks](NativeDevelopment.md#verify-diagnostics-in-the-live-vis
 
 ## 3.2 — Cover more editing and source scenarios
 
-- Prototype direct notify-data validation on simple editors. Compare error
-  display, clearing, asynchronous errors, rejected writes and model swaps
-  against WPF. Preserve exception validation and explicit validation rules.
+### Selection, validation and the live grid
+
+The compiler chooses per binding. WPF still creates controls, selects rows,
+runs layout and owns edit transactions. The opt-in direct route generates
+C# for reads, notifications and eligible writes. Both routes can coexist
+in one window without an extra runtime assembly.
+
+- [Nullable selection](Upgrade3.md#select-by-nullable-value-in-32) can move
+  with its list onto the direct route. Unsupported pairs stay together on WPF.
+- A direct live text edit now waits for a successful setter before reading
+  the accepted value back. A synchronous notification can still refresh
+  siblings and a replacement model can still take over.
+- We tested separate validation bindings. A one-time binding missed later
+  errors. A proxy changes which binding owns an error. Validated editors
+  retain WPF's real `BindingExpression` for adorners, error lists and form
+  rollback. Explicitly opting out of notify-data validation allows a direct
+  editor but also removes that error display.
+- In .NET 11 Checkout, swapping models before a pending worker error is
+  delivered can leave the old error in both stock and typed WPF editors.
+  The settled swap passes. The generated `tx:Error` and `HasError` displays
+  reject stale notifications even during the swap.
+- Single-property observers skip unrelated worker notifications before
+  posting to the UI thread. They still post wildcard and custom event
+  arguments, preserve order and ignore retired subscriptions.
+
+### Checkout measurements for 3.2
+
+The same .NET 11 Release sample ran against local packages built from
+3.1 (`cf5ee31`) and the 3.2 changes. Controls stayed on 3.0.0. Stock WPF
+uses ordinary bindings in the same sample. Both typed builds opted into
+direct reads and writes. These are local measurements.
+
+[Selection and validation](../samples/EquipmentCheckout/README.md#compare-selection-and-validation)
+used four alternating processes per version, each with five measured passes
+after warmup, tiered compilation disabled. Stock ran in each process.
+
+| Median per batch | Stock WPF | 3.1 | 3.2 |
+| --- | ---: | ---: | ---: |
+| 1,000 paired selection edits | 98.92 ms | 98.52 ms | 86.41 ms |
+| UI bytes for those edits | 8,207,424 | 8,287,592 | 7,951,552 |
+| 100 list reattachments | 43.46 ms | 43.39 ms | 45.30 ms |
+| UI bytes for those reattachments | 2,844,488 | 2,914,088 | 2,998,088 |
+| 2,000 edits alternating invalid and valid text | 256.11 ms | 253.61 ms | 260.20 ms |
+| UI bytes for those validated edits | 14,686,232 | 14,814,232 | 14,814,232 |
+
+Selection improved during editing and cost more to reattach. The typed
+error text and validity display used 6.21 → 6.13 MB for 500 changes.
+Validated editing itself showed no gain.
+
+The template grid replay used 250,000 rows, seed 72931, 256 steps and 64
+edits per process, with all six orderings of the three builds. Peak realized
+rows stayed at 30. The extra worker test posted 256 changes per burst and
+waited for the resulting UI work across 64 bursts. Each cell below is
+the median of six process results.
+
+| Grid | Stock WPF | 3.1 | 3.2 |
+| --- | ---: | ---: | ---: |
+| Worker burst through UI completion | 4.56 ms | 7.38 ms | 6.20 ms |
+| Bytes on worker per burst | 27,553 | 229,280 | 124,833 |
+| Bytes on UI thread per burst | 521,858 | 598,308 | 565,459 |
+| UI update batch | 6.55 ms | 6.28 ms | 6.44 ms |
+| Edit | 4.51 ms | 4.72 ms | 4.87 ms |
+| UI bytes per edit | 146,228 | 144,023 | 144,065 |
+
+Worker bursts improved in all six pairs. Stock WPF remained faster.
+Synchronous updates were slower in four pairs. The setters measured
+1.146 → 1.150 ms and draining the dispatcher took 5.11 → 5.24 ms.
+
+Four more alternating pairs doubled the replay to 512 steps without worker
+bursts. Median edits were 4.38 → 4.35 ms. UI batches went from 5.41 to
+5.52 ms, slower in three pairs. The setter medians were 1.07 → 1.06 ms
+and dispatcher medians were 4.28 → 4.38 ms. Profile layout and dispatcher
+work before changing defaults. The synchronous regression remains open.
+
+### Remaining 3.2 investigations
+
 - Investigate `RelativeSource` for self and ancestors, including reparenting,
   templates and disconnected controls. Retain WPF when the source is ambiguous.
 - Evaluate generated calls to explicitly supplied converters and typed

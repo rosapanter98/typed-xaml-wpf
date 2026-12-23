@@ -264,7 +264,13 @@ public sealed partial class DirectBindingTests
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
         Assert.Contains("__TxDirectTemplate_", fixture.Result.PreparedXaml);
         Assert.Contains("DisconnectedSource", fixture.Result.GeneratedSource);
-        Assert.Contains("case \"Name\":", fixture.Result.GeneratedSource);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var list = Assert.IsType<ItemsControl>(view.Content);
+            var row = Assert.IsType<StackPanel>(list.ItemTemplate.LoadContent());
+            AssertQueuedCustomerName(assembly, row, Assert.IsType<TextBlock>(row.Children[0]));
+        });
     }
 
     [Fact]
@@ -294,7 +300,6 @@ public sealed partial class DirectBindingTests
 
         fixture.AssertSuccess(1);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
-        Assert.Contains("case \"Heading\":", fixture.Result.GeneratedSource);
         var (assembly, _) = EmitAssembly(fixture);
         RunOnSta(() =>
         {
@@ -304,6 +309,7 @@ public sealed partial class DirectBindingTests
                 .Replace("</UserControl>", "</local:View>");
             var view = ParseLiveView(assembly, xaml);
             var heading = Assert.IsType<TextBlock>(view.Content);
+            Assert.Null(heading.GetBindingExpression(TextBlock.TextProperty));
             Assert.Equal("Auto-Inferred", heading.Text);
             view.DataContext = new object();
             Assert.Equal("Auto-Inferred", heading.Text);
@@ -1057,7 +1063,35 @@ public sealed partial class DirectBindingTests
         fixture.AssertSuccess(2);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
         Assert.Contains("__TxDirectTemplate_", fixture.Result.PreparedXaml);
-        Assert.Contains("case \"Name\":", fixture.Result.GeneratedSource);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var tree = Assert.IsType<TreeView>(view.Content);
+            var label = Assert.IsType<TextBlock>(tree.ItemTemplate.LoadContent());
+            AssertQueuedCustomerName(assembly, label, label);
+        });
+    }
+
+    private static void AssertQueuedCustomerName(Assembly assembly, FrameworkElement row, TextBlock label)
+    {
+        dynamic customer = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.Customer", true)!)!;
+        using var host = new System.Windows.Interop.HwndSource(
+            new System.Windows.Interop.HwndSourceParameters("Live customer") { WindowStyle = 0 }) { RootVisual = row };
+        row.DataContext = customer;
+        Assert.Null(label.GetBindingExpression(TextBlock.TextProperty));
+        Assert.Equal("Ada", label.Text);
+        System.Threading.Tasks.Task.Run(() => { customer.Name = "Morgan"; }).GetAwaiter().GetResult();
+        Assert.Equal("Ada", label.Text);
+        row.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.Equal("Morgan", label.Text);
+        // WPF suppresses DataContextChanged for the recycling sentinel. Removing
+        // the presentation source must retire the queued notification independently.
+        System.Threading.Tasks.Task.Run(() => { customer.Name = "Retired"; }).GetAwaiter().GetResult();
+        row.DataContext = System.Windows.Data.BindingOperations.DisconnectedSource;
+        host.RootVisual = null;
+        Assert.Equal(0, (int)customer.SubscriberCount);
+        row.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.Equal("Morgan", label.Text);
     }
 
     [Fact]

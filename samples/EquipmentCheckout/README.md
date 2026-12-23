@@ -118,10 +118,16 @@ and allocations cover the full pass. Compare the stock label to the typed
 label with and without `TypedXamlBatchWorkerText` on a direct build.
 The ordered direct path must read every change, even while the dispatcher drains.
 
-The recycled-row probe rebinds 128 labels and sends one change to each new
-model. It reports UI allocations for rebinding and delivery separately from
-worker allocations for the first post. It repeats with detached labels to
-exercise weak subscriptions before the first load.
+The recycled-row probe rebinds 128 labels, then sends one notification per
+model. Compare named changes with `all=True`, which refreshes every property.
+It measures rebinding, the first worker post and UI delivery separately for
+mounted and never-loaded labels.
+
+The `Pending` probe binds 128 mounted labels, queues worker changes and replaces
+the models before the dispatcher runs. `first` counts UI bytes for the first
+assignment of all 128 data contexts. `paused` and `after` count old models
+still alive after forced collection before and after the dispatcher drains.
+The probe also checks that every label shows its replacement value.
 
 The separate loan probe sends 256 revisions to both a loan and its contact.
 Neither revision counter appears in the UI. The full feed publishes each of
@@ -252,6 +258,7 @@ $env:CHECKOUT_GRID_VARIANT = 'both'
 To compare two builds of the same source, point the runner at their output DLLs.
 It alternates the order of each pair, checks the grid, row count, step count
 and seed, and keeps a log per process. Times are per-run medians in milliseconds.
+Commit time includes layout of the display cell that replaces the editor.
 `EditBytes` is the mean UI thread allocation per edit. Use a fresh folder.
 
 ```powershell
@@ -291,9 +298,10 @@ All modes use a separate untimed backlog burst to count producer posts.
 `WorkerPosts` gives the total. `WorkerNormalPosts` and `WorkerIdlePosts`
 separate direct delivery from WPF's `ContextIdle` work. `WorkerLayoutUpdates`
 counts dispatcher-wide `LayoutUpdated` notifications while draining that
-burst. Older builds leave that field blank. The template probes also
-check the text seen by intervening dispatcher callbacks and verify that
-Undo cannot restore different text from a worker refresh or a previous row.
+burst. Older builds leave that field blank. The template probes check the
+text between two updates at `Normal` priority and again at `Input`, while
+the WPF display column is still pending. They also verify that Undo cannot
+restore different text from a worker refresh or a previous row.
 These checks run after timing. To test direct labels with WPF editors, build with
 `-p:TypedXamlDirectBindings=true -p:TypedXamlDirectTwoWayBindings=false`.
 Set `$env:CHECKOUT_GRID_WORKER = $null` to return to the normal replay.

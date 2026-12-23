@@ -16,11 +16,18 @@ public sealed class LayoutDraft : INotifyPropertyChanged
     public bool CanEdit { get; private set; } = true;
     public double BarWidth => CanEdit ? 120 : 60;
     internal int Reads;
+    private string borrower = "Initial";
     public string Borrower
     {
-        get { Reads++; return field; }
-        set { field = value; PropertyChanged?.Invoke(this, BorrowerChanged); }
-    } = "Initial";
+        get { Reads++; return borrower; }
+        set => Publish(value, all: false);
+    }
+
+    internal void Publish(string value, bool all)
+    {
+        borrower = value;
+        PropertyChanged?.Invoke(this, all ? All : BorrowerChanged);
+    }
 
     internal Action CaptureBorrowerChange()
     {
@@ -170,10 +177,13 @@ public partial class LayoutProbe : StackPanel
 #endif
         ReplayFeed(label, route);
         foreach (bool mounted in new[] { true, false })
+        foreach (bool all in new[] { false, true })
         {
-            MeasureRecycledRows("stock", StockCell, mounted);
-            MeasureRecycledRows(route, () => (TextBlock)template.LoadContent(), mounted);
+            MeasureRecycledRows("stock", StockCell, mounted, all);
+            MeasureRecycledRows(route, () => (TextBlock)template.LoadContent(), mounted, all);
         }
+        MeasurePendingRows("stock", StockCell);
+        MeasurePendingRows(route, () => (TextBlock)template.LoadContent());
 
         static TextBlock StockCell()
         {
@@ -236,9 +246,65 @@ public partial class LayoutProbe : StackPanel
             $"Unexpected binding or load state for {route} (mounted={mounted}).");
     }
 
+    // Hold the UI thread while a whole viewport gets recycled. The allocation
+    // counter covers just the first DataContext assignments to already mounted cells.
+    private static void MeasurePendingRows(string route, Func<TextBlock> create)
+    {
+        const int count = 128;
+        var panel = new StackPanel();
+        var dispatcher = panel.Dispatcher;
+        using var host = new HeadlessWindow(panel, 240, 320);
+        for (int pass = 0; pass <= 5; pass++)
+        {
+            panel.Children.Clear();
+            var cells = Enumerable.Range(0, count).Select(_ => create()).ToArray();
+            foreach (var cell in cells) panel.Children.Add(cell);
+            dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+
+            var (old, first, checkpoint) = QueueAndReplace(cells, route);
+            int pending = CountLive(old);
+            Require(checkpoint.Status == DispatcherOperationStatus.Pending, "The dispatcher ran during recycling.");
+            dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            int drained = CountLive(old);
+            Require(cells.All(cell => cell.Text == "Current"), "A queued notification changed a replacement cell.");
+            if (pass > 0)
+                Console.WriteLine($"Pending route={route} pass={pass} rows={count} first={first} paused={pending} after={drained}");
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static (WeakReference[], long, DispatcherOperation) QueueAndReplace(TextBlock[] cells, string route)
+        {
+            var drafts = cells.Select(_ => new LayoutDraft()).ToArray();
+            var old = drafts.Select(draft => new WeakReference(draft)).ToArray();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < cells.Length; i++) cells[i].DataContext = drafts[i];
+            long first = GC.GetAllocatedBytesForCurrentThread() - before;
+            var dispatcher = cells[0].Dispatcher;
+            dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            foreach (var cell in cells) CheckCell(cell, route, mounted: true);
+            Require(cells.All(cell => cell.Text == "Initial"), "A fresh cell did not bind.");
+
+            var checkpoint = dispatcher.InvokeAsync(static () => { }, DispatcherPriority.Normal);
+            Task.Run(() =>
+            {
+                foreach (var draft in drafts) draft.Borrower = "Retired";
+            }).GetAwaiter().GetResult();
+            foreach (var cell in cells) cell.DataContext = new LayoutDraft { Borrower = "Current" };
+            return (old, first, checkpoint);
+        }
+
+        static int CountLive(WeakReference[] old)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            return old.Count(reference => reference.IsAlive);
+        }
+    }
+
     // Isolate the first worker post per subscription from steady-state feed cost.
     // Account for the UI rebind separately so moving allocations to setup is visible.
-    private static void MeasureRecycledRows(string route, Func<TextBlock> create, bool mounted)
+    private static void MeasureRecycledRows(string route, Func<TextBlock> create, bool mounted, bool all)
     {
         const int count = 128;
         var panel = new StackPanel();
@@ -259,7 +325,7 @@ public partial class LayoutProbe : StackPanel
             long worker = Task.Run(() =>
             {
                 long start = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < count; i++) drafts[i].Borrower = names[i];
+                for (int i = 0; i < count; i++) drafts[i].Publish(names[i], all);
                 return GC.GetAllocatedBytesForCurrentThread() - start;
             }).GetAwaiter().GetResult();
             panel.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
@@ -268,7 +334,7 @@ public partial class LayoutProbe : StackPanel
                 Require(cells[i].Text == names[i] && (route != "direct" || drafts[i].Reads == 1),
                     "Recycled row missed its first update or read twice.");
             if (pass > 0)
-                Console.WriteLine($"Recycled route={route} mounted={mounted} pass={pass} rows={count} rebind={rebind} worker={worker} ui={ui}");
+                Console.WriteLine($"Recycled route={route} mounted={mounted} all={all} pass={pass} rows={count} rebind={rebind} worker={worker} ui={ui}");
         }
     }
 

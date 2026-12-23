@@ -238,14 +238,18 @@ internal static partial class GridStress
 
         Edit(visible[0], "Before worker refresh");
         var before = Read();
-        var (between, after) = Task.Run(() =>
+        var display = (TextBlock)grid.Columns[0].GetCellContent(Realized(grid, 0));
+        string beforeDisplay = display.Text;
+        var (between, after, atInput) = Task.Run(() =>
         {
             visible[0].Borrower = "First borrower";
             visible[0].Equipment = "First tool";
             var first = dispatcher.InvokeAsync(Read, DispatcherPriority.Normal);
             visible[1].Borrower = "Second borrower";
             visible[1].Equipment = "Second tool";
-            return (first, dispatcher.InvokeAsync(Read, DispatcherPriority.Normal));
+            var second = dispatcher.InvokeAsync(Read, DispatcherPriority.Normal);
+            var input = dispatcher.InvokeAsync(() => (Cells: Read(), Display: display.Text), DispatcherPriority.Input);
+            return (first, second, input);
         }).GetAwaiter().GetResult();
         dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
 
@@ -257,10 +261,12 @@ internal static partial class GridStress
             var expected = (
                 BindingOperations.IsDataBound(label, TextBlock.TextProperty) ? before[i].Borrower : visible[i].Borrower,
                 BindingOperations.IsDataBound(editor, TextBox.TextProperty) ? before[i].Equipment : visible[i].Equipment);
-            Require(between.Result[i] == (i == 0 ? expected : before[i]) && after.Result[i] == expected,
+            Require(between.Result[i] == (i == 0 ? expected : before[i]) && after.Result[i] == expected
+                && atInput.Result.Cells[i] == expected,
                 $"{GridName(grid)} delivered worker changes out of order at row {i}.");
             CheckLiveRow(grid, Realized(grid, i), visible[i]);
         }
+        Require(atInput.Result.Display == beforeDisplay, "The native column should still be pending at Input.");
         Require(!rename.CanUndo && !rename.CanRedo, "A worker refresh must clear the previous edit history.");
 
         // Reuse this exact template editor without depending on the grid's recycling order.
@@ -456,6 +462,9 @@ internal static partial class GridStress
             bool committed = grid.CommitEdit(DataGridEditingUnit.Row, true);
             var returned = Sample.Start();
             HeadlessWindow.Pump();
+            // The new display presenter can still be unmeasured after the idle callback.
+            // Include its layout in the commit time before checking the restored cell.
+            grid.UpdateLayout();
             if (i >= 0)
             {
                 var done = Sample.Start();

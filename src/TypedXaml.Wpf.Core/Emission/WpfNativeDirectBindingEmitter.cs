@@ -377,21 +377,28 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        }");
     }
 
-    private static void EmitWorkerFilter(StringBuilder sb, string indent, string observation, string field, IEnumerable<string> names)
+    // A generated binding site shares one queue across its views. Both callbacks
+    // are static, so the queue has no reference to any of those views or models.
+    private static void EmitBindingQueue(StringBuilder sb, string indent, string observation, string field,
+        string handler, IReadOnlyList<string> names)
     {
-        var properties = names.Distinct(StringComparer.Ordinal)
-            .Select(name => SymbolDisplay.FormatLiteral(name, true)).ToArray();
-        sb.Append(indent).Append("private static readonly ").Append(observation).Append(".Filter ").Append(field).Append(" = new(");
-        if (properties.Length == 1)
+        sb.Append(indent).Append("private static readonly ").Append(observation).Append(".BindingQueue ").Append(field).Append(" = new(");
+        if (names.Count == 1)
+            sb.Append(SymbolDisplay.FormatLiteral(names[0], true));
+        else
         {
-            sb.Append(properties[0]).AppendLine(");");
-            return;
+            sb.Append(names.Count).AppendLine(", static name =>");
+            sb.Append(indent).AppendLine("{");
+            sb.Append(indent).AppendLine("    switch (name)");
+            sb.Append(indent).AppendLine("    {");
+            for (int i = 0; i < names.Count; i++)
+                sb.Append(indent).Append("        case ").Append(SymbolDisplay.FormatLiteral(names[i], true))
+                    .Append(": return ").Append(i).AppendLine(";");
+            sb.Append(indent).AppendLine("        default: return -1;");
+            sb.Append(indent).AppendLine("    }");
+            sb.Append(indent).Append('}');
         }
-
-        sb.Append(properties.Length).Append(", static name => name switch { ");
-        for (int i = 0; i < properties.Length; i++)
-            sb.Append(properties[i]).Append(" => ").Append(i).Append(", ");
-        sb.AppendLine("_ => -1 });");
+        sb.Append(", ").Append(handler).AppendLine(");");
     }
 
     private const string BatchWorkerTextSymbol = "TYPEDXAML_WPF_BATCH_WORKER_TEXT";
@@ -410,10 +417,10 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.AppendLine($$"""
             internal sealed class {{name}} : global::System.Windows.IWeakEventListener
             {
-                internal readonly global::System.ComponentModel.INotifyPropertyChanged Source;
+                internal global::System.ComponentModel.INotifyPropertyChanged? Source { get; private set; }
                 private readonly global::System.Windows.Threading.Dispatcher dispatcher;
-                private volatile global::System.ComponentModel.PropertyChangedEventHandler? notify;
-                private readonly Filter filter;
+                private volatile object? target;
+                private readonly BindingQueue queue;
                 private global::System.ComponentModel.PropertyChangedEventHandler? changed;
                 private volatile global::System.Windows.Threading.DispatcherOperationCallback? deliver;
 
@@ -427,14 +434,12 @@ internal static partial class WpfNativeDirectBindingEmitter
                 private sealed class TextRefresh
                 {
                     private readonly {{name}} owner;
-                    private readonly global::System.ComponentModel.PropertyChangedEventArgs args;
                     internal int State;
                     internal readonly global::System.EventHandler Aborted;
 
-                    internal TextRefresh({{name}} owner, global::System.ComponentModel.PropertyChangedEventArgs args)
+                    internal TextRefresh({{name}} owner)
                     {
                         this.owner = owner;
-                        this.args = args;
                         Aborted = (_, _) => Retire();
                     }
 
@@ -450,19 +455,18 @@ internal static partial class WpfNativeDirectBindingEmitter
                         // A worker racing the getter must be able to schedule the next read.
                         // Only return to idle if this run has not been retired.
                         global::System.Threading.Interlocked.CompareExchange(ref text.State, 0, 1);
-                        text.owner.notify?.Invoke(text.owner, text.args);
-                        return null!;
+                        return text.owner.Deliver(0);
                     };
                 }
 
-                private void QueueText(global::System.ComponentModel.PropertyChangedEventArgs args)
+                private void QueueText()
                 {
                     while (true)
                     {
                         var current = global::System.Threading.Volatile.Read(ref refresh);
                         if (current is null)
                         {
-                            var next = new TextRefresh(this, args);
+                            var next = new TextRefresh(this);
                             current = global::System.Threading.Interlocked.CompareExchange(ref refresh, next, null) ?? next;
                         }
                         var previous = global::System.Threading.Interlocked.CompareExchange(ref current.State, 1, 0);
@@ -501,7 +505,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     internal readonly global::System.ComponentModel.PropertyChangedEventHandler Handler;
                     internal Pending({{name}} target)
                     {
-                        Source = target.Source;
+                        Source = target.Source!;
                         recipient = new(target);
                         Handler = Forward;
                     }
@@ -539,55 +543,68 @@ internal static partial class WpfNativeDirectBindingEmitter
                     }
                 }
 
-                // A generated binding site has a closed set of property names. Cache
-                // its worker callbacks by that index, never by source or event instance.
-                internal sealed class Filter
+                // WPF owns ordering, priority, cancellation and execution context. The queue
+                // shares the route for each property across all instances of this binding site.
+                // A dispatcher slot carries its own registration, never an index into a second FIFO.
+                internal sealed class BindingQueue
                 {
-                    internal readonly global::System.ComponentModel.PropertyChangedEventArgs? Single;
+                    internal const int All = -2;
+                    internal delegate void Delivery(object target, {{name}} sender, int route,
+                        global::System.ComponentModel.PropertyChangedEventArgs? args);
+                    internal readonly Delivery Apply;
+                    private readonly string? single;
                     private readonly global::System.Func<string, int>? indexOf;
                     private readonly global::System.Windows.Threading.DispatcherOperationCallback?[]? callbacks;
+                    private static readonly global::System.Windows.Threading.DispatcherOperationCallback First = static state => (({{name}})state).Deliver(0);
+                    private static readonly global::System.Windows.Threading.DispatcherOperationCallback Refresh = static state => (({{name}})state).Deliver(All);
 
-                    internal Filter(string name) => Single = new(name);
-                    internal Filter(int count, global::System.Func<string, int> indexOf)
+                    internal BindingQueue(string name, Delivery apply)
                     {
-                        this.indexOf = indexOf;
-                        callbacks = new global::System.Windows.Threading.DispatcherOperationCallback?[count];
+                        single = name;
+                        Apply = apply;
                     }
 
-                    // Publish one immutable callback per property, even if two
-                    // views receive their first update on different worker threads.
-                    internal global::System.Windows.Threading.DispatcherOperationCallback? Match(string property)
+                    internal BindingQueue(int count, global::System.Func<string, int> indexOf, Delivery apply)
                     {
-                        if (Single != null) return Single.PropertyName == property ? DeliverSingle : null;
-                        int index = indexOf!(property);
-                        if (index < 0) return null;
-                        ref var slot = ref callbacks![index];
+                        this.indexOf = indexOf;
+                        if (count > 1) callbacks = new global::System.Windows.Threading.DispatcherOperationCallback?[count - 1];
+                        Apply = apply;
+                    }
+
+                    internal int Match(string? name)
+                    {
+                        if (string.IsNullOrEmpty(name)) return All;
+                        if (single != null) return name == single ? 0 : -1;
+                        return indexOf!(name);
+                    }
+
+                    internal void Enqueue({{name}} owner, int route)
+                    {
+                        var callback = route == 0 ? First : route == All ? Refresh : ForRoute(route);
+                        owner.dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, callback, owner);
+                    }
+
+                    private global::System.Windows.Threading.DispatcherOperationCallback ForRoute(int route)
+                    {
+                        ref var slot = ref callbacks![route - 1];
                         var callback = global::System.Threading.Volatile.Read(ref slot);
                         if (callback != null) return callback;
-                        callback = Create(property);
+                        callback = Create(route);
                         return global::System.Threading.Interlocked.CompareExchange(ref slot, callback, null) ?? callback;
                     }
 
-                    private static global::System.Windows.Threading.DispatcherOperationCallback Create(string property)
-                    {
-                        var args = new global::System.ComponentModel.PropertyChangedEventArgs(property);
-                        return state =>
-                        {
-                            var owner = ({{name}})state;
-                            owner.notify?.Invoke(owner, args);
-                            return null!;
-                        };
-                    }
+                    private static global::System.Windows.Threading.DispatcherOperationCallback Create(int route) =>
+                        state => (({{name}})state).Deliver(route);
                 }
 
                 internal {{name}}(global::System.Windows.FrameworkElement view,
                     global::System.ComponentModel.INotifyPropertyChanged source,
-                    global::System.ComponentModel.PropertyChangedEventHandler notify, Filter filter)
+                    object target, BindingQueue queue)
                 {
                     Source = source;
                     dispatcher = view.Dispatcher;
-                    this.notify = notify;
-                    this.filter = filter;
+                    this.target = target;
+                    this.queue = queue;
                 }
 
                 bool global::System.Windows.IWeakEventListener.ReceiveWeakEvent(global::System.Type managerType, object sender, global::System.EventArgs e)
@@ -613,15 +630,17 @@ internal static partial class WpfNativeDirectBindingEmitter
                 // or a weak proxy, never both. Publish it after user add accessors.
                 private void Connect(global::System.ComponentModel.PropertyChangedEventHandler handler)
                 {
+                    // An add accessor can replace the model before it returns.
+                    if (Source is not { } source) return;
                     try
                     {
                         if (handler.Target is Pending link) PendingManager.Current.Add(link, this);
-                        else Source.PropertyChanged += handler;
+                        else source.PropertyChanged += handler;
                     }
                     finally
                     {
-                        changed = handler;
-                        if (notify is null) Detach();
+                        if (Source is null) Remove(source, handler);
+                        else changed = handler;
                     }
                 }
 
@@ -630,7 +649,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     if (changed?.Target is not Pending link) return;
                     changed = null;
                     PendingManager.Current.Remove(link, this);
-                    if (notify is not null) Connect(Changed);
+                    if (target is not null) Connect(Changed);
                 }
 
                 // A remove accessor may install a different binding before it returns.
@@ -643,12 +662,21 @@ internal static partial class WpfNativeDirectBindingEmitter
 
                 internal void Detach()
                 {
-                    notify = null;
-                    var handler = changed;
-                    if (handler is null) return;
+                    target = null;
+                    // A delayed dispatcher operation retains the registration. Release
+                    // the old model now, even if that operation remains inactive.
+                    if (Source is not { } source) return;
+                    Source = null;
+                    if (changed is not { } handler) return;
                     changed = null;
+                    Remove(source, handler);
+                }
+
+                private void Remove(global::System.ComponentModel.INotifyPropertyChanged source,
+                    global::System.ComponentModel.PropertyChangedEventHandler handler)
+                {
                     if (handler.Target is Pending link) PendingManager.Current.Remove(link, this);
-                    else Source.PropertyChanged -= handler;
+                    else source.PropertyChanged -= handler;
                 }
 
                 private void Changed(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)
@@ -660,49 +688,44 @@ internal static partial class WpfNativeDirectBindingEmitter
             #if {{BatchWorkerTextSymbol}}
                         if (BatchWorkerText) global::System.Threading.Interlocked.Exchange(ref refresh, null);
             #endif
-                        notify?.Invoke(this, e);
+                        DeliverRaw(e);
+                        return;
                     }
-                    else
+
+                    // A producer may have captured this handler before Detach.
+                    if (target is null) return;
+                    if (e.GetType() != typeof(global::System.ComponentModel.PropertyChangedEventArgs))
                     {
-                        // A producer may have captured this handler before Detach.
-                        // Check again on delivery for a detach racing the post.
-                        if (notify is null) return;
-                        // Only the standard event args have a known, immutable name.
-                        // An override of PropertyName must still run on the UI thread.
-                        var property = e.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs)
-                            ? e.PropertyName : null;
-                        if (!string.IsNullOrEmpty(property))
-                        {
-                            var callback = filter.Match(property);
-                            if (callback is null) return;
-            #if {{BatchWorkerTextSymbol}}
-                            if (BatchWorkerText) { QueueText(e); return; }
-            #endif
-                            dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, callback, this);
-                            return;
-                        }
+                        // A virtual PropertyName can execute user code. Read it on the UI thread.
             #if {{BatchWorkerTextSymbol}}
                         if (BatchWorkerText) global::System.Threading.Interlocked.Exchange(ref refresh, null);
             #endif
-                        // Wildcards and derived event args keep the original payload.
-                        // Concurrent first posts can create equivalent delegates.
-                        dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= Deliver, e);
+                        dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= DeliverRaw, e);
+                        return;
                     }
+
+                    int route = queue.Match(e.PropertyName);
+                    if (route == -1) return;
+            #if {{BatchWorkerTextSymbol}}
+                    if (BatchWorkerText)
+                    {
+                        if (route == 0) { QueueText(); return; }
+                        global::System.Threading.Interlocked.Exchange(ref refresh, null);
+                    }
+            #endif
+                    queue.Enqueue(this, route);
                 }
 
-                // Every post carries its original registration, even when several
-                // recycled rows use the same callback or a hook changes the priority.
-                private static readonly global::System.Windows.Threading.DispatcherOperationCallback DeliverSingle = static state =>
+                // Resolve the recipient only at delivery, so even A -> B -> A retires old work.
+                private object Deliver(int route)
                 {
-                    var owner = ({{name}})state;
-                    owner.notify?.Invoke(owner, owner.filter.Single!);
+                    if (target is { } current) queue.Apply(current, this, route, null);
                     return null!;
-                };
+                }
 
-                // Read notify on delivery so Detach retires queued work even on A -> B -> A.
-                private object Deliver(object state)
+                private object DeliverRaw(object state)
                 {
-                    notify?.Invoke(this, (global::System.ComponentModel.PropertyChangedEventArgs)state);
+                    if (target is { } current) queue.Apply(current, this, -1, (global::System.ComponentModel.PropertyChangedEventArgs)state);
                     return null!;
                 }
             }
@@ -843,8 +866,8 @@ internal static partial class WpfNativeDirectBindingEmitter
         if (hasAnyOneWay)
         {
             sb.Append(indent).Append("        private ").Append(observation).AppendLine("? inpc;");
-            sb.Append(indent).AppendLine("        private global::System.ComponentModel.PropertyChangedEventHandler? sourceChanged;");
-            EmitWorkerFilter(sb, indent + "        ", observation, "sourceFilter", observed.Select(group => group.Key));
+            EmitBindingQueue(sb, indent + "        ", observation, "sourceQueue", "OnSourcePropertyChanged",
+                observed.Select(group => group.Key).ToArray());
             sb.Append(indent).AppendLine("        private int bindVersion;");
         }
         if (hasAnyTwoWay)
@@ -989,7 +1012,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         {
             sb.Append(indent).AppendLine("            if (dataContext is global::System.ComponentModel.INotifyPropertyChanged notifier)");
             sb.Append(indent).AppendLine("            {");
-            sb.Append(indent).AppendLine("                var registration = inpc = new(view, notifier, sourceChanged ??= OnSourcePropertyChanged, sourceFilter);");
+            sb.Append(indent).AppendLine("                var registration = inpc = new(view, notifier, this, sourceQueue);");
             if (observed.Length == 1 && entries.All(CanBatchWorkerText))
             {
                 sb.AppendLine("#if " + BatchWorkerTextSymbol);
@@ -1085,28 +1108,29 @@ internal static partial class WpfNativeDirectBindingEmitter
 
         if (hasAnyOneWay)
         {
-            sb.Append(indent).AppendLine("        private void OnSourcePropertyChanged(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)");
+            sb.Append(indent).AppendLine("        private static void OnSourcePropertyChanged(object target, object sender, int route, global::System.ComponentModel.PropertyChangedEventArgs? args)");
             sb.Append(indent).AppendLine("        {");
             // PropertyName is virtual and can replace the source while it is being read.
-            sb.Append(indent).AppendLine("            var property = e.PropertyName;");
-            sb.Append(indent).AppendLine("            if (!ReferenceEquals(sender, inpc)) return;");
-            sb.Append(indent).AppendLine("            switch (property)");
+            sb.Append(indent).AppendLine("            var session = (Session)target;");
+            sb.Append(indent).AppendLine("            if (args != null) route = sourceQueue.Match(args.PropertyName);");
+            sb.Append(indent).AppendLine("            if (!ReferenceEquals(sender, session.inpc)) return;");
+            sb.Append(indent).AppendLine("            switch (route)");
             sb.Append(indent).AppendLine("            {");
-            foreach (var group in observed)
+            for (var slot = 0; slot < observed.Length; slot++)
             {
-                sb.Append(indent).Append("                case ").Append(SymbolDisplay.FormatLiteral(group.Key, true)).AppendLine(":");
+                var group = observed[slot];
+                sb.Append(indent).Append("                case ").Append(slot).AppendLine(":");
                 var first = true;
                 foreach (var item in group)
                 {
-                    if (!first) sb.Append(indent).AppendLine("                    if (!ReferenceEquals(sender, inpc)) return;");
-                    sb.Append(indent).Append("                    Update_").Append(item.Index).AppendLine("();");
+                    if (!first) sb.Append(indent).AppendLine("                    if (!ReferenceEquals(sender, session.inpc)) return;");
+                    sb.Append(indent).Append("                    session.Update_").Append(item.Index).AppendLine("();");
                     first = false;
                 }
                 sb.Append(indent).AppendLine("                    break;");
             }
-            sb.Append(indent).AppendLine("                case null:");
-            sb.Append(indent).AppendLine("                case \"\":");
-            sb.Append(indent).AppendLine("                    UpdateAll(includeOneTime: false);");
+            sb.Append(indent).Append("                case ").Append(observation).AppendLine(".BindingQueue.All:");
+            sb.Append(indent).AppendLine("                    session.UpdateAll(includeOneTime: false);");
             sb.Append(indent).AppendLine("                    break;");
             sb.Append(indent).AppendLine("            }");
             sb.Append(indent).AppendLine("        }");
@@ -1117,18 +1141,16 @@ internal static partial class WpfNativeDirectBindingEmitter
         {
             if (sharedHops?.ContainsKey(hop.FieldName) == true) continue;
             var nextProp = hop.NextProperty;
-            EmitWorkerFilter(sb, indent + "        ", observation, "_filter" + hop.FieldName, new[] { nextProp });
-            sb.Append(indent).Append("        private global::System.ComponentModel.PropertyChangedEventHandler? _notify").Append(hop.FieldName).AppendLine(";");
-            sb.Append(indent).Append("        private void OnHop_").Append(hop.EntryIndex).Append('_').Append(hop.HopIndex)
-                .AppendLine("(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)");
+            var queue = "_queue" + hop.FieldName;
+            var handler = $"OnHop_{hop.EntryIndex}_{hop.HopIndex}";
+            EmitBindingQueue(sb, indent + "        ", observation, queue, handler, new[] { nextProp });
+            sb.Append(indent).Append("        private static void ").Append(handler)
+                .AppendLine("(object target, object sender, int route, global::System.ComponentModel.PropertyChangedEventArgs? args)");
             sb.Append(indent).AppendLine("        {");
-            sb.Append(indent).AppendLine("            var property = e.PropertyName;");
-            sb.Append(indent).Append("            if (!ReferenceEquals(sender, ").Append(hop.FieldName).AppendLine(")) return;");
-            sb.Append(indent).Append("            if (string.IsNullOrEmpty(property) || property == ")
-                .Append(SymbolDisplay.FormatLiteral(nextProp, true)).AppendLine(")");
-            sb.Append(indent).AppendLine("            {");
-            sb.Append(indent).Append("                Update_").Append(hop.EntryIndex).AppendLine("();");
-            sb.Append(indent).AppendLine("            }");
+            sb.Append(indent).AppendLine("            var session = (Session)target;");
+            sb.Append(indent).Append("            if (args != null) route = ").Append(queue).AppendLine(".Match(args.PropertyName);");
+            sb.Append(indent).Append("            if (route != -1 && ReferenceEquals(sender, session.").Append(hop.FieldName).AppendLine("))");
+            sb.Append(indent).Append("                session.Update_").Append(hop.EntryIndex).AppendLine("();");
             sb.Append(indent).AppendLine("        }");
             sb.AppendLine();
         }
@@ -1461,7 +1483,6 @@ internal static partial class WpfNativeDirectBindingEmitter
             if (!entry.OneTime && !step.IsValueType)
             {
                 var field = $"_hop_{entryIndex}_{h}";
-                var handler = $"OnHop_{entryIndex}_{h}";
                 sb.Append(indent).Append("var __n").Append(h).Append(" = (object?)").Append(hopVar).AppendLine(" as global::System.ComponentModel.INotifyPropertyChanged;");
                 if (sharedHops != null && sharedHops.TryGetValue(field, out var setter))
                     sb.Append(indent).Append(setter).Append("(ref ").Append(field).Append(", __n").Append(h).AppendLine(");");
@@ -1472,8 +1493,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     sb.Append(indent).Append("    ").Append(observation).Append(".Disconnect(ref ").Append(field).AppendLine(");");
                     CheckCurrentRead("    ");
                     sb.Append(indent).Append("    ").Append(field).Append(" = __n").Append(h).Append(" is null ? null : new(view, __n").Append(h)
-                        .Append(", _notify").Append(field).Append(" ??= ").Append(handler)
-                        .Append(", _filter").Append(field).AppendLine(");");
+                        .Append(", this, _queue").Append(field).AppendLine(");");
                     sb.Append(indent).Append("    ").Append(field).AppendLine("?.Connect(view);");
                     sb.Append(indent).AppendLine("}");
                 }

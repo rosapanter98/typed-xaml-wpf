@@ -835,6 +835,20 @@ after collection by 2.31 MB before the fix, 0.58 MB after it and 0.65 MB
 with stock WPF. All 16 editors previously offered Undo after the refresh.
 None did with the fix or stock WPF.
 
+The generated queue shares property callbacks across instances and drops
+the old model when a listener detaches. Across four paired launches of the
+[worker probe](../samples/EquipmentCheckout/README.md#compare-worker-notifications),
+assigning the first data context to 128 mounted labels allocated 15,808 UI
+bytes, down from 22,976 at `a3b1534`. With notifications still pending,
+zero of the 128 replaced models survived collection, down from 128. Both
+builds released all models after delivery.
+
+Repeating the sustained workload with the UI and worker running together
+showed no clear speedup. Across two sets of six launch orders the medians
+were 1.96 ms for stock WPF, 2.80 ms before the queue change and 2.81 ms after.
+Both direct builds allocated 104,352 worker bytes per burst. In the
+untimed reference burst, both posted 256 independent callbacks.
+
 ### Remaining performance work
 
 - Profile the cost of grid editing, redundant generated code in large forms

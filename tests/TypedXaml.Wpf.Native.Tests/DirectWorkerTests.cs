@@ -17,7 +17,7 @@ public sealed partial class DirectBindingTests
             <StackPanel>
               <TextBlock x:Name="Label" Text="{Bind Title}" />
               <TextBlock x:Name="City" Text="{Bind Address.City}" />
-              <TextBlock Text="{Bind Address.Country}" />
+              <TextBlock x:Name="Country" Text="{Bind Address.Country}" />
             </StackPanel>
             """ : """<TextBlock x:Name="Label" Text="{Bind Title}" />""", """
             public sealed class TransferVm : INotifyPropertyChanged
@@ -31,7 +31,7 @@ public sealed partial class DirectBindingTests
                 public int Reads { get; private set; }
                 public string Title => (++Reads).ToString();
                 public TransferVm Address => this;
-                public string Country => "Norway";
+                public string Country { get; set; } = "Norway";
                 public string City { get; set; } = "Oslo";
                 public event PropertyChangedEventHandler? PropertyChanged;
                 public void Send(string? name) => PropertyChanged?.Invoke(this, new(name));
@@ -65,10 +65,20 @@ public sealed partial class DirectBindingTests
             if (shared)
             {
                 var city = (TextBlock)view.FindName("City");
-                Assert.Equal("Oslo", city.Text);
-                Task.Run(() => { vm.City = "Bergen"; vm.Send("City"); }).GetAwaiter().GetResult();
+                var country = (TextBlock)view.FindName("Country");
+                Assert.Equal(("Oslo", "Norway"), (city.Text, country.Text));
+                var checkpoint = Task.Run(() =>
+                {
+                    vm.City = "Gothenburg";
+                    vm.Country = "Sweden";
+                    vm.Send("City");
+                    var afterCity = dispatcher.InvokeAsync(() => (city.Text, country.Text), DispatcherPriority.Normal);
+                    vm.Send("Country");
+                    return afterCity;
+                }).GetAwaiter().GetResult();
                 dispatcher.Invoke(() => { }, DispatcherPriority.Background);
-                Assert.Equal("Bergen", city.Text);
+                Assert.Equal(("Gothenburg", "Norway"), checkpoint.Result);
+                Assert.Equal(("Gothenburg", "Sweden"), (city.Text, country.Text));
             }
 
             string? between = null;

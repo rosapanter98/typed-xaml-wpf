@@ -100,6 +100,12 @@ editor across two rows with **identical text** can also retain history.
 Use [editors created on demand](SimpleXaml.md#edit-compact-columns) when
 each row needs a fresh edit session.
 
+By default, each matching worker notification on a direct listener queues
+a separate callback at `DispatcherPriority.Normal`. A callback reads the
+current value when it runs. Two changes can therefore cause two reads of
+the same value. When a row is rebound, its old listener releases the model
+and view even if the dispatcher still has a callback queued for it.
+
 ### Batch worker text updates in 3.2 (experimental)
 
 For dashboards where only the latest value matters, opt in per project.

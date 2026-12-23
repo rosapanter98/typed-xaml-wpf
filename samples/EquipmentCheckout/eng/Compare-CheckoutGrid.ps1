@@ -73,6 +73,9 @@ try {
                 $measurements.WorkerTotalMs = $burst.Updates.MedianMs
                 $measurements.WorkerBytes = $burst.Setters.WorkerBytesPerBatch
                 $measurements.WorkerUiBytes = $burst.Updates.UiBytesPerBatch
+                if ($null -ne $burst.ProducerPosts) {
+                    $measurements.WorkerPosts = $burst.ProducerPosts.Normal + $burst.ProducerPosts.ContextIdle + $burst.ProducerPosts.Other
+                }
             }
             [pscustomobject]$measurements
         }

@@ -109,11 +109,7 @@ internal static class CheckoutLoanActionsSmoke
             "Clear needs an accessible name and must not take keyboard focus.");
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
         HeadlessWindow.Pump();
-#if CHECKOUT_DIRECT
-        bool expectsWpfBinding = stock is not null;
-#else
-        const bool expectsWpfBinding = true;
-#endif
+        bool expectsWpfBinding = stock is not null || !AppSmoke.DirectEditors;
         Require(query.Text == "" && draft.Equipment == "" &&
             BindingOperations.IsDataBound(query, TextBox.TextProperty) == expectsWpfBinding,
             "Clear must update the draft without losing its binding.");

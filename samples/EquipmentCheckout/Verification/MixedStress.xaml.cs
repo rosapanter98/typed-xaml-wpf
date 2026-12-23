@@ -187,10 +187,11 @@ public partial class MixedStress : UserControl
         static void ExpectWpf(FrameworkElement target, DependencyProperty property) =>
             Require(BindingOperations.IsDataBound(target, property), $"Expected WPF binding for {target.Name}.{property.Name}.");
 
-        ExpectDirect(view.Editor, TextBox.TextProperty);
-        ExpectDirect(view.Check, CheckBox.IsCheckedProperty);
-        ExpectDirect(view.Filter, TextBox.TextProperty);
-        ExpectDirect(view.OnBlur, TextBox.TextProperty);
+        Action<FrameworkElement, DependencyProperty> expectEditor = DirectEditors ? ExpectDirect : ExpectWpf;
+        expectEditor(view.Editor, TextBox.TextProperty);
+        expectEditor(view.Check, CheckBox.IsCheckedProperty);
+        expectEditor(view.Filter, TextBox.TextProperty);
+        expectEditor(view.OnBlur, TextBox.TextProperty);
         ExpectDirect(view.QuantityPreview, TextBlock.TextProperty);
         ExpectDirect(view.Selection, TextBlock.TextProperty);
         ExpectDirect(view.NamedEcho, TextBlock.TextProperty);

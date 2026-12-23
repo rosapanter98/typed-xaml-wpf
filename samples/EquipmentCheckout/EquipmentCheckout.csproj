@@ -107,6 +107,8 @@
     <Compile Remove="Verification\LayoutProbe.xaml.cs" />
     <Page Remove="Verification\SharedPathProbe.xaml" />
     <Compile Remove="Verification\SharedPathProbe.xaml.cs" />
+    <Page Remove="Verification\TemplatePathProbe.xaml" />
+    <Compile Remove="Verification\TemplatePathProbe.xaml.cs" />
     <Page Remove="Verification\GridStressLight.xaml" />
     <Page Remove="Verification\LoanFilterProbe.xaml" />
     <Page Remove="Verification\SwapStress*.xaml;Verification\MixedStress*.xaml" />

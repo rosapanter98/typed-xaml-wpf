@@ -662,12 +662,55 @@ faster. Synchronous updates and edits show no consistent improvement.
 
 ## 3.3 — Reduce update costs and decide on defaults
 
-- Measure sharing across independent template instances before expanding it
-  beyond adjacent readers. Reduce per-edit allocations and redundant generated
-  code in large forms and grids.
-- Evaluate the 3.2 worker text experiment with sustained feeds. Keep ordered
-  delivery as the default. Profile the extra cost of checking layout values
-  that change on every refresh before covering more target properties.
+Keep direct bindings and worker text batching opt-in. The [Checkout probes](../samples/EquipmentCheckout/README.md#compare-worker-notifications)
+use the same .NET 11 Release harness for the 3.2 baseline (`64d6b60`) and
+the candidate. Two runs reversed the order of the builds.
+
+| Workload | 3.2 allocated bytes | 3.3 allocated bytes |
+| --- | ---: | ---: |
+| 500 validation message changes, UI | 6,130,000 | 6,006,000 |
+| 128 direct listeners called after recycling, worker | 53,248 | 0 |
+| Same retired callbacks, UI | 18,008 | 1,624 |
+| Begin edit / commit, direct grid | 86,971 / 39,002 | 86,971 / 39,002 |
+
+Across six paired direct grid runs, median edit time moved from 4.36 to
+4.53 ms. Two runs favored the candidate. There is no clear edit speedup.
+
+The validation savings apply to displaying errors. Ordinary edits with
+alternating errors still allocated about 14.81 MB per 2,000 edits. The
+worker check skips already detached listeners before posting. It retains
+the delivery check for views recycled while an update is queued.
+
+With the dispatcher running, Checkout verified the final label after each
+of 64 bursts of 128 changes. Median time per burst was 0.25 ms for stock
+WPF, 0.29 ms for typed WPF, 0.74 ms for ordered direct bindings and 0.24 ms
+for batched direct bindings. Batching already existed in 3.2. It cut direct
+reads from 8,192 to 64 in this run. Intermediate reads and ordering can
+matter, and the 250,000-row grid still handled worker updates faster with
+stock WPF. Enable `TypedXamlBatchWorkerText` only for suitable displays
+and turn it off to restore ordered direct delivery.
+
+The [live grid](../samples/EquipmentCheckout/README.md#replay-a-live-virtualized-datagrid)
+also measures dispatcher posts in an untimed 256-change burst. Stock and
+typed WPF each posted once. Ordered direct bindings added 256 normal-priority
+posts. A shared queue let an intervening app callback see the second view's
+update too soon, so each direct transfer keeps its own place in the queue.
+
+Using Toolkit `[ObservableProperty]` on the Checkout draft saved 12,288
+worker bytes per burst in both stock and typed grids by reusing event args.
+This saving belongs to the sample model. Compare both builds with the same
+draft implementation.
+
+For 128 independent templates pointing at one contact, a scratch
+`PropertyChangedEventManager` prototype reduced contact listeners from
+128 to one. Both implementations performed 16,384 reads. Attachment grew
+from 88,608 to 220,848 bytes and updates went from 4.75 to 8.69 ms.
+Keep subscriptions local to each instance.
+
+### Remaining performance work
+
+- Profile the cost of grid editing, redundant generated code in large forms
+  and layout values that change on every refresh.
 - Compare UI-thread allocations, input and frame latency, startup, code size
   and build time on both the stress suite and a real application. Include
   never-mounted, loaded, detached and recycled views.

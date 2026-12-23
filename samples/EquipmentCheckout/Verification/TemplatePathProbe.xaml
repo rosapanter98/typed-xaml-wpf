@@ -1,0 +1,14 @@
+<StackPanel x:Class="EquipmentCheckout.Verification.TemplatePathProbe"
+            xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+            xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+            xmlns:tx="urn:typed-xaml">
+    <StackPanel.Resources>
+        <DataTemplate x:Key="Stock" DataType="{x:Type local:TemplateLoan}">
+            <TextBlock Text="{Binding Contact.Name, Mode=OneWay}" />
+        </DataTemplate>
+        <DataTemplate x:Key="Typed" DataType="{x:Type local:TemplateLoan}">
+            <TextBlock Text="{tx:Bind Contact.Name, Mode=OneWay}" />
+        </DataTemplate>
+    </StackPanel.Resources>
+</StackPanel>

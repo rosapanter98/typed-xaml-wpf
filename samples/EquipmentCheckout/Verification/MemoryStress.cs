@@ -31,8 +31,10 @@ internal static class MemoryStress
 
     private static async Task RunVariantAsync(bool stock, int batches)
     {
-#if CHECKOUT_DIRECT
+#if CHECKOUT_DIRECT_TWOWAY
         string variant = stock ? "stock" : "compiled-direct";
+#elif CHECKOUT_DIRECT
+        string variant = stock ? "stock" : "compiled-direct-read";
 #else
         string variant = stock ? "stock" : "compiled";
 #endif
@@ -91,7 +93,7 @@ internal static class MemoryStress
         using (var host = new HeadlessWindow(view, 520, 620))
         {
             var binding = field.GetBindingExpression(TextBox.TextProperty);
-#if CHECKOUT_DIRECT
+#if CHECKOUT_DIRECT_TWOWAY
             bool expectedRoute = stock ? binding?.ParentBinding.Path.Path == "Draft.Equipment" : binding is null;
 #else
             bool expectedRoute = binding?.ParentBinding.Path.Path == (stock ? "Draft.Equipment" : "(0).(1)");

@@ -183,7 +183,8 @@ internal static class CheckoutDefaultSmoke
         {
             var expression = BindingOperations.GetBindingExpression(target, property);
 #if CHECKOUT_DIRECT
-            if (compiled && (target == display || target == preview || target == statusPreview || target == details))
+            if (compiled && (target == display || target == preview || target == statusPreview ||
+                (target == details && AppSmoke.DirectEditors)))
             {
                 Require(expression is null, "Direct assignments should not install a WPF Binding.");
                 return;

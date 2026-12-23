@@ -88,33 +88,18 @@ internal static class ValidationBindingEmitter
                         global::System.Globalization.CultureInfo culture) => throw new global::System.NotSupportedException();
                 }
 
-                private sealed class RevisionSignal
-                {
-                    internal readonly Pulse Notice;
-                    internal global::System.Predicate<object>[] Histories;
-
-                    internal RevisionSignal(object address, global::System.Predicate<object>[] histories)
-                    {
-                        Notice = new Pulse(address);
-                        Histories = histories;
-                    }
-
-                    internal void Include(global::System.Predicate<object>[] incoming)
-                    {
-                        // An independent notification refreshes from scratch. Two existing
-                        // cascades share one read, which must be able to notify both.
-                        if (incoming.Length == 0) Histories = independent;
-                        else if (Histories.Length != 0 && !global::System.Object.ReferenceEquals(Histories, incoming))
-                            Histories = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Union(Histories, incoming));
-                    }
-                }
+                private static readonly object valid = true;
+                private static readonly object invalid = false;
+                private static readonly object visible = global::System.Windows.Visibility.Visible;
+                private static readonly object hiddenValue = global::System.Windows.Visibility.Hidden;
+                private static readonly object collapsed = global::System.Windows.Visibility.Collapsed;
 
                 private sealed class Observer<TModel> : global::System.Windows.Data.IMultiValueConverter
                     where TModel : class, global::System.ComponentModel.INotifyDataErrorInfo
                 {
                     private readonly string propertyName;
                     private readonly global::System.Type resultType;
-                    private readonly global::System.Windows.Visibility hidden;
+                    private readonly object hidden;
                     private readonly object fallback;
                     private readonly string location;
                     // WPF can share a sealed binding across style or template targets.
@@ -128,7 +113,7 @@ internal static class ValidationBindingEmitter
                     {
                         this.propertyName = propertyName;
                         this.resultType = resultType;
-                        this.hidden = hidden ? global::System.Windows.Visibility.Hidden : global::System.Windows.Visibility.Collapsed;
+                        this.hidden = hidden ? hiddenValue : collapsed;
                         this.fallback = fallback;
                         this.location = location;
                     }
@@ -164,15 +149,16 @@ internal static class ValidationBindingEmitter
                         try
                         {
                             var errors = model.GetErrors(propertyName);
-                            if (errors != null)
+                            // Arrays (including string[]) can be read without an IEnumerable enumerator.
+                            if (errors is object[] array)
+                            {
+                                foreach (var error in array)
+                                    if (error != null) return Project(error, culture);
+                            }
+                            else if (errors != null)
                             {
                                 foreach (var error in errors)
-                                {
-                                    if (error is null) continue;
-                                    if (resultType == typeof(bool)) return false;
-                                    return resultType == typeof(global::System.Windows.Visibility) ? (object)global::System.Windows.Visibility.Visible :
-                                        global::System.Convert.ToString(error, culture) ?? string.Empty;
-                                }
+                                    if (error != null) return Project(error, culture);
                             }
                             return Empty();
                         }
@@ -195,12 +181,17 @@ internal static class ValidationBindingEmitter
                         }
                     }
 
-                    private object Empty() => resultType == typeof(bool) ? (object)true :
-                        resultType == typeof(global::System.Windows.Visibility) ? (object)hidden : string.Empty;
+                    private object Project(object error, global::System.Globalization.CultureInfo culture) =>
+                        resultType == typeof(bool) ? invalid :
+                        resultType == typeof(global::System.Windows.Visibility) ? visible :
+                        global::System.Convert.ToString(error, culture) ?? string.Empty;
+
+                    private object Empty() => resultType == typeof(bool) ? valid :
+                        resultType == typeof(global::System.Windows.Visibility) ? hidden : string.Empty;
 
                     private object Unavailable() =>
                         global::System.Object.ReferenceEquals(fallback, global::System.Windows.DependencyProperty.UnsetValue)
-                            ? (resultType == typeof(bool) ? (object)false : Empty())
+                            ? (resultType == typeof(bool) ? invalid : Empty())
                             : global::System.Windows.DependencyProperty.UnsetValue;
 
                     public object[] ConvertBack(object value, global::System.Type[] targetTypes, object parameter,
@@ -286,27 +277,54 @@ internal static class ValidationBindingEmitter
                                     pending.Include(histories);
                                     return;
                                 }
-                                next = pending = new RevisionSignal(owner.Address, histories);
+                                next = pending = new RevisionSignal(owner.Address, histories, weakSelf);
                             }
-                            Post(dispatcher, next, weakSelf);
+                            next.Post(dispatcher);
                         }
 
-                        // Keep queued callbacks weak. Only the first change in a burst needs a closure.
-                        private static void Post(global::System.Windows.Threading.Dispatcher dispatcher,
-                            RevisionSignal next, global::System.WeakReference<Observation> observation)
+                        // Use the revision itself as dispatcher state. A queued refresh must not
+                        // retain its observation or publish a later revision after a source swap.
+                        private sealed class RevisionSignal
                         {
-                            var operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
-                                new global::System.Action(() =>
-                                {
-                                    if (observation.TryGetTarget(out var owner)) owner.Publish(next);
-                                }));
-                            operation.Aborted += (_, __) =>
+                            private static readonly global::System.Threading.SendOrPostCallback publish = state =>
                             {
-                                if (observation.TryGetTarget(out var owner)) owner.Cancel(next);
+                                var next = (RevisionSignal)state;
+                                if (next.observation.TryGetTarget(out var current)) current.Publish(next);
                             };
-                            if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted &&
-                                observation.TryGetTarget(out var current))
-                                current.Cancel(next);
+                            private readonly global::System.WeakReference<Observation> observation;
+                            internal readonly Pulse Notice;
+                            internal global::System.Predicate<object>[] Histories;
+
+                            internal RevisionSignal(object address, global::System.Predicate<object>[] histories,
+                                global::System.WeakReference<Observation> observation)
+                            {
+                                Notice = new Pulse(address);
+                                Histories = histories;
+                                this.observation = observation;
+                            }
+
+                            internal void Post(global::System.Windows.Threading.Dispatcher dispatcher)
+                            {
+                                var operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
+                                    publish, this);
+                                operation.Aborted += OnAborted;
+                                if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                                    OnAborted(operation, global::System.EventArgs.Empty);
+                            }
+
+                            private void OnAborted(object sender, global::System.EventArgs args)
+                            {
+                                if (observation.TryGetTarget(out var current)) current.Cancel(this);
+                            }
+
+                            internal void Include(global::System.Predicate<object>[] incoming)
+                            {
+                                // An independent notification refreshes from scratch. Two existing
+                                // cascades share one read, which must be able to notify both.
+                                if (incoming.Length == 0) Histories = independent;
+                                else if (Histories.Length != 0 && !global::System.Object.ReferenceEquals(Histories, incoming))
+                                    Histories = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Union(Histories, incoming));
+                            }
                         }
 
                         private void Publish(RevisionSignal next)

@@ -54,7 +54,7 @@ internal static class SwapStress
             using var host = new HeadlessWindow(panel, 360, 160);
 
             var binding = search.GetBindingExpression(TextBox.TextProperty);
-#if CHECKOUT_DIRECT
+#if CHECKOUT_DIRECT_TWOWAY
             Require(stock ? binding?.ParentBinding.Delay == 100 : binding is null,
                 $"{route} delayed editor should exercise the expected binding route.");
 #else
@@ -152,7 +152,7 @@ internal static class SwapStress
                 stockRefreshes = observed;
             else
             {
-#if CHECKOUT_DIRECT
+#if CHECKOUT_DIRECT_TWOWAY
                 Require(observed == (0, false, false),
                     $"A retired direct subscription erased a fresh edit. Stock observed {stockRefreshes}.");
 #else

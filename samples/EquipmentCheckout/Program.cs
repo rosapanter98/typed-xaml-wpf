@@ -93,6 +93,11 @@ internal static class Program
             SharedPathProbe.MeasureWorker();
             return 0;
         }
+        if (args is ["--benchmark-template-paths"])
+        {
+            TemplatePathProbe.Run();
+            return 0;
+        }
         if (args is ["--benchmark-shared-paths"])
         {
             SharedPathProbe.Measure();

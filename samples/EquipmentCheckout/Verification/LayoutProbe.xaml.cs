@@ -22,6 +22,12 @@ public sealed class LayoutDraft : INotifyPropertyChanged
         set { field = value; PropertyChanged?.Invoke(this, BorrowerChanged); }
     } = "Initial";
 
+    internal Action CaptureBorrowerChange()
+    {
+        var captured = PropertyChanged ?? throw new InvalidOperationException("No attached columns.");
+        return () => captured(this, BorrowerChanged);
+    }
+
     internal void Refresh(bool canEdit)
     {
         CanEdit = canEdit;
@@ -62,6 +68,7 @@ public partial class LayoutProbe : StackPanel
         var template = (DataTemplate)view.Resources["Worker"];
         MeasureWorker(template);
         VerifyConcurrentDelivery(template);
+        MeasureRetiredFeed(template);
     }
 
     private void CheckWrites(LayoutDraft draft)
@@ -138,6 +145,95 @@ public partial class LayoutProbe : StackPanel
         Require(label.Text == "Confirmed" && draft.Reads is > 0 and <= 8193,
             "A concurrent update was lost or delivered more than once.");
         Console.WriteLine($"Concurrent notifications=8193 reads={draft.Reads} final={label.Text}");
+    }
+
+    // Unlike the blocked backlog, race each burst with a running UI dispatcher.
+    // A low-priority checkpoint lets WPF finish pending transfers before we verify it.
+    internal static void MeasureFeed()
+    {
+        var template = (DataTemplate)new LayoutProbe().Resources["Worker"];
+        var stock = new TextBlock();
+        stock.SetBinding(TextBlock.TextProperty, new Binding(nameof(LayoutDraft.Borrower)));
+        ReplayFeed(stock, "stock");
+        var label = (TextBlock)template.LoadContent();
+        ReplayFeed(label, BindingOperations.IsDataBound(label, TextBlock.TextProperty) ? "compiled" : "direct");
+
+        static void ReplayFeed(TextBlock label, string route)
+        {
+            const int bursts = 64, size = 128;
+            var names = Enumerable.Range(0, bursts * size).Select(i => $"Borrower {i}").ToArray();
+            var draft = new LayoutDraft();
+            label.DataContext = draft;
+            using var host = new HeadlessWindow(label, 240, 40);
+            var dispatcher = label.Dispatcher;
+            for (int pass = 0; pass <= 3; pass++)
+            {
+                var frame = new DispatcherFrame();
+                var times = new double[bursts];
+                draft.Reads = 0;
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                var producer = Task.Run(() =>
+                {
+                    try
+                    {
+                        var bytes = GC.GetAllocatedBytesForCurrentThread();
+                        for (int i = 0; i < bursts; i++)
+                        {
+                            var start = Stopwatch.GetTimestamp();
+                            for (int j = 0; j < size; j++)
+                                draft.Borrower = names[i * size + j];
+                            var displayed = dispatcher.Invoke(() => label.Text, DispatcherPriority.ApplicationIdle);
+                            times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                            Require(displayed == names[(i + 1) * size - 1], "Feed missed the final value of a burst.");
+                        }
+                        return GC.GetAllocatedBytesForCurrentThread() - bytes;
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeAsync(() => frame.Continue = false, DispatcherPriority.ApplicationIdle);
+                    }
+                });
+                Dispatcher.PushFrame(frame);
+                var worker = producer.GetAwaiter().GetResult();
+                var ui = GC.GetAllocatedBytesForCurrentThread() - before;
+                Array.Sort(times);
+                if (pass > 0)
+                    Console.WriteLine(FormattableString.Invariant($"Stream route={route} pass={pass} bursts={bursts} size={size} reads={draft.Reads} median_ms={times[bursts / 2]:F3} p95_ms={times[(int)(bursts * 0.95)]:F3} worker={worker} ui={ui}"));
+            }
+        }
+    }
+
+    // The feed can capture the invocation list before the grid recycles its rows.
+    private static void MeasureRetiredFeed(DataTemplate template)
+    {
+        const int count = 128;
+        var panel = new StackPanel();
+        for (int i = 0; i < count; i++) panel.Children.Add((TextBlock)template.LoadContent());
+        using var host = new HeadlessWindow(panel, 240, 320);
+        var dispatcher = panel.Dispatcher;
+        for (int pass = 0; pass <= 5; pass++)
+        {
+            var retired = new LayoutDraft { Borrower = "Retired" };
+            var current = new LayoutDraft { Borrower = "Current" };
+            panel.DataContext = retired;
+            HeadlessWindow.Pump();
+            var captured = retired.CaptureBorrowerChange();
+            panel.DataContext = current;
+            HeadlessWindow.Pump();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            long worker = Task.Run(() =>
+            {
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                captured();
+                return GC.GetAllocatedBytesForCurrentThread() - start;
+            }).GetAwaiter().GetResult();
+            dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            long ui = GC.GetAllocatedBytesForCurrentThread() - before;
+            Require(panel.Children.OfType<TextBlock>().All(label => label.Text == "Current"),
+                "A captured worker notification overwrote a recycled label.");
+            if (pass > 0)
+                Console.WriteLine($"Retired pass={pass} labels={count} worker={worker} ui={ui}");
+        }
     }
 
     private static void MeasureWorker(DataTemplate template)

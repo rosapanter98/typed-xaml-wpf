@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace EquipmentCheckout.Verification;
 
@@ -96,28 +97,21 @@ internal static partial class GridStress
         var total = new Samples();
         var equipment = new string[ticks * HotRows];
         var names = new string[ticks * HotRows];
-        for (int batch = -Warmup; batch < 64; batch++)
+        const int bursts = 64;
+        for (int batch = -Warmup; batch < bursts; batch++)
         {
-            for (int i = 0; i < names.Length; i++)
-            {
-                equipment[i] = $"Tool {i} tick {batch}";
-                names[i] = $"Borrower {i} tick {batch}";
-            }
+            PrepareBurst(batch);
             var start = Sample.Start();
             var worker = Task.Run(() =>
             {
                 var begin = Sample.Start();
-                for (int i = 0; i < names.Length; i++)
-                {
-                    visible[i % HotRows].Equipment = equipment[i];
-                    visible[i % HotRows].Borrower = names[i];
-                }
+                Publish();
                 return (begin, end: Sample.Start());
             }).GetAwaiter().GetResult();
             var written = Sample.Start();
             // WPF can split worker notifications across several ContextIdle callbacks.
             // Wait below that priority so all three routes include the final UI transfer.
-            grid.Dispatcher.Invoke(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
             if (batch >= 0)
             {
                 var done = Sample.Start();
@@ -128,11 +122,57 @@ internal static partial class GridStress
             for (int j = 0; j < HotRows; j++)
                 CheckLiveRow(grid, Realized(grid, j), visible[j]);
         }
+        // Count one extra burst after timing. Installing a dispatcher hook changes
+        // the cost of every post, even when the handler just increments a counter.
+        PrepareBurst(bursts);
+        var hooks = grid.Dispatcher.Hooks;
+        var posts = Task.Run(() =>
+        {
+            int producer = Environment.CurrentManagedThreadId;
+            int normal = 0, contextIdle = 0, other = 0;
+            void Posted(object? sender, DispatcherHookEventArgs e)
+            {
+                if (Environment.CurrentManagedThreadId != producer) return;
+                switch (e.Operation.Priority)
+                {
+                    case DispatcherPriority.Normal: normal++; break;
+                    case DispatcherPriority.ContextIdle: contextIdle++; break;
+                    default: other++; break;
+                }
+            }
+
+            hooks.OperationPosted += Posted;
+            try { Publish(); }
+            finally { hooks.OperationPosted -= Posted; }
+            return new { Normal = normal, ContextIdle = contextIdle, Other = other };
+        }).GetAwaiter().GetResult();
+        grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+        for (int j = 0; j < HotRows; j++)
+            CheckLiveRow(grid, Realized(grid, j), visible[j]);
+
         Console.WriteLine("GRID-WORKER " + JsonSerializer.Serialize(new
         {
-            Grid = GridName(grid), Changes = ticks * HotRows * 2,
+            Grid = GridName(grid), Changes = ticks * HotRows * 2, ProducerPosts = posts,
             Setters = setters.Summary(worker: true), Pump = pump.Summary(), Updates = total.Summary()
         }));
+
+        void PrepareBurst(int batch)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                equipment[i] = $"Tool {i} tick {batch}";
+                names[i] = $"Borrower {i} tick {batch}";
+            }
+        }
+
+        void Publish()
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                visible[i % HotRows].Equipment = equipment[i];
+                visible[i % HotRows].Borrower = names[i];
+            }
+        }
     }
 
     private static TextBox BorrowerEditor(DataGridColumn column, DataGridRow row) =>

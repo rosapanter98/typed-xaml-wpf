@@ -80,9 +80,10 @@ selection. It compares nullable values and supplier IDs with stock WPF during
 late loading, removals, model changes, 1,000 pairs of edits and 100 reattachments.
 The validation probe checks multiple errors, worker notifications, rejected
 writes and model changes. It times 500 error-message refreshes and 2,000 edits
-per case. Compare the same validation settings. The opt-out editor deliberately
-has no native error display. Both probes use hidden windows, exclude warmup
-and report elapsed milliseconds and bytes allocated on the UI thread.
+per case. The edit timings alternate which editor runs first over six measured
+passes after warmup. Compare the same validation settings. The opt-out editor
+deliberately has no native error display. Both probes use hidden windows and
+report elapsed milliseconds and bytes allocated on the UI thread.
 
 ### Measure layout and worker text
 
@@ -98,7 +99,9 @@ test holds the UI thread until a worker finishes 1,024 notifications and
 checks the final label. This measures a backlog. Live producers may see
 several refreshes while the UI drains their updates. A separate untimed
 check lets two producers publish while the UI drains and verifies the
-last value after both finish.
+last value after both finish. The retired-listener probe captures 128
+handlers, replaces the data context and fires the captured event on a worker.
+It checks that the recycled labels still show the new borrower.
 
 ### Compare worker notifications
 
@@ -109,12 +112,17 @@ Run this in a Release verification build. Compare the same sources with
 dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-worker-paths
 ```
 
-Each pass sends 256 revisions to both a loan and its contact. Neither
-revision counter appears in the UI. The full feed also publishes each of
+The stream probe runs 64 bursts of 128 changes with the dispatcher active.
+It checks the final text after each burst. Times are per burst, while reads
+and allocations cover the full pass. Compare the stock label to the typed
+label with and without `TypedXamlBatchWorkerText` on a direct build.
+
+The separate loan probe sends 256 revisions to both a loan and its contact.
+Neither revision counter appears in the UI. The full feed publishes each of
 256 contact names. In snapshot mode the producer publishes only the final
 name. This is an explicit change to the input stream. Use it only when
 intermediate values have no meaning to the other subscribers. Both modes
-verify the final text on two controls and report worker and UI bytes separately.
+verify both names and the derived city, then report worker and UI bytes.
 
 ### Measure shared binding paths
 
@@ -131,6 +139,17 @@ changes after swapping back, nulls, reentrant updates and detachment.
 Discard the first timing for each layout as warmup.
 Use the same command on 3.0.0 and the candidate. Set `TypedXamlDirectBindings=false`
 to measure the typed WPF path. No database is needed.
+
+### Compare independent template instances
+
+```powershell
+dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-template-paths
+```
+
+The verification build loads 128 instances sharing a row, sharing only a
+contact or using independent sources. Compare attachment bytes, listener
+counts, getter reads and update costs over 128 rounds. It also recycles
+alternate instances and checks that detached direct listeners are removed.
 
 ### Stress the editor on a private desktop
 
@@ -197,6 +216,10 @@ probe. After the normal replay, the producer changes two properties on 16
 visible rows eight times per batch. The extra 64 batches report posting time,
 dispatcher time and end-to-end latency. Worker and UI allocations are separate.
 The UI waits for each burst before draining the queue, so this measures a backlog.
+A separate untimed burst counts dispatcher posts from the producer thread.
+`WorkerPosts` gives the total. The `GRID-WORKER` log splits `ProducerPosts` by
+priority. To test direct labels with WPF editors, build with
+`-p:TypedXamlDirectBindings=true -p:TypedXamlDirectTwoWayBindings=false`.
 Set `$env:CHECKOUT_GRID_WORKER = $null` to return to the normal replay.
 
 For a separate layout investigation, set `$env:CHECKOUT_GRID_LAYOUT = '1'`

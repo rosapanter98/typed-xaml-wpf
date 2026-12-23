@@ -170,7 +170,8 @@ internal static partial class GridStress
         CheckoutDraft item, string path, bool template = true)
     {
 #if CHECKOUT_DIRECT
-        if (grid is GridStressTyped && template)
+        // The display can use direct transfers while the editor still uses WPF.
+        if (grid is GridStressTyped && template && (target is TextBlock || AppSmoke.DirectEditors))
         {
             Require(!BindingOperations.IsDataBound(target, property), $"Expected direct template assignment for {path}.");
             return;

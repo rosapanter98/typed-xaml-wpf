@@ -363,7 +363,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             {
                 internal readonly global::System.ComponentModel.INotifyPropertyChanged Source;
                 private readonly global::System.Windows.Threading.Dispatcher dispatcher;
-                private global::System.ComponentModel.PropertyChangedEventHandler? notify;
+                private volatile global::System.ComponentModel.PropertyChangedEventHandler? notify;
                 private readonly global::System.Predicate<string>? observes;
                 private global::System.ComponentModel.PropertyChangedEventHandler? changed;
                 private Pending? pending;
@@ -378,18 +378,33 @@ internal static partial class WpfNativeDirectBindingEmitter
                 // State: 0 = idle, 1 = queued, 2 = retired (never resurrected).
                 private sealed class TextRefresh
                 {
-                    internal readonly global::System.ComponentModel.PropertyChangedEventArgs Args;
+                    private readonly {{name}} owner;
+                    private readonly global::System.ComponentModel.PropertyChangedEventArgs args;
                     internal int State;
                     internal readonly global::System.EventHandler Aborted;
+
                     internal TextRefresh({{name}} owner, global::System.ComponentModel.PropertyChangedEventArgs args)
                     {
-                        Args = args;
-                        Aborted = (_, _) =>
-                        {
-                            global::System.Threading.Interlocked.Exchange(ref State, 2);
-                            global::System.Threading.Interlocked.CompareExchange(ref owner.refresh, null, this);
-                        };
+                        this.owner = owner;
+                        this.args = args;
+                        Aborted = (_, _) => Retire();
                     }
+
+                    internal void Retire()
+                    {
+                        global::System.Threading.Interlocked.Exchange(ref State, 2);
+                        global::System.Threading.Interlocked.CompareExchange(ref owner.refresh, null, this);
+                    }
+
+                    internal static readonly global::System.Windows.Threading.DispatcherOperationCallback Deliver = static state =>
+                    {
+                        var text = (TextRefresh)state;
+                        // A worker racing the getter must be able to schedule the next read.
+                        // Only return to idle if this run has not been retired.
+                        global::System.Threading.Interlocked.CompareExchange(ref text.State, 0, 1);
+                        text.owner.notify?.Invoke(text.owner, text.args);
+                        return null!;
+                    };
                 }
 
                 private void QueueText(global::System.ComponentModel.PropertyChangedEventArgs args)
@@ -414,20 +429,16 @@ internal static partial class WpfNativeDirectBindingEmitter
                         global::System.Windows.Threading.DispatcherOperation operation;
                         try
                         {
-                            operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= Deliver, current);
+                            operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, TextRefresh.Deliver, current);
                         }
                         catch
                         {
-                            global::System.Threading.Interlocked.Exchange(ref current.State, 2);
-                            global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
+                            current.Retire();
                             throw;
                         }
                         operation.Aborted += current.Aborted;
                         if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                        {
-                            global::System.Threading.Interlocked.Exchange(ref current.State, 2);
-                            global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
-                        }
+                            current.Retire();
                         return;
                     }
                 }
@@ -556,6 +567,9 @@ internal static partial class WpfNativeDirectBindingEmitter
                     }
                     else
                     {
+                        // A producer may have captured this handler before Detach.
+                        // Check again on delivery for a detach racing the post.
+                        if (notify is null) return;
                         // Only the standard event args have a known, immutable name.
                         // An override of PropertyName must still run on the UI thread.
                         var property = observes != null && e.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs)
@@ -577,15 +591,6 @@ internal static partial class WpfNativeDirectBindingEmitter
                 // Read notify on delivery so Detach retires queued work even on A -> B -> A.
                 private object Deliver(object state)
                 {
-            #if {{BatchWorkerTextSymbol}}
-                    if (state is TextRefresh text)
-                    {
-                        // A worker racing the getter must be able to schedule the next read.
-                        // Only return to idle if this run has not been retired.
-                        global::System.Threading.Interlocked.CompareExchange(ref text.State, 0, 1);
-                        state = text.Args;
-                    }
-            #endif
                     notify?.Invoke(this, (global::System.ComponentModel.PropertyChangedEventArgs)state);
                     return null!;
                 }

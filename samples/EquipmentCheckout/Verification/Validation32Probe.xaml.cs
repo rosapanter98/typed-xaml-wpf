@@ -79,8 +79,11 @@ public partial class Validation32Probe : UserControl
 
         foreach (bool invalid in new[] { false, true })
         {
-            // Interleave runs after warming both editors. Keep layout outside the timed loop.
-            for (int pass = 0; pass <= 5; pass++)
+            // One warmup can leave WPF's tiered JIT promotion in the middle of the
+            // valid edit comparison. Warm all four routes first, then give each
+            // editor three measured turns in each position.
+            int warmupPasses = invalid ? 1 : 6;
+            for (int pass = 1 - warmupPasses; pass <= 6; pass++)
             {
                 if (pass % 2 == 0) Run(view.Stock, stock, "stock");
                 Run(view.Typed, typed, "typed-wpf");
@@ -107,7 +110,7 @@ public partial class Validation32Probe : UserControl
                     Require(model.Writes - writes == edits && model.Borrower == "Lin" && !Validation.GetHasError(editor),
                         "Validation run lost writes or failed to clear errors.");
                     if (pass > 0)
-                        Console.WriteLine($"validation route={route} alternating_error={invalid} pass={pass} edits={edits} ms={elapsed.TotalMilliseconds:F2} bytes={bytes}");
+                        Console.WriteLine(FormattableString.Invariant($"validation route={route} alternating_error={invalid} pass={pass} edits={edits} ms={elapsed.TotalMilliseconds:F2} bytes={bytes}"));
                 }
             }
         }

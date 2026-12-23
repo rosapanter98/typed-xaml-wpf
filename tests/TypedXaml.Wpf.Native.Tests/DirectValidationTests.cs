@@ -1,5 +1,6 @@
 using System;
 using System.Windows.Controls;
+using System.Windows.Data;
 using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
@@ -35,6 +36,63 @@ public sealed partial class DirectBindingTests
             }
         }
         """;
+
+    [Fact]
+    public void Queued_validation_follows_each_target_across_source_swaps_and_error_collection_changes()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <TextBlock x:Name="Caption" Text="{wx:Error Name}" IsEnabled="{wx:Not HasError(Name)}" />
+            """, dataType: "local:Draft", extraSource: """
+            using System.ComponentModel;
+            namespace NativePrepareFixture;
+            public sealed class Draft : INotifyDataErrorInfo
+            {
+                public string Name => "";
+                public bool HasErrors => Errors.Count != 0;
+                private System.Collections.ICollection Errors = System.Array.Empty<string>();
+                public int Reads;
+                public event System.EventHandler<DataErrorsChangedEventArgs>? ErrorsChanged;
+                public System.Collections.IEnumerable GetErrors(string? name) { Reads++; return Errors; }
+                public void Report(System.Collections.ICollection errors)
+                {
+                    Errors = errors;
+                    ErrorsChanged?.Invoke(this, new(nameof(Name)));
+                }
+            }
+            """);
+        fixture.AssertSuccess(2);
+
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var type = assembly.GetType("NativePrepareFixture.Draft", true)!;
+            dynamic first = Activator.CreateInstance(type)!;
+            dynamic next = Activator.CreateInstance(type)!;
+            view.DataContext = (object)first;
+            var caption = (TextBlock)view.FindName("Caption");
+            var sibling = new TextBlock { DataContext = (object)first };
+            var shared = BindingOperations.GetMultiBindingExpression(caption, TextBlock.TextProperty)!.ParentMultiBinding;
+            BindingOperations.SetBinding(sibling, TextBlock.TextProperty, shared);
+            PumpDispatcher(20);
+
+            first.Report(new string?[] { null, "First", "Ignored" });
+            view.DataContext = (object)next;
+            next.Report(new System.Collections.ArrayList { null, "Replacement" });
+            PumpDispatcher(20);
+            Assert.Equal("First", sibling.Text);
+            Assert.Equal("Replacement", caption.Text);
+            Assert.False(caption.IsEnabled);
+
+            int reads = first.Reads;
+            next.Report(new object[] { "Pending" });
+            next.Report(Array.Empty<string>());
+            PumpDispatcher(20);
+            Assert.Equal("", caption.Text);
+            Assert.True(caption.IsEnabled);
+            Assert.Equal(reads, (int)first.Reads);
+            Assert.Equal("First", sibling.Text);
+        });
+    }
 
     [Theory]
     [InlineData("", "notify-data-errors")]

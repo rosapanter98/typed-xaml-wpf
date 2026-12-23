@@ -33,6 +33,11 @@ internal static class AppSmoke
 {
     internal const int Width = 1180;
     internal const int Height = 725;
+#if CHECKOUT_DIRECT_TWOWAY
+    internal const bool DirectEditors = true;
+#else
+    internal const bool DirectEditors = false;
+#endif
     private static int checks;
 
     internal static async Task RunAsync(CheckoutRepository repository, string output)
@@ -425,7 +430,7 @@ internal static class AppSmoke
         static UpdateSourceTrigger? Trigger(TextBox field) =>
             field.GetBindingExpression(TextBox.TextProperty)?.ParentBinding.UpdateSourceTrigger;
 
-#if CHECKOUT_DIRECT
+#if CHECKOUT_DIRECT_TWOWAY
         Require(Trigger(live) is null && Trigger(deferred) is null &&
 #else
         Require(Trigger(live) == UpdateSourceTrigger.PropertyChanged && Trigger(deferred) == UpdateSourceTrigger.LostFocus &&

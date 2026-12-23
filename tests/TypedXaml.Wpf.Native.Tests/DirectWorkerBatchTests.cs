@@ -88,6 +88,38 @@ public sealed partial class DirectBindingTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_dispatcher_callback_between_two_views_observes_only_the_first_transfer(bool batch)
+    {
+        var fixture = PrepareWorkerText(batch);
+        RunOnSta(() =>
+        {
+            var (asm, first) = LoadLiveView(fixture);
+            var second = ParseLiveView(asm, fixture.Result.PreparedXaml);
+            var type = asm.GetType("NativePrepareFixture.TransferVm", true)!;
+            dynamic a = Activator.CreateInstance(type)!;
+            dynamic b = Activator.CreateInstance(type)!;
+            first.DataContext = a;
+            second.DataContext = b;
+            var left = (TextBlock)first.FindName("Label");
+            var right = (TextBlock)second.FindName("Label");
+            var dispatcher = first.Dispatcher;
+            (string, string) between = default;
+            Task.Run(() =>
+            {
+                a.Burst("A");
+                dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => between = (left.Text, right.Text)));
+                b.Burst("B");
+            }).GetAwaiter().GetResult();
+
+            dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert.Equal(("A", "initial"), between);
+            Assert.Equal(("A", "B"), (left.Text, right.Text));
+        });
+    }
+
     [Fact]
     public void Worker_text_keeps_ui_changes_immediate_and_custom_and_wildcard_posts_in_order()
     {

@@ -14,6 +14,7 @@ public partial class SharedPathProbe : UserControl
     // may need every notification, so only the producer makes that choice.
     internal static void MeasureWorker()
     {
+        LayoutProbe.MeasureFeed();
         var contact = new LoanContact("Initial");
         var loan = new SharedLoan { Contact = contact };
         var view = new SharedPathProbe { DataContext = loan };
@@ -189,7 +190,12 @@ public sealed class LoanContact(string name) : INotifyPropertyChanged
     public string Name
     {
         get => name;
-        set { name = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name))); }
+        set
+        {
+            name = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(City)));
+        }
     }
     public string City => Name + " City";
     public bool Active { get; private set; } = true;

@@ -6,16 +6,18 @@ using EquipmentCheckout.Data;
 
 namespace EquipmentCheckout;
 
-public sealed class CheckoutDraft : ObservableObject
+public sealed partial class CheckoutDraft : ObservableObject
 {
-    private string equipment = "";
-    private string borrower = "";
     private int quantity = 1;
-    private bool returned;
 
-    public string Equipment { get => equipment; set => SetProperty(ref equipment, value); }
-    public string Borrower { get => borrower; set => SetProperty(ref borrower, value); }
-    public bool Returned { get => returned; set => SetProperty(ref returned, value); }
+    [ObservableProperty]
+    public partial string Equipment { get; set; } = "";
+
+    [ObservableProperty]
+    public partial string Borrower { get; set; } = "";
+
+    [ObservableProperty]
+    public partial bool Returned { get; set; }
 
     public int Quantity
     {

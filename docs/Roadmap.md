@@ -523,9 +523,10 @@ in one window without an extra runtime assembly.
   delivered can leave the old error in both stock and typed WPF editors.
   The settled swap passes. The generated `tx:Error` and `HasError` displays
   reject stale notifications even during the swap.
-- Single-property observers skip unrelated worker notifications before
-  posting to the UI thread. They still post wildcard and custom event
-  arguments, preserve order and ignore retired subscriptions.
+- Direct observers with up to eight distinct property names skip unrelated
+  worker notifications before posting to the UI thread. Wildcards and custom
+  event arguments still reach the dispatcher. A reentrant getter or model
+  replacement can no longer overwrite the newer read or clear a newer draft.
 
 ### Checkout measurements for 3.2
 
@@ -575,6 +576,41 @@ bursts. Median edits were 4.38 → 4.35 ms. UI batches went from 5.41 to
 5.52 ms, slower in three pairs. The setter medians were 1.07 → 1.06 ms
 and dispatcher medians were 4.28 → 4.38 ms. Profile layout and dispatcher
 work before changing defaults. The synchronous regression remains open.
+
+### Second 3.2 pass — worker notifications
+
+Local .NET 11 Release runs used the same Checkout sources against `51d02e0`
+and the revised compiler. Direct bindings remain opt-in. The grid repeated
+the six orderings above. The [shared-path feed](../samples/EquipmentCheckout/README.md#compare-worker-notifications)
+used six processes per build and five warm passes each with tiered compilation
+off. Its WPF column uses the same view with direct bindings off. The grid
+uses the stock WPF template for that column.
+
+| Median | WPF | First pass | Second pass |
+| --- | ---: | ---: | ---: |
+| Shared paths, 256 name changes and 512 unrelated events | 0.595 ms | 4.10 ms | 1.68 ms |
+| Worker bytes for that feed | 37,472 | 307,200 | 98,304 |
+| UI bytes for that feed | 22,944 | 120,768 | 55,232 |
+| Grid worker burst through UI completion | 4.80 ms | 6.08 ms | 6.34 ms |
+| Worker bytes per grid burst | 27,553 | 124,832 | 116,640 |
+| Grid UI update | 5.43 ms | 5.31 ms | 5.25 ms |
+| Grid edit | 4.47 ms | 4.22 ms | 4.32 ms |
+
+The grid saved 32 worker bytes per delivered change but took longer in
+all six worker pairs. Four more alternating pairs reversed the result in
+three pairs (median 6.37 → 6.10 ms). Across all ten pairs the medians were
+6.17 → 6.29 ms. With tiered compilation disabled, four separate pairs
+measured 4.76 ms on both builds. No consistent grid speedup.
+
+Four separate pairs of 192 steps with forced layout put about 4.02 ms of
+the revised 4.60 ms dispatcher phase in `UpdateLayout()`. Forcing layout
+changes scheduling. The synchronous grid regression remains open.
+
+The Checkout assembly grew 13 KiB. Caching the callback added eight bytes
+per subscription on x64. A producer publishing only the final name took
+0.46 ms on the revised build, but that skips 255 observable changes.
+The compiler keeps each matching event in order. A getter or intervening
+dispatcher callback can observe the difference.
 
 ### Remaining 3.2 investigations
 

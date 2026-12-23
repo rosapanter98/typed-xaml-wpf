@@ -10,6 +10,49 @@ public partial class SharedPathProbe : UserControl
 {
     public SharedPathProbe() => InitializeComponent();
 
+    // A snapshot feed may publish just its final revision. An editor or audit log
+    // may need every notification, so only the producer makes that choice.
+    internal static void MeasureWorker()
+    {
+        var contact = new LoanContact("Initial");
+        var loan = new SharedLoan { Contact = contact };
+        var view = new SharedPathProbe { DataContext = loan };
+        using var host = new HeadlessWindow(view, 320, 200);
+        var dispatcher = view.Dispatcher;
+        var direct = view.Name1.GetBindingExpression(TextBlock.TextProperty) is null;
+        Console.WriteLine($"Shared paths direct={direct}");
+        var values = Enumerable.Range(0, 256).Select(i => $"Contact {i}").ToArray();
+        for (int pass = 0; pass <= 5; pass++)
+        {
+            foreach (var snapshot in new[] { false, true })
+            {
+                contact.Refresh("Initial");
+                HeadlessWindow.Pump();
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                var start = Stopwatch.GetTimestamp();
+                var workerBytes = Task.Run(() =>
+                {
+                    long allocated = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        loan.Advance();
+                        contact.Advance();
+                        if (!snapshot || i == values.Length - 1)
+                            contact.Name = values[i];
+                    }
+                    return GC.GetAllocatedBytesForCurrentThread() - allocated;
+                }).GetAwaiter().GetResult();
+                dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+                var elapsed = Stopwatch.GetElapsedTime(start);
+                var uiBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                if (view.Name1.Text != values[^1] || view.Name2.Text != values[^1])
+                    throw new InvalidOperationException("Missed a worker update to the shared contact.");
+                if (pass > 0)
+                    Console.WriteLine(FormattableString.Invariant($"Feed snapshot={snapshot} pass={pass} ms={elapsed.TotalMilliseconds:F3} worker={workerBytes} ui={uiBytes}"));
+            }
+        }
+    }
+
     internal static void Measure()
     {
         var view = new SharedPathProbe();
@@ -104,6 +147,14 @@ public partial class SharedPathProbe : UserControl
 
 public sealed class SharedLoan : INotifyPropertyChanged
 {
+    private static readonly PropertyChangedEventArgs RevisionChanged = new(nameof(Revision));
+    public int Revision { get; private set; }
+    internal void Advance()
+    {
+        Revision++;
+        PropertyChanged?.Invoke(this, RevisionChanged);
+    }
+
     private static readonly PropertyChangedEventArgs Changed = new(nameof(Contact));
     private LoanContact? contact;
     private static readonly PropertyChangedEventArgs AlternateChanged = new(nameof(Alternate));
@@ -123,6 +174,14 @@ public sealed class SharedLoan : INotifyPropertyChanged
 
 public sealed class LoanContact(string name) : INotifyPropertyChanged
 {
+    private static readonly PropertyChangedEventArgs RevisionChanged = new(nameof(Revision));
+    public int Revision { get; private set; }
+    internal void Advance()
+    {
+        Revision++;
+        PropertyChanged?.Invoke(this, RevisionChanged);
+    }
+
     public event PropertyChangedEventHandler? PropertyChanged;
     public int Listeners => PropertyChanged?.GetInvocationList().Length ?? 0;
     public string Name

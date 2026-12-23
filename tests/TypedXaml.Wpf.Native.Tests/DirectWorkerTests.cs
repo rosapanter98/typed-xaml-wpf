@@ -8,10 +8,18 @@ namespace TypedXaml.Wpf.Native.Tests;
 
 public sealed partial class DirectBindingTests
 {
-    [Fact]
-    public void Worker_changes_skip_unrelated_posts_and_preserve_dispatcher_order_and_registration()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Worker_changes_skip_unrelated_posts_and_preserve_dispatcher_order_and_registration(bool shared)
     {
-        var fixture = PrepareParity("""<TextBlock x:Name="Label" Text="{Bind Title}" />""", """
+        var fixture = PrepareParity(shared ? """
+            <StackPanel>
+              <TextBlock x:Name="Label" Text="{Bind Title}" />
+              <TextBlock x:Name="City" Text="{Bind Address.City}" />
+              <TextBlock Text="{Bind Address.Country}" />
+            </StackPanel>
+            """ : """<TextBlock x:Name="Label" Text="{Bind Title}" />""", """
             public sealed class TransferVm : INotifyPropertyChanged
             {
                 private readonly int owner = System.Environment.CurrentManagedThreadId;
@@ -22,12 +30,15 @@ public sealed partial class DirectBindingTests
                 }
                 public int Reads { get; private set; }
                 public string Title => (++Reads).ToString();
+                public TransferVm Address => this;
+                public string Country => "Norway";
+                public string City { get; set; } = "Oslo";
                 public event PropertyChangedEventHandler? PropertyChanged;
                 public void Send(string? name) => PropertyChanged?.Invoke(this, new(name));
                 public void SendCustom() => PropertyChanged?.Invoke(this, new CustomArgs(owner));
             }
             """);
-        fixture.AssertSuccess(1);
+        fixture.AssertSuccess(shared ? 3 : 1);
         RunOnSta(() =>
         {
             var (asm, view) = LoadLiveView(fixture);
@@ -51,6 +62,15 @@ public sealed partial class DirectBindingTests
             }
             finally { dispatcher.Hooks.OperationPosted -= Count; }
 
+            if (shared)
+            {
+                var city = (TextBlock)view.FindName("City");
+                Assert.Equal("Oslo", city.Text);
+                Task.Run(() => { vm.City = "Bergen"; vm.Send("City"); }).GetAwaiter().GetResult();
+                dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                Assert.Equal("Bergen", city.Text);
+            }
+
             string? between = null;
             Task.Run(() =>
             {
@@ -61,7 +81,7 @@ public sealed partial class DirectBindingTests
                 vm.SendCustom();
             }).GetAwaiter().GetResult();
             Assert.Equal(initial, (int)vm.Reads);
-            PumpDispatcher(15);
+            view.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
             Assert.Equal((initial + 1).ToString(), between);
             Assert.Equal((initial + 4).ToString(), label.Text);
 
@@ -69,8 +89,106 @@ public sealed partial class DirectBindingTests
             view.DataContext = null;
             view.DataContext = vm;
             int rebound = vm.Reads;
-            PumpDispatcher(15);
+            view.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
             Assert.Equal(rebound, (int)vm.Reads);
+        });
+    }
+
+    [Fact]
+    public void Queued_properties_keep_their_own_args_across_reentrant_ui_changes()
+    {
+        var fixture = PrepareParity("""
+            <StackPanel>
+              <TextBlock x:Name="First" Text="{Bind First}"/>
+              <TextBlock x:Name="Second" Text="{Bind Second}"/>
+            </StackPanel>
+            """, """
+            public sealed class TransferVm : INotifyPropertyChanged
+            {
+                public string Trace { get; set; } = "";
+                public string First
+                {
+                    get
+                    {
+                        Trace += "(";
+                        Send(nameof(Second));
+                        Trace += ")";
+                        return Trace;
+                    }
+                }
+                public string Second => Trace += "S";
+                public event PropertyChangedEventHandler? PropertyChanged;
+                public void Send(string name) => PropertyChanged?.Invoke(this, new(name));
+            }
+            """);
+        fixture.AssertSuccess(2);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.TransferVm", true)!)!;
+            view.DataContext = vm;
+            var first = (TextBlock)view.FindName("First");
+            var second = (TextBlock)view.FindName("Second");
+            Assert.Null(first.GetBindingExpression(TextBlock.TextProperty));
+            Assert.Null(second.GetBindingExpression(TextBlock.TextProperty));
+            vm.Trace = "";
+            Task.Run(() =>
+            {
+                vm.Send("First");
+                vm.Send("Second");
+            }).GetAwaiter().GetResult();
+            Assert.Empty((string)vm.Trace);
+            view.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert.Equal("(S)", first.Text);
+            Assert.Equal("(S)S", second.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Worker_getter_cannot_overwrite_a_newer_read_of_the_same_property(bool fail)
+    {
+        var fixture = PrepareParity("""<TextBlock x:Name="Label" Text="{Bind Title}"/>""", """
+            public sealed class TransferVm : INotifyPropertyChanged
+            {
+                private string title = "initial";
+                private bool fail;
+                public event PropertyChangedEventHandler? PropertyChanged;
+                public string Title
+                {
+                    get
+                    {
+                        var value = title;
+                        if (value == "outer")
+                        {
+                            title = "inner";
+                            PropertyChanged?.Invoke(this, new(nameof(Title)));
+                            if (fail) throw new System.InvalidOperationException();
+                        }
+                        return value;
+                    }
+                }
+                public void Send(bool throwAfterNotify)
+                {
+                    fail = throwAfterNotify;
+                    title = "outer";
+                    PropertyChanged?.Invoke(this, new(nameof(Title)));
+                }
+            }
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.TransferVm", true)!)!;
+            view.DataContext = vm;
+            var label = (TextBlock)view.FindName("Label");
+            Assert.Null(label.GetBindingExpression(TextBlock.TextProperty));
+            Assert.Equal("initial", label.Text);
+            Task.Run(() => { vm.Send(fail); }).GetAwaiter().GetResult();
+            view.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert.Equal("inner", label.Text);
         });
     }
 }

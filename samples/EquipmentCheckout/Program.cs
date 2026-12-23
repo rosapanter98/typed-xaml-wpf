@@ -83,6 +83,11 @@ internal static class Program
             Validation32Probe.Measure();
             return 0;
         }
+        if (args is ["--benchmark-worker-paths"])
+        {
+            SharedPathProbe.MeasureWorker();
+            return 0;
+        }
         if (args is ["--benchmark-shared-paths"])
         {
             SharedPathProbe.Measure();

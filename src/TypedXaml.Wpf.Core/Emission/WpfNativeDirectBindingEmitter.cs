@@ -336,6 +336,15 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        }");
     }
 
+    // Bound the extra generated code. Larger sessions still filter on the dispatcher.
+    private static void AppendWorkerFilter(StringBuilder sb, IEnumerable<string> names)
+    {
+        var properties = names.Take(9).ToArray();
+        if (properties.Length is 0 or > 8) return;
+        sb.Append(", static name => name is ")
+            .Append(string.Join(" or ", properties.Select(property => SymbolDisplay.FormatLiteral(property, true))));
+    }
+
     private static void EmitObservation(StringBuilder sb, string name)
     {
         // A view can be constructed, bound and discarded without ever receiving Unloaded.
@@ -347,9 +356,10 @@ internal static partial class WpfNativeDirectBindingEmitter
                 internal readonly global::System.ComponentModel.INotifyPropertyChanged Source;
                 private readonly global::System.Windows.Threading.Dispatcher dispatcher;
                 private global::System.ComponentModel.PropertyChangedEventHandler? notify;
-                private readonly string? singleProperty;
+                private readonly global::System.Predicate<string>? observes;
                 private global::System.ComponentModel.PropertyChangedEventHandler? changed;
                 private Pending? pending;
+                private volatile global::System.Windows.Threading.DispatcherOperationCallback? deliver;
 
                 // Every registration has a single recipient. Keep WPF's weak listener
                 // cleanup, but skip its per-notification listener list and lookup.
@@ -400,12 +410,12 @@ internal static partial class WpfNativeDirectBindingEmitter
 
                 internal {{name}}(global::System.Windows.FrameworkElement view,
                     global::System.ComponentModel.INotifyPropertyChanged source,
-                    global::System.ComponentModel.PropertyChangedEventHandler notify, string? singleProperty = null)
+                    global::System.ComponentModel.PropertyChangedEventHandler notify, global::System.Predicate<string>? observes = null)
                 {
                     Source = source;
                     dispatcher = view.Dispatcher;
                     this.notify = notify;
-                    this.singleProperty = singleProperty;
+                    this.observes = observes;
                 }
 
                 // Publish the observation to its session before calling user event accessors.
@@ -465,20 +475,20 @@ internal static partial class WpfNativeDirectBindingEmitter
                     {
                         // Only the standard event args have a known, immutable name.
                         // An override of PropertyName must still run on the UI thread.
-                        if (singleProperty != null && e.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs)
-                            && !string.IsNullOrEmpty(e.PropertyName) && e.PropertyName != singleProperty) return;
-                        dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, Deliver, (this, e));
+                        if (observes != null && e.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs)
+                            && !string.IsNullOrEmpty(e.PropertyName) && !observes(e.PropertyName)) return;
+                        // Cache only the callback. Concurrent first posts can create equivalent
+                        // delegates, but each operation carries its own event args.
+                        dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= Deliver, e);
                     }
                 }
 
-                // Use WPF's single-argument callback instead of a params array and
-                // reflective invocation. Detach retires queued deliveries, even on A -> B -> A.
-                private static readonly global::System.Windows.Threading.DispatcherOperationCallback Deliver = state =>
+                // Read notify on delivery so Detach retires queued work even on A -> B -> A.
+                private object Deliver(object state)
                 {
-                    var (registration, args) = (({{name}}, global::System.ComponentModel.PropertyChangedEventArgs))state;
-                    registration.notify?.Invoke(registration, args);
+                    notify?.Invoke(this, (global::System.ComponentModel.PropertyChangedEventArgs)state);
                     return null!;
-                };
+                }
             }
             """);
     }
@@ -571,6 +581,13 @@ internal static partial class WpfNativeDirectBindingEmitter
         var sourceTypeName = sourceType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var isSelfComponent = !isTemplate && sourceType.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.ComponentAttribute");
         var hasAnyOneWay = entries.Any(e => !e.OneTime);
+        var observed = entries
+            .Select((entry, index) => (entry, index))
+            .Where(x => !x.entry.OneTime)
+            .SelectMany(x => x.entry.IsExpression
+                ? x.entry.ExpressionObservedProperties.Select(prop => (Prop: prop, Index: x.index))
+                : new[] { (Prop: x.entry.Steps[0].PropertyName, Index: x.index) })
+            .GroupBy(x => x.Prop, StringComparer.Ordinal).ToArray();
         var hasAnyTwoWay = entries.Any(e => e.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None);
 
         var elementFields = new Dictionary<string, (string FieldName, string TypeName)>(StringComparer.Ordinal);
@@ -637,7 +654,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (entry.OneTime || entry.Steps.Length <= 1) continue;
+            if (entry.OneTime) continue;
             sb.Append(indent).Append("        private int _readVersion_").Append(i).AppendLine(";");
             for (var h = 0; h < entry.Steps.Length - 1; h++)
             {
@@ -716,9 +733,11 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("                AwaitNames();");
         if (hasSnapshot)
             sb.Append(indent).AppendLine("                snapshotSource = null;");
-        // A missing source must release the old row's values, including commands.
-        foreach (var entry in entries)
+        // Restoring a default can itself attach another model. Leave its edits intact.
+        for (var i = 0; i < entries.Count; i++)
         {
+            if (hasAnyOneWay && i > 0) sb.Append(indent).AppendLine("                if (version != bindVersion) return;");
+            var entry = entries[i];
             sb.Append(indent).AppendLine("                {");
             sb.Append(indent).Append("                    if (").Append(elementFields[entry.ElementName].FieldName).AppendLine(" is { } __target)");
             sb.Append(indent).AppendLine("                    {");
@@ -734,8 +753,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("            if (dataContext is global::System.ComponentModel.INotifyPropertyChanged notifier)");
             sb.Append(indent).AppendLine("            {");
             sb.Append(indent).Append("                var registration = inpc = new(view, notifier, sourceChanged ??= OnSourcePropertyChanged");
-            if (entries.Count == 1 && !entries[0].IsExpression)
-                sb.Append(", ").Append(SymbolDisplay.FormatLiteral(entries[0].Steps[0].PropertyName, true));
+            AppendWorkerFilter(sb, observed.Select(group => group.Key));
             sb.AppendLine(");");
             sb.Append(indent).AppendLine("                registration.Connect(view);");
             sb.Append(indent).AppendLine("                if (!ReferenceEquals(inpc, registration)) return;");
@@ -802,14 +820,25 @@ internal static partial class WpfNativeDirectBindingEmitter
                 or WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem
                 or WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedValue)
             .Select(e => e.ElementName), StringComparer.Ordinal);
+        // A target's change callback can bind a different model and start a new edit.
+        // Never let the rest of an older refresh overwrite that edit.
+        var checkVersion = hasAnyOneWay && entries.Count > 1;
+        if (checkVersion) sb.Append(indent).AppendLine("            int version = bindVersion;");
+        bool firstRefresh = true;
         for (var i = 0; i < entries.Count; i++)
             if (entries[i].TargetPropertyName == "ItemsSource")
-                sb.Append(indent).Append(entries[i].OneTime ? "            if (includeOneTime) Update_" : "            Update_").Append(i)
-                    .AppendLine(twoWaySelectors.Contains(entries[i].ElementName) ? "(rebinding: true);" : "();");
+                EmitRefresh(i, twoWaySelectors.Contains(entries[i].ElementName) ? "(rebinding: true);" : "();");
         for (var i = 0; i < entries.Count; i++)
             if (entries[i].TargetPropertyName != "ItemsSource")
-                sb.Append(indent).Append(entries[i].OneTime ? "            if (includeOneTime) Update_" : "            Update_").Append(i)
-                    .AppendLine(CanResumeEdit(entries[i]) ? "(reconnecting);" : "();");
+                EmitRefresh(i, CanResumeEdit(entries[i]) ? "(reconnecting);" : "();");
+
+        void EmitRefresh(int index, string arguments)
+        {
+            if (checkVersion && !firstRefresh) sb.Append(indent).AppendLine("            if (version != bindVersion) return;");
+            firstRefresh = false;
+            sb.Append(indent).Append(entries[index].OneTime ? "            if (includeOneTime) Update_" : "            Update_")
+                .Append(index).AppendLine(arguments);
+        }
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
 
@@ -817,20 +846,21 @@ internal static partial class WpfNativeDirectBindingEmitter
         {
             sb.Append(indent).AppendLine("        private void OnSourcePropertyChanged(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)");
             sb.Append(indent).AppendLine("        {");
-            sb.Append(indent).AppendLine("            if (source is null) return;");
-            sb.Append(indent).AppendLine("            switch (e.PropertyName)");
+            // PropertyName is virtual and can replace the source while it is being read.
+            sb.Append(indent).AppendLine("            var property = e.PropertyName;");
+            sb.Append(indent).AppendLine("            if (!ReferenceEquals(sender, inpc)) return;");
+            sb.Append(indent).AppendLine("            switch (property)");
             sb.Append(indent).AppendLine("            {");
-            foreach (var group in entries
-                .Select((entry, index) => (entry, index))
-                .Where(x => !x.entry.OneTime)
-                .SelectMany(x => x.entry.IsExpression
-                    ? x.entry.ExpressionObservedProperties.Select(prop => (Prop: prop, Index: x.index))
-                    : new[] { (Prop: x.entry.Steps[0].PropertyName, Index: x.index) })
-                .GroupBy(x => x.Prop, StringComparer.Ordinal))
+            foreach (var group in observed)
             {
                 sb.Append(indent).Append("                case ").Append(SymbolDisplay.FormatLiteral(group.Key, true)).AppendLine(":");
+                var first = true;
                 foreach (var item in group)
+                {
+                    if (!first) sb.Append(indent).AppendLine("                    if (!ReferenceEquals(sender, inpc)) return;");
                     sb.Append(indent).Append("                    Update_").Append(item.Index).AppendLine("();");
+                    first = false;
+                }
                 sb.Append(indent).AppendLine("                    break;");
             }
             sb.Append(indent).AppendLine("                case null:");
@@ -849,8 +879,9 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("        private void OnHop_").Append(hop.EntryIndex).Append('_').Append(hop.HopIndex)
                 .AppendLine("(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)");
             sb.Append(indent).AppendLine("        {");
-            sb.Append(indent).AppendLine("            if (source is null) return;");
-            sb.Append(indent).Append("            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == ")
+            sb.Append(indent).AppendLine("            var property = e.PropertyName;");
+            sb.Append(indent).Append("            if (!ReferenceEquals(sender, ").Append(hop.FieldName).AppendLine(")) return;");
+            sb.Append(indent).Append("            if (string.IsNullOrEmpty(property) || property == ")
                 .Append(SymbolDisplay.FormatLiteral(nextProp, true)).AppendLine(")");
             sb.Append(indent).AppendLine("            {");
             sb.Append(indent).Append("                Update_").Append(hop.EntryIndex).AppendLine("();");
@@ -1088,6 +1119,10 @@ internal static partial class WpfNativeDirectBindingEmitter
     private static void EmitUpdateBody(StringBuilder sb, string indent, int entryIndex,
         WpfNativeDirectBindingPlanner.DirectEntry entry, Dictionary<string, string>? sharedHops, string observation)
     {
+        // A getter can replace the model or raise the same property again.
+        // Only a newer read of this binding should invalidate its result.
+        if (!entry.OneTime)
+            sb.Append(indent).Append("int __version = unchecked(++_readVersion_").Append(entryIndex).AppendLine(");");
         if (entry.IsExpression)
         {
             sb.Append(indent).AppendLine("var __context = __src;");
@@ -1121,9 +1156,11 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("catch (global::System.Exception error) when (error is global::System.Runtime.CompilerServices.SwitchExpressionException or global::System.NullReferenceException or global::System.IndexOutOfRangeException or global::System.ArgumentOutOfRangeException or global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidCastException or global::System.DivideByZeroException or global::System.OverflowException or global::System.FormatException)");
             sb.Append(indent).AppendLine("{");
             sb.Append(indent).AppendLine("    global::System.Diagnostics.Trace.TraceWarning(\"TX0401: Direct expression failed: {0}\", error.Message);");
+            CheckCurrentRead("    ");
             EmitMissingSource(sb, indent + "    ", entry);
             sb.Append(indent).AppendLine("    return;");
             sb.Append(indent).AppendLine("}");
+            CheckCurrentRead("");
             if (entry.TargetPropertyType.SpecialType != SpecialType.System_String && DependencyProperty(entry) is { } exprDp)
             {
                 sb.Append(indent).AppendLine("try");
@@ -1144,11 +1181,6 @@ internal static partial class WpfNativeDirectBindingEmitter
         }
         if (NeedsWriteOwner(entry))
             sb.Append(indent).Append("_writeOwner_").Append(entryIndex).AppendLine(" = null;");
-        // A getter can synchronously replace the path. Never let the older read
-        // reconnect a retired object or clear a newer value on failure.
-        bool nested = !entry.OneTime && entry.Steps.Length > 1;
-        if (nested)
-            sb.Append(indent).Append("int __version = unchecked(++_readVersion_").Append(entryIndex).AppendLine(");");
         var curExpr = "__src";
         for (var h = 0; h < entry.Steps.Length - 1; h++)
         {
@@ -1169,7 +1201,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     sb.Append(indent).Append("    ").Append(observation).Append(".Disconnect(ref ").Append(field).AppendLine(");");
                     CheckCurrentRead("    ");
                     sb.Append(indent).Append("    ").Append(field).Append(" = __n").Append(h).Append(" is null ? null : new(view, __n").Append(h).Append(", ").Append(handler)
-                        .Append(", ").Append(SymbolDisplay.FormatLiteral(entry.Steps[h + 1].PropertyName, true)).AppendLine(");");
+                        .Append(", static name => name is ").Append(SymbolDisplay.FormatLiteral(entry.Steps[h + 1].PropertyName, true)).AppendLine(");");
                     sb.Append(indent).Append("    ").Append(field).AppendLine("?.Connect(view);");
                     sb.Append(indent).AppendLine("}");
                 }
@@ -1249,7 +1281,7 @@ internal static partial class WpfNativeDirectBindingEmitter
 
         void CheckCurrentRead(string padding)
         {
-            if (nested)
+            if (!entry.OneTime)
                 sb.Append(indent).Append(padding).Append("if (source is null || __version != _readVersion_").Append(entryIndex).AppendLine(") return;");
         }
 

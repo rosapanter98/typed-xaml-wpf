@@ -6,8 +6,12 @@
   and explain why paired bindings fall back to WPF.
 - Keep rejected text visible when a live setter raises a change before
   throwing. Avoid a second read on successful single-property edits.
-- Skip unrelated worker notifications in direct single-property bindings
-  and reduce allocations when validation messages refresh.
+- Skip unrelated worker notifications in direct bindings with up to eight
+  distinct property names, including shared nested paths. Reuse the dispatcher
+  callback while delivering every matching event in order.
+- Preserve the latest read and pending edit when a getter, fallback, or
+  change handler replaces the model during a refresh.
+- Reduce allocations when validation messages refresh.
 
 - Explain direct and WPF binding decisions in opt-in TX0241 reports, Quick Info
   and CLI JSON. Keep authored ranges when replaying unchanged pages.

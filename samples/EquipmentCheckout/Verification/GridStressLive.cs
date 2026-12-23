@@ -210,6 +210,10 @@ internal static partial class GridStress
         var jump = new Samples();
         var update = new Samples();
         var updatePump = new Samples();
+        // Opt in because forcing layout changes the order of dispatcher work.
+        var measureLayout = Environment.GetEnvironmentVariable("CHECKOUT_GRID_LAYOUT") == "1";
+        var layout = new Samples();
+        var afterLayout = new Samples();
         var setters = new Samples();
         var edit = new Samples();
         var begin = new Samples();
@@ -266,6 +270,12 @@ internal static partial class GridStress
                 rows[cold + j].Borrower = names[HotRows + j];
             }
             var written = Sample.Start();
+            var laidOut = written;
+            if (measureLayout)
+            {
+                grid.UpdateLayout();
+                laidOut = Sample.Start();
+            }
             HeadlessWindow.Pump();
             if (i >= 0)
             {
@@ -273,6 +283,11 @@ internal static partial class GridStress
                 update.Add(start, done);
                 updatePump.Add(written, done);
                 setters.Add(start, written);
+                if (measureLayout)
+                {
+                    layout.Add(written, laidOut);
+                    afterLayout.Add(laidOut, done);
+                }
             }
             for (int j = 0; j < HotRows; j++)
                 CheckLiveRow(grid, Realized(grid, offset + j), rows[offset + j]);
@@ -310,6 +325,11 @@ internal static partial class GridStress
         }
         long bytesPerStep = (GC.GetAllocatedBytesForCurrentThread() - measuredStart) / steps;
         Require(reused > 0, "No live rows were recycled.");
+        if (measureLayout)
+            Console.WriteLine("GRID-LAYOUT " + JsonSerializer.Serialize(new
+            {
+                Grid = GridName(grid), Layout = layout.Summary(), AfterLayout = afterLayout.Summary()
+            }));
         return new
         {
             Grid = GridName(grid), Rows = rows.Count, Steps = steps, Seed = seed, PeakRealized = peak,

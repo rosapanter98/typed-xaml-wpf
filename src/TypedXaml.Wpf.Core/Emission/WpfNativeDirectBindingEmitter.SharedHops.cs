@@ -62,7 +62,9 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("    else if (ReferenceEquals(next, ").Append(hop.FieldName)
                     .Append("?.Source)) slot = ").Append(hop.FieldName).AppendLine(";");
             }
-            sb.Append(indent).Append("    else { slot = new(view, next, ").Append(handler).AppendLine("); slot.Connect(view); }");
+            sb.Append(indent).Append("    else { slot = new(view, next, ").Append(handler);
+            AppendWorkerFilter(sb, group.Select(hop => hop.NextProperty).Distinct(StringComparer.Ordinal));
+            sb.AppendLine("); slot.Connect(view); }");
             sb.Append(indent).Append("    if (old != null");
             foreach (var hop in group)
                 sb.Append(" && !ReferenceEquals(old, ").Append(hop.FieldName).Append(')');
@@ -72,10 +74,11 @@ internal static partial class WpfNativeDirectBindingEmitter
                 .AppendLine("(object? registration, global::System.ComponentModel.PropertyChangedEventArgs e)");
             sb.Append(indent).AppendLine("{");
             sb.Append(indent).AppendLine("    if (source is null) return;");
-            sb.Append(indent).AppendLine("    bool all = string.IsNullOrEmpty(e.PropertyName);");
+            sb.Append(indent).AppendLine("    var property = e.PropertyName;");
+            sb.Append(indent).AppendLine("    bool all = string.IsNullOrEmpty(property);");
             foreach (var hop in group)
                 sb.Append(indent).Append("    if (ReferenceEquals(registration, ").Append(hop.FieldName)
-                    .Append(") && (all || e.PropertyName == ").Append(SymbolDisplay.FormatLiteral(hop.NextProperty, true))
+                    .Append(") && (all || property == ").Append(SymbolDisplay.FormatLiteral(hop.NextProperty, true))
                     .Append(")) Update_").Append(hop.EntryIndex).AppendLine("();");
             sb.Append(indent).AppendLine("}");
         }

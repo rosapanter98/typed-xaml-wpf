@@ -84,6 +84,22 @@ per case. Compare the same validation settings. The opt-out editor deliberately
 has no native error display. Both probes use hidden windows, exclude warmup
 and report elapsed milliseconds and bytes allocated on the UI thread.
 
+### Compare worker notifications
+
+Run this in a Release verification build. Compare the same sources with
+`TypedXamlDirectBindings` on and off.
+
+```powershell
+dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-worker-paths
+```
+
+Each pass sends 256 revisions to both a loan and its contact. Neither
+revision counter appears in the UI. The full feed also publishes each of
+256 contact names. In snapshot mode the producer publishes only the final
+name. This is an explicit change to the input stream. Use it only when
+intermediate values have no meaning to the other subscribers. Both modes
+verify the final text on two controls and report worker and UI bytes separately.
+
 ### Measure shared binding paths
 
 Use the verification build below with `TypedXamlDirectBindings=true`, then run
@@ -166,6 +182,13 @@ visible rows eight times per batch. The extra 64 batches report posting time,
 dispatcher time and end-to-end latency. Worker and UI allocations are separate.
 The UI waits for each burst before draining the queue, so this measures a backlog.
 Set `$env:CHECKOUT_GRID_WORKER = $null` to return to the normal replay.
+
+For a separate layout investigation, set `$env:CHECKOUT_GRID_LAYOUT = '1'`
+before calling `Compare-CheckoutGrid.ps1`. `LayoutMs` measures a forced
+`UpdateLayout()` after each UI batch and `AfterLayoutMs` measures the
+remaining dispatcher work. `PumpMs` includes both. Forcing layout changes
+scheduling, so keep both sides in the same mode. Clear the setting with
+`$env:CHECKOUT_GRID_LAYOUT = $null` before a normal replay.
 
 The defaults for a single `grid-live` run are 250,000 rows, 256 steps and both grids. For timing comparisons run `stock` and `compiled` in separate processes with matching seeds, alternate order and use fresh log folders. For 2.10 set `CheckoutPackageVersion=2.10.2` and disable direct bindings. For 3.0 compare both values of `TypedXamlDirectBindings`. The probe checks the actual cell binding paths. The text column still uses WPF even in direct mode.
 

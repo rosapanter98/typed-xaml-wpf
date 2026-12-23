@@ -1298,7 +1298,7 @@ for the personal NuGet account that will own the packages.
 | Repository | `typed-xaml-wpf` |
 | Workflow file | `publish-nuget.yml` |
 | Environment | Leave empty |
-| Package patterns | `TypedXaml.Wpf` and `TypedXaml.Wpf.Tool`, one per line |
+| Package patterns | `TypedXaml.Wpf`, `TypedXaml.Wpf.Controls` and `TypedXaml.Wpf.Tool`, one per line |
 | Scope | Push new packages and package versions |
 
 Set the GitHub Actions repository variable `NUGET_USER` to that account's
@@ -1321,10 +1321,10 @@ gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candida
 The workflow builds and tests the selected commit and its pinned compiler
 with Git line endings. It produces the package and symbols for review.
 
-For 3.0.0, rehearse the stable version on the integrated commit with
+For 3.3.0, rehearse the stable version on the integrated commit with
 `publish=false` and `publish-vsix=false`. The consumer job runs in parallel
 with reproduction and ARM64 verification. It checks the exact package hash,
-upgrades a .NET 10 WPF app from 1.5.0, 2.10.2 and 3.0.0-rc.1 and rolls back
+upgrades a .NET 10 WPF app from 1.5.0, 2.10.2 and 3.0.0 and rolls back
 each time without clearing `bin` or `obj`. It also checks 34 consecutive
 Toolkit edits across compiler retirement. These checks block publication.
 A publishing run checks all selected NuGet IDs for conflicting contents

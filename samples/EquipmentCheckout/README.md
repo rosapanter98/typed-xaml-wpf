@@ -11,19 +11,19 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-### Check the 3.0 binding modes
+### Check the 3.3 binding modes
 
 The [loan filter](Verification/LoanFilterProbe.xaml) and [its component](Verification/LoanFilterProbe.xaml.cs) exercise collection replacement, computed text, command availability and explicit checkbox updates. Run the workflow from this directory in a fresh output folder.
 
 ```powershell
-dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.0.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
+dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.3.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
 ```
 
 Checkout opts into experimental two-way direct bindings when `TypedXamlDirectBindings=true`. In a regular app [enable both switches](../../docs/Upgrade3.md#1-opt-in-direct-bindings) for direct edits. Use `-p:TypedXamlDirectBindings=false` and a second output folder to check the default WPF path. Use `--verify` for the extended suite.
 
 ### Compare reactive models with MVVM Toolkit
 
-Build the verification configuration below with the 3.0.0 packages. Run
+Build the verification configuration below with the 3.3.0 packages. Run
 `dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-reactive`
 in a fresh process. The [benchmark](Verification/ReactiveBenchmark.cs) alternates
 the order across ten measured rounds after warmup. It checks notifications,
@@ -207,14 +207,14 @@ The byte counts cover allocations on the UI thread.
 
 ### Stress the editor on a private desktop
 
-From this folder, use PowerShell 7 on Windows with the 3.0.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
+From this folder, use PowerShell 7 on Windows with the 3.3.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
 
 ```powershell
-dotnet build -c Release -p:CheckoutPackageVersion=3.0.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
+dotnet build -c Release -p:CheckoutPackageVersion=3.3.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
 ./eng/Test-CheckoutPopups.ps1 -AppDll ./bin/Release/net11.0-windows/EquipmentCheckout.dll -Probe Stress -OutputDirectory ./artifacts/stress
 ```
 
-For the full 3.0 check, use the same verification build with `-Probe Suite`.
+For the full 3.3 check, use the same verification build with `-Probe Suite`.
 Leave `CHECKOUT_MYSQL` unset. The suite uses SQLite in the output folder,
 runs both editors and the extended binding probes, checks focus, window
 lifetime, composition and popups, then runs the stress cases below. Each
@@ -313,7 +313,7 @@ remaining dispatcher work. `PumpMs` includes both. Forcing layout changes
 scheduling, so keep both sides in the same mode. Clear the setting with
 `$env:CHECKOUT_GRID_LAYOUT = $null` before a normal replay.
 
-The defaults for a single `grid-live` run are 250,000 rows, 256 steps and both grids. For timing comparisons run `stock` and `compiled` in separate processes with matching seeds, alternate order and use fresh log folders. For 2.10 set `CheckoutPackageVersion=2.10.2` and disable direct bindings. For 3.0 compare both values of `TypedXamlDirectBindings`. The probe checks the actual cell binding paths. The text column still uses WPF even in direct mode.
+The defaults for a single `grid-live` run are 250,000 rows, 256 steps and both grids. For timing comparisons run `stock` and `compiled` in separate processes with matching seeds, alternate order and use fresh log folders. For 2.10 set `CheckoutPackageVersion=2.10.2` and disable direct bindings. For 3.3 compare both values of `TypedXamlDirectBindings`. The probe checks the actual cell binding paths. The text column still uses WPF even in direct mode.
 
 On a v3 verification build with editable compact columns, set `$env:CHECKOUT_GRID_VARIANT = 'light'` and rerun the command with a fresh output directory. Compare `light` against `compiled` with the same seed and direct binding setting. Both time the same three columns. Use `native` for the matching stock WPF `DataGridTextColumn` layout with ordinary bindings. The template grid keeps a rename box in every realized row and writes on each keystroke. [The lightweight grid](Verification/GridStressLight.xaml) uses native text columns and defers text edits until commit. A separate untimed check includes numeric validation and the return checkbox. `both` still runs the original stock and compiled templates.
 
@@ -331,8 +331,10 @@ Each step scrolls and changes two properties on 16 visible and 16 offscreen rows
 
 ### Other package versions
 
-The sample defaults to [TypedXaml.Wpf 2.10.2](https://www.nuget.org/packages/TypedXaml.Wpf/2.10.2)
-so it runs from NuGet before 3.0 ships. Use `-p:CheckoutPackageVersion=3.0.0` for the 3.0 checks above.
+The sample pins [TypedXaml.Wpf 3.0.0](https://www.nuget.org/packages/TypedXaml.Wpf/3.0.0)
+so plain builds also work before a new release reaches NuGet. Use
+`-p:CheckoutPackageVersion=3.3.0` for the 3.3 checks above or
+`-p:CheckoutPackageVersion=2.10.2` to compare with the last 2.x release.
 Versions 0.10 through 2.2 use the [previous editor](Compatibility/CompiledEditor21.xaml).
 Earlier versions use the [original view](Compatibility/CompiledEditor.xaml).
 The stock editor builds with ordinary WPF.

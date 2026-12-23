@@ -1,4 +1,4 @@
-# Upgrading to TypedXaml.Wpf 3.0
+# Upgrading to TypedXaml.Wpf 3.3
 
 WPF bindings remain the default. Keep your view models, `DataType` declarations
 and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
@@ -11,18 +11,19 @@ The optional Controls package adds one assembly.
 | 3.0 preview | Rebuild libraries that expose [generated task commands](#validate-a-form-and-cancel-an-async-command) and their callers. Also check the RC1 changes below. |
 | 3.0 RC1 | Review [direct edits](#1-opt-in-direct-bindings), [component data contexts](#2-reactive-component-authoring) and [Controls](#4-control-defaults). |
 
-Sections marked 3.1 or 3.2 describe unreleased work on `main`. They do not apply
-to the 3.0.0 packages.
+Version 3.3.0 includes the changes developed under the 3.1 and 3.2 milestones.
+If you use 3.0.0, update the packages together. Your existing binding settings
+still work. Worker text batching remains opt-in.
 
-## Install 3.0.0
+## Install 3.3.0
 
 Update the package references your WPF project already uses. If you use a local
 build, add its package folder to your NuGet sources first.
 
 ```powershell
-dotnet add package TypedXaml.Wpf --version 3.0.0
+dotnet add package TypedXaml.Wpf --version 3.3.0
 # Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.0.0
+dotnet add package TypedXaml.Wpf.Controls --version 3.3.0
 ```
 
 ---
@@ -200,7 +201,7 @@ can use direct updates. WPF handles other `ElementName` paths.
 
 ## 2. Reactive component authoring
 
-Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.0.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
+Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.3.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
 
 **`QuickFilterBar.xaml`**
 ```xml
@@ -453,7 +454,7 @@ the repository.
 
 ```powershell
 dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.0.0
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.3.0
 ```
 
 If the manifest already lists the tool, use `dotnet tool update` in place of

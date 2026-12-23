@@ -1,8 +1,14 @@
 # Typed XAML for WPF roadmap
 
-Read the [3.0 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
+Read the [3.3 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
+
+## 3.3.0
+
+The [3.3.0 changelog](../CHANGELOG.md#330) covers the combined 3.1–3.3
+milestones. WPF bindings remain the default. Direct bindings still queue
+each matching worker notification unless you opt into text batching.
 
 ## 3.0.0
 
@@ -360,7 +366,7 @@ on rollback. Startup varied too much to rank the packages.
 
 </details>
 
-## 3.1 — Binding decisions and update costs (in development)
+## 3.1 — Binding decisions and update costs
 
 The default remains WPF. In a project using direct bindings, enable
 `TypedXamlDirectBindingsReport` for [TX0241](Diagnostics.md#tx0241).

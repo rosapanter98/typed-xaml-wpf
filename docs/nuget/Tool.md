@@ -8,7 +8,7 @@ On Windows, run these commands from your repository with the .NET 10 or 11 SDK.
 Replace `MyApp.csproj` with your project path.
 
 ~~~powershell
-dotnet tool install --global TypedXaml.Wpf.Tool --version 3.0.0
+dotnet tool install --global TypedXaml.Wpf.Tool --version 3.3.0
 dotnet typed-xaml doctor .\MyApp.sln
 dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json

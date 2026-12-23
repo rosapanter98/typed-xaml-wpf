@@ -16,8 +16,8 @@ const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
 const gallery = ['gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'favicon.png', 'guide.css']
 const tutorials = [
-  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.0',
-    description: 'Upgrade to TypedXaml.Wpf 3.0 with opt-in direct bindings, reactive components, editable compact columns, and Controls defaults.' },
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.3',
+    description: 'Upgrade to TypedXaml.Wpf 3.3 with binding diagnostics, nullable selection, optional worker text batching and Controls guidance.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',

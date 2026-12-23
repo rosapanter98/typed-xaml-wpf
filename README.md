@@ -65,7 +65,9 @@ dotnet add package TypedXaml.Wpf
 
 Add `DataType="local:MyViewModel"` on a `Window` or `UserControl` — no extra `xmlns` required in compact mode (explicit `tx:` prefix still works everywhere). See the [Quickstart](docs/Quickstart.md) or [Annotated Checkout Window](docs/CheckoutView.md).
 
-**Upgrading to 3.0.0?** Check the [Controls defaults and rollback steps](docs/Upgrade3.md) first. WPF still handles bindings by default. Opt into [direct bindings](docs/Upgrade3.md#1-opt-in-direct-bindings) for eligible displays or use [reactive components](docs/Upgrade3.md#2-reactive-component-authoring) to generate state and commands.
+**[New in 3.3.0](CHANGELOG.md#330)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+
+WPF still handles bindings by default. Opt into [direct bindings](docs/Upgrade3.md#1-opt-in-direct-bindings) for eligible displays or use [reactive components](docs/Upgrade3.md#2-reactive-component-authoring) to generate state and commands.
 
 ## Ecosystem
 
@@ -155,7 +157,7 @@ dotnet typed-xaml analyze .\MyApp.sln --summary --json
 - **[Interactive Examples & Docs Site](https://rosapanter98.github.io/typed-xaml-wpf/)** — side-by-side comparisons and guides
 - **[Quickstart](docs/Quickstart.md)** · **[Syntax Index](docs/README.md)** · **[Annotated Window](docs/CheckoutView.md)**
 - **[Controls Library](docs/Controls.md)** · **[Responsive Forms](docs/ResponsiveForms.md)** · **[Component Authoring](docs/Components.md)**
-- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 3.0](docs/Upgrade3.md)** · **[Upgrade from 1.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
+- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 3.3](docs/Upgrade3.md)** · **[Upgrade from 1.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
 
 ---
 

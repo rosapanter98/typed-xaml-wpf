@@ -93,7 +93,13 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
-## What's new in 3.0
+## What's new in 3.3
+
+- See why each binding uses generated code or WPF in Visual Studio Quick Info, CLI JSON and opt-in `TX0241` reports.
+- Bind a nullable selection directly, preserve rejected edits and avoid stale updates when rows are recycled.
+- Try `TypedXamlBatchWorkerText` for fast-changing one-way text displays. It can skip intermediate reads. See the [delivery options](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#batch-worker-text-updates-in-32-experimental).
+
+## Binding and component options
 
 - WPF still handles bindings by default. Enable `TypedXamlDirectBindings` for eligible display bindings. Experimental direct edits also require `TypedXamlDirectTwoWayBindings`.
 - Generate observable state, computed property notifications and commands with `[State]` and `[Command]`. Use `[Component]` for a view that owns its state.

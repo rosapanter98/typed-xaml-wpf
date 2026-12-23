@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## [3.3.0]
+
+This release includes the changes developed for 3.1 and 3.2. WPF bindings
+remain the default. See the [upgrade guide](docs/Upgrade3.md) for direct
+binding options and rollback instructions.
+
+### Forms and controls
 
 - Save text that is still being typed in a `ColorPicker` or `CollectionEditor`
   inside a Form. An unreadable color now blocks Save.
@@ -13,15 +19,21 @@
 - Open the `FilePathBox` dialog for folders written with forward slashes or
   as relative paths.
 - Clear a rejected date when Escape is pressed in the `DateTimePicker` time box.
+- Reuse selection chips and avoid repeated tooltip and form layout work.
+
+### Direct bindings and validation
+
 - Keep text entered without a model when a view with direct two-way bindings
   is removed and shown again.
 - Support direct two-way nullable selection on eligible single-select lists
   and explain why paired bindings fall back to WPF.
 - Keep rejected text visible when a live setter raises a change before
   throwing. Avoid a second read on successful single-property edits.
-- Skip unrelated worker notifications in direct bindings with up to eight
-  distinct property names, including shared nested paths. Reuse the dispatcher
-  callback while delivering every matching event in order by default.
+- Filter unrelated worker notifications and reuse callbacks. Release old
+  models when rows are recycled. By default each matching notification still
+  gets its own dispatcher operation, in order.
+- Clear a direct editor's undo history when a worker supplies different text.
+  Preserve undo and redo when the model echoes the same value.
 - Try `TypedXamlBatchWorkerText` to combine pending worker updates for
   simple one-way direct text displays. This experimental option is off by default.
 - Skip equal local `Visibility`, `Width` and `Height` writes on eligible
@@ -29,9 +41,6 @@
 - Preserve the latest read and pending edit when a getter, fallback, or
   change handler replaces the model during a refresh.
 - Reduce allocations when validation messages refresh.
-
-- Explain direct and WPF binding decisions in opt-in TX0241 reports, Quick Info
-  and CLI JSON. Keep authored ranges when replaying unchanged pages.
 - Support direct one-way named text and length displays in simple page scopes.
   Keep unrelated style setters from changing a list's binding mode.
 - Share nested property notifications in groups of up to eight adjacent readers,
@@ -39,6 +48,12 @@
 - Reduce direct editor allocations during attachment. Retire listeners when a
   control disconnects before `Loaded`, even during subscription. Preserve the
   new model when getters or event accessors replace the old one.
+
+### CLI and Visual Studio
+
+- Use opt-in TX0241 reports, Quick Info and CLI JSON to see why a binding runs
+  directly or uses WPF. Diagnostics keep their source locations when the
+  compiler reuses an unchanged page.
 
 ## [3.0.0]
 

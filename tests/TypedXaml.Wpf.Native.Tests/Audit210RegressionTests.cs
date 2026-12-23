@@ -88,6 +88,21 @@ public sealed class Audit210RegressionTests
     }
 
     [Fact]
+    public void TX0241_traces_both_await_bindings_to_the_authored_task()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Await Task="{wx:Bind LoadTask}">
+                <wx:Loaded><TextBlock /></wx:Loaded>
+            </wx:Await>
+            """, dataType: "local:AwaitVm", extraSource: AwaitVmSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: true);
+        fixture.AssertSuccess(2);
+        Assert.Equal(2, fixture.Result.BindingExplanations.Length);
+        Assert.All(fixture.Result.BindingExplanations, item =>
+            Assert.Equal("{wx:Bind LoadTask}", fixture.Input.Text.Substring(item.Span.Start, item.Span.Length)));
+    }
+
+    [Fact]
     public void Await_extracts_task_path_when_Path_is_not_first_argument()
     {
         var fixture = NativeTestSchema.Prepare("""

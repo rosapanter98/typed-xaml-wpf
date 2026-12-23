@@ -5,7 +5,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0)
+        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0 / 3.1)
 
         This WPF project uses `TypedXaml.Wpf` (compile-time checked XAML bindings, zero runtime DLLs).
 
@@ -16,7 +16,8 @@ internal static class AiRules
         - `{Visible BoolProp}` / `{tx:Not BoolProp}` — Boolean-to-Visibility / negated Boolean without converters.
         - `{Call Method(arg), When='CanRun'}` — typed `ICommand` / event call directly to ViewModel methods (`Parent.Method(Item)` inside templates).
         - `Background="{tx:Resource AccentBrush}"` checks a literal key at build time (`TX0227`). Keep the `tx:` prefix and declare `xmlns:tx="urn:typed-xaml"` on the root.
-        - 3.0 uses WPF bindings by default. To opt in to generated direct bindings, set `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj` and use `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` for optional `TX0241` coverage reports. Validation and custom converters can require WPF fallback. Supported cases include `OneWay`, `OneTime`, multi-hop paths, `{= expr}`, `{Visible}`, `{tx:Not}`, and `DataTemplate`s. Edits stay with WPF unless `<TypedXamlDirectTwoWayBindings>true</TypedXamlDirectTwoWayBindings>` is also set, which covers `TwoWay` (`TextBox` + `Debounce`, `CheckBox`/`ToggleButton`, `Slider`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue`, `DatePicker.SelectedDate`, `Expander.IsExpanded`, `Popup.IsOpen`).
+        - 3.x uses WPF bindings by default. To opt in to generated direct bindings, set `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj` and use `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` for optional `TX0241` coverage reports. Validation and custom converters can require WPF fallback. Supported cases include `OneWay`, `OneTime`, multi-hop paths, `{= expr}`, `{Visible}`, `{tx:Not}`, and `DataTemplate`s. Edits stay with WPF unless `<TypedXamlDirectTwoWayBindings>true</TypedXamlDirectTwoWayBindings>` is also set, which covers `TwoWay` (`TextBox` + `Debounce`, `CheckBox`/`ToggleButton`, `Slider`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue`, `DatePicker.SelectedDate`, `Expander.IsExpanded`). WPF handles `Popup.IsOpen`.
+        - In 3.1 with reporting enabled, use `dotnet typed-xaml fix MyApp.csproj --json` to inspect `build.diagnostics` for the source range, `engine`, `reasonCode` and optional `suggestion` of each binding. A WPF decision can preserve selection or validation and requires no repair.
 
         ## Layout, Forms & Inline State Setters
         - `<Grid Rows="Auto,*" Columns="*,Auto" Spacing="10">` and child `Row="1" Column="0" Grid.ColumnSpan="2"`.

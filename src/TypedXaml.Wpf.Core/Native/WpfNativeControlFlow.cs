@@ -27,6 +27,16 @@ internal sealed class WpfNativeControlFlow
 
     internal sealed record SyntheticLocation(int Line, int Column);
 
+    // Await lowers Task into both a content binding and a synthetic status binding.
+    // The latter uses the host coordinates internally to keep the two targets distinct.
+    internal (int Line, int Column)? AwaitTaskLocation(int line, int column)
+    {
+        foreach (var item in awaits)
+            if (WpfBindingMigrationEdits.Position(item.Host) == (line, column))
+                return WpfBindingMigrationEdits.Position(item.SourceAttr);
+        return null;
+    }
+
     internal sealed record Conditional(XAttribute Guard, int Line, int Column, XElement? ElseContainer = null);
     internal sealed record SwitchCase(string Value, XElement Container, XAttribute IsAttribute);
     internal sealed record SwitchPlan(XAttribute Selector, int Line, int Column, List<SwitchCase> Cases, XElement? DefaultContainer);

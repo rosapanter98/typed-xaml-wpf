@@ -12,6 +12,7 @@ using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using TypedXaml.Wpf.Generator;
 using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
 
@@ -53,39 +54,54 @@ internal static class XamlBindingNavigation
     // Hover and Go to Definition resolve all references in a page regardless of the caret.
     // Keep only one page per live compilation. Read fresh options before each lookup since
     // project default configuration can change independently of the Roslyn snapshot.
-    private sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
-        bool deferredImages, ImmutableArray<WpfBindingPropertyReference> references)
+    internal sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
+        bool deferredImages, bool report, bool twoWay, ImmutableArray<WpfBindingPropertyReference> references,
+        ImmutableArray<WpfBindingExplanation> explanations)
     {
         internal XamlFileInput Input { get; } = input;
         internal GeneratorOptions Options { get; } = options;
         internal bool ImplicitExtensions { get; } = implicitExtensions;
         internal bool ImplicitProperties { get; } = implicitProperties;
         internal bool DeferredImages { get; } = deferredImages;
+        internal bool Report { get; } = report;
+        internal bool TwoWay { get; } = twoWay;
+        internal ImmutableArray<WpfBindingExplanation> Explanations { get; } = explanations;
         internal ImmutableArray<WpfBindingPropertyReference> References { get; } = references;
     }
 
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Page?>> PagesByCompilation = new();
 
     internal static ImmutableArray<WpfBindingPropertyReference> PropertyReferences(XamlFileInput input,
-        Compilation compilation, GeneratorOptions options, Project project, CancellationToken token)
+        Compilation compilation, GeneratorOptions options, Project project, CancellationToken token) =>
+        GetPage(input, compilation, options, project, token).References;
+
+    internal static Page GetPage(XamlFileInput input, Compilation compilation, GeneratorOptions options,
+        Project project, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
         var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
         var deferredImages = XamlFormProperties.Supports(project, "Image.Phase");
+        var global = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
+        var report = WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindings") &&
+            WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindingsReport");
+        var twoWay = report && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectTwoWayBindings");
         var slot = PagesByCompilation.GetOrCreateValue(compilation);
         var page = Volatile.Read(ref slot.Value);
         if (page is not null && page.Input == input && page.Options == options &&
             page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties &&
-            page.DeferredImages == deferredImages)
-            return page.References;
+            page.DeferredImages == deferredImages && page.Report == report && page.TwoWay == twoWay)
+            return page;
 
+        var explanations = report ? ImmutableArray.CreateBuilder<WpfBindingExplanation>() : null;
         var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token,
             directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties,
-            includeDeferredImages: deferredImages);
+            includeDeferredImages: deferredImages, explanations: explanations, directTwoWayBindings: twoWay);
         token.ThrowIfCancellationRequested();
-        Interlocked.CompareExchange(ref slot.Value, new Page(input, options, implicitExtensions, implicitProperties, deferredImages, references), page);
-        return references;
+        var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, report, twoWay,
+            references, explanations?.ToImmutable() ?? ImmutableArray<WpfBindingExplanation>.Empty);
+        Interlocked.CompareExchange(ref slot.Value, current, page);
+        return current;
     }
 
     internal static async Task<Target?> FindDefinitionAsync(IReadOnlyCollection<Project> contexts,

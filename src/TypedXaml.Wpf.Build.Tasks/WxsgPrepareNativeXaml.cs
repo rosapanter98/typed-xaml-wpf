@@ -76,8 +76,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
 
     private readonly object gate = new();
     private bool cancelled;
-    private const string SnapshotItems = "/NativeCompilation/Sources/Item | /NativeCompilation/Pages/Item | " +
-        "/NativeCompilation/ContextPages/Item | /NativeCompilation/AdditionalFiles/Item | /NativeCompilation/AnalyzerConfigs/Item";
+    private static bool HasSnapshot(string group) =>
+        group is "Sources" or "Pages" or "ContextPages" or "AdditionalFiles" or "AnalyzerConfigs";
     private static readonly Regex DiagnosticLine = new(
         @"^(?<file>.*)\((?<line>\d+),(?<column>\d+)(?:,(?<endLine>\d+),(?<endColumn>\d+))?\): (?<severity>error|warning) (?<code>[^:]+): (?<message>.*)$", RegexOptions.CultureInvariant);
 
@@ -131,10 +131,14 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             {
                 publication = store.ReadCurrentForOwner(manifest,
                     WxsgAcquireIntermediateLease.TakeOwner(BuildEngine, IntermediateDirectory));
+                // Repair runs need a fresh structured report for every page, even
+                // when the previous publication matches all compilation inputs.
+                if (runCompiler && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TYPEDXAML_REPAIR_REPORTS")))
+                    publication = null;
                 PreparationSkipped = publication?.InputSignature == signature;
                 if (PreparationSkipped)
                 {
-                    ReplayWarnings(publication!.Document);
+                    foreach (var warning in publication!.Warnings) ReplayWarning(warning);
                     if (Log.HasLoggedErrors) return false;
                     SetOutputs(publication);
                 }
@@ -183,6 +187,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                         if (!snapshotHashes.TryGetValue(marker.GetAttribute("OriginalPath"), out var digest) ||
                             digest != marker.GetAttribute("InputHash"))
                             throw new InvalidDataException("Native reuse does not match the current input snapshot.");
+                    if (DirectBindingsReport && publication is not null)
+                        RetainCoverage(publication, candidate, reused);
                     Log.LogMessage(MessageImportance.Low, "Typed XAML reused {0} of {1} prepared pages.", reused.Count, Pages.Length);
                 }
                 using var mutation = store.AcquireMutation(ThrowIfCancelled);
@@ -265,12 +271,13 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // Individual reference snapshots are not part of the compiler request.
         request.DocumentElement!.SetAttribute("SharedInputs", NativeInputFile.SnapshotNamespace, sharedInputs);
         var prior = previous?.Document.DocumentElement;
-        // A full replay keeps warnings in authored order and applies the current diagnostic policy.
-        if (prior is not null && prior.GetAttribute("SharedInputs") == sharedInputs &&
-            prior.HasAttribute("BindingContext") && prior.SelectSingleNode("Warning") is null)
+        // Real warnings require a full replay under the current policy. Informational
+        // coverage can follow unchanged pages.
+        if (previous is not null && prior is not null && prior.GetAttribute("SharedInputs") == sharedInputs &&
+            prior.HasAttribute("BindingContext") && !previous.HasBlockingWarnings)
         {
             var pages = new Dictionary<string, XmlElement>(StringComparer.OrdinalIgnoreCase);
-            foreach (var page in prior.SelectNodes("Page")!.Cast<XmlElement>())
+            foreach (var page in previous.Outputs.Where(entry => entry.Name == "Page"))
             {
                 var orig = page.GetAttribute("OriginalPath");
                 if (!pages.ContainsKey(orig)) pages.Add(orig, page);
@@ -310,9 +317,13 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
 
         // Tie preparation to the text bytes already hashed into the signature.
         // These digests belong to this private request, not to the retained context.
-        foreach (XmlElement item in request.SelectNodes(SnapshotItems)!)
-            if (snapshotHashes.TryGetValue(item.GetAttribute("Path"), out var digest))
-                item.SetAttribute(NativeInputFile.SnapshotHashAttribute, NativeInputFile.SnapshotNamespace, digest);
+        foreach (XmlElement group in request.DocumentElement!)
+        {
+            if (!HasSnapshot(group.Name)) continue;
+            foreach (XmlElement item in group)
+                if (snapshotHashes.TryGetValue(item.GetAttribute("Path"), out var digest))
+                    item.SetAttribute(NativeInputFile.SnapshotHashAttribute, NativeInputFile.SnapshotNamespace, digest);
+        }
 
         // Runtime constants and BAML are observations of the current resolved implementation.
         // A later standalone replay of the retained manifest cannot reuse that observation.
@@ -428,33 +439,36 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // Keep their identities in the forwarded manifest for the real WPF build.
         var preparePeers = Pages.Length != 0;
         var taskAssembly = GetType().Assembly.Location;
-        var paths = new SortedSet<string>(StringComparer.OrdinalIgnoreCase)
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         { CompilerAssembly, launch.CompilerAssembly, taskAssembly };
+        var stamped = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
         var snapshotPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var projectText = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (XmlElement item in manifest.SelectNodes(SnapshotItems)!)
+        var contentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Walk the manifest once. The same file may be present in several groups,
+        // so apply stamp requirements after collecting all project text paths.
+        foreach (XmlElement group in manifest.DocumentElement!)
         {
-            var path = item.GetAttribute("Path");
-            snapshotPaths.Add(path);
-            if (item.ParentNode?.Name is "Sources" or "Pages" or "ContextPages" or "AnalyzerConfigs")
-                projectText.Add(path);
+            if (group.Name == "ReferencedResourcePages") continue;
+            foreach (XmlElement item in group)
+            {
+                var path = item.GetAttribute("Path");
+                if (preparePeers || group.Name != "Analyzers") paths.Add(path);
+                if (group.Name is "References" or "Analyzers") stamped.Add(path);
+                if (group.Name == "References") contentPaths.Add(path);
+                if (!HasSnapshot(group.Name)) continue;
+                snapshotPaths.Add(path);
+                if (group.Name != "AdditionalFiles") projectText.Add(path);
+            }
         }
-        // A tool or reference also declared as project text still needs its file stamp.
-        projectText.ExceptWith(paths);
-        foreach (XmlElement item in manifest.SelectNodes("/NativeCompilation/*[not(self::ReferencedResourcePages)]/Item")!)
-        {
-            var path = item.GetAttribute("Path");
-            var group = item.ParentNode?.Name;
-            if (preparePeers || group != "Analyzers") paths.Add(path);
-            if (group is "References" or "Analyzers") projectText.Remove(path);
-        }
+        projectText.ExceptWith(stamped);
+        contentPaths.UnionWith(snapshotPaths);
 
         // A generator or dependency can be replaced without changing its timestamp
         // or length. Fingerprint the same DLL search paths as PeerAnalyzerAssemblyLoader.
         var analyzerPaths = Analyzers.Select(item => FullPath(item.ItemSpec)).ToArray();
         var fingerprintPeers = preparePeers && analyzerPaths.Any(path =>
             string.Equals(Path.GetFileName(path), "CommunityToolkit.Mvvm.SourceGenerators.dll", StringComparison.OrdinalIgnoreCase));
-        var contentPaths = new HashSet<string>(snapshotPaths, StringComparer.OrdinalIgnoreCase);
         if (fingerprintPeers)
             foreach (var path in analyzerPaths) peerHashes[path] = NativeInputFile.MissingSnapshot;
 
@@ -499,8 +513,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             paths.Add(ruleSetPath);
             contentPaths.Add(ruleSetPath);
         }
-        foreach (XmlElement item in manifest.SelectNodes("/NativeCompilation/References/Item")!)
-            contentPaths.Add(item.GetAttribute("Path"));
+
         // Page order, paths and metadata are shared. Only the contents of a selected page
         // may vary independently, and the compiler must also prove its semantic context.
         var selected = new HashSet<string>(Pages.Select(page => FullPath(page.ItemSpec)), StringComparer.OrdinalIgnoreCase);
@@ -535,7 +548,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             return (path, metadata, NativeFileBatch.Hash(stream));
         }
 
-        foreach (var (path, metadata, digest) in NativeFileBatch.Process(paths.ToArray(), ReadSignature))
+        var orderedPaths = paths.ToArray();
+        Array.Sort(orderedPaths, StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, metadata, digest) in NativeFileBatch.Process(orderedPaths, ReadSignature))
         {
             var text = selected.Contains(path) ? pageInputs : commonInputs;
             text.Append('\n').Append(path).Append('|').Append(metadata);
@@ -572,7 +587,6 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     // sizes, timestamps and hashes. Do not re-open or re-stat the same paths per item.
     private void SetOutputs(NativePublication publication)
     {
-        var xml = publication.Document;
         var originals = new Dictionary<string, Queue<ITaskItem>>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in Pages)
         {
@@ -582,8 +596,14 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             queue.Enqueue(item);
         }
         var pages = new List<ITaskItem>(Pages.Length);
-        foreach (XmlElement entry in xml.SelectNodes("/NativeOutputs/Page")!)
+        var sources = new List<ITaskItem>();
+        foreach (var entry in publication.Outputs)
         {
+            if (entry.Name == "Source")
+            {
+                sources.Add(new TaskItem(entry.GetAttribute("Path")));
+                continue;
+            }
             var original = FullPath(entry.GetAttribute("OriginalPath"));
             if (!originals.TryGetValue(original, out var queue) || queue.Count == 0)
                 throw new InvalidOperationException("Native output does not match a selected original Page.");
@@ -599,8 +619,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         }
         if (originals.Count != 0) throw new InvalidOperationException("Native output omitted a selected Page.");
         PreparedPages = pages.ToArray();
-        GeneratedSources = xml.SelectNodes("/NativeOutputs/Source")!.Cast<XmlElement>()
-            .Select(entry => (ITaskItem)new TaskItem(entry.GetAttribute("Path"))).ToArray();
+        GeneratedSources = sources.ToArray();
         ContextSources = new ITaskItem[] { new TaskItem(publication.ContextPath) };
         WrittenFiles = publication.Files.Select(path => (ITaskItem)new TaskItem(path)).ToArray();
     }
@@ -651,7 +670,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         var endLine = 0;
         var endColumn = 0;
         if (!match.Success || !TryParseCoordinate("line", out var row) || !TryParseCoordinate("column", out var column) ||
-            match.Groups["endLine"].Success && (match.Groups["severity"].Value != "error" ||
+            match.Groups["endLine"].Success && (match.Groups["severity"].Value != "error" && match.Groups["code"].Value != "TX0241" ||
                 !TryParseCoordinate("endLine", out endLine) || !TryParseCoordinate("endColumn", out endColumn)))
             return false;
         var file = match.Groups["file"].Value;
@@ -661,8 +680,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             Log.LogError(null, code, null, file, row, column, endLine, endColumn, "{0}", message);
         else
         {
-            warnings.Add(new BuildWarningEventArgs(null, code, file, row, column, 0, 0, message, null, null));
-            LogPreparationWarning(code, file, row, column, message);
+            warnings.Add(new BuildWarningEventArgs(null, code, file, row, column, endLine, endColumn, message, null, null));
+            LogPreparationWarning(code, file, row, column, endLine, endColumn, message);
         }
         return true;
 
@@ -679,26 +698,41 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             element.SetAttribute("File", warning.File);
             element.SetAttribute("Line", warning.LineNumber.ToString(CultureInfo.InvariantCulture));
             element.SetAttribute("Column", warning.ColumnNumber.ToString(CultureInfo.InvariantCulture));
+            if (warning.EndLineNumber > 0)
+            {
+                element.SetAttribute("EndLine", warning.EndLineNumber.ToString(CultureInfo.InvariantCulture));
+                element.SetAttribute("EndColumn", warning.EndColumnNumber.ToString(CultureInfo.InvariantCulture));
+            }
             element.InnerText = warning.Message ?? string.Empty;
             document.DocumentElement!.AppendChild(element);
         }
     }
 
-    private void ReplayWarnings(XmlDocument document)
+    // Copy only decisions for pages the compiler actually reused, after proving
+    // the input hash and binding context. Never replay stale spans on edited pages.
+    private void RetainCoverage(NativePublication prior, XmlDocument candidate, XmlNodeList reused)
     {
-        foreach (XmlElement warning in document.SelectNodes("/NativeOutputs/Warning")!)
-            LogPreparationWarning(warning.GetAttribute("Code"), warning.GetAttribute("File"),
-                int.Parse(warning.GetAttribute("Line"), NumberStyles.None, CultureInfo.InvariantCulture),
-                int.Parse(warning.GetAttribute("Column"), NumberStyles.None, CultureInfo.InvariantCulture), warning.InnerText);
+        var paths = new HashSet<string>(reused.Cast<XmlElement>().Select(item => item.GetAttribute("OriginalPath")),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var report in prior.Warnings)
+        {
+            if (report.Entry.GetAttribute("Code") != "TX0241" || !paths.Contains(report.Entry.GetAttribute("File"))) continue;
+            candidate.DocumentElement!.AppendChild(candidate.ImportNode(report.Entry, deep: true));
+            ReplayWarning(report);
+        }
     }
 
-    private void LogPreparationWarning(string code, string file, int line, int column, string message)
+    private void ReplayWarning(NativeWarning warning) =>
+        LogPreparationWarning(warning.Entry.GetAttribute("Code"), warning.Entry.GetAttribute("File"),
+            warning.Line, warning.Column, warning.EndLine, warning.EndColumn, warning.Entry.InnerText);
+
+    private void LogPreparationWarning(string code, string file, int line, int column, int endLine, int endColumn, string message)
     {
         // Apply the current MSBuild command-line warning policy before publishing.
-        if (BuildEngine is IBuildEngine8 engine && engine.ShouldTreatWarningAsError(code))
+        if (string.Equals(code, "TX0241", StringComparison.Ordinal))
+            Log.LogMessage(null, code, null, file, line, column, endLine, endColumn, MessageImportance.High, "{0}", message);
+        else if (BuildEngine is IBuildEngine8 engine && engine.ShouldTreatWarningAsError(code))
             Log.LogError(null, code, null, file, line, column, 0, 0, "{0}", message);
-        else if (string.Equals(code, "TX0241", StringComparison.Ordinal))
-            Log.LogMessage(null, code, null, file, line, column, 0, 0, MessageImportance.High, "{0}", message);
         else
             Log.LogWarning(null, code, null, file, line, column, 0, 0, "{0}", message);
     }

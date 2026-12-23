@@ -1,10 +1,15 @@
 using Microsoft.Build.Framework;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TypedXaml.Wpf.Tool;
 
 internal sealed record BuildDiagnostic(string Severity, string? DiagnosticId, string? Message, string? Project,
-    string? File, int Line, int Column, int EndLine, int EndColumn);
+    string? File, int Line, int Column, int EndLine, int EndColumn,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Framework = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Engine = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasonCode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Suggestion = null);
 
 // MSBuild loads this type in the SDK process. Capture events instead of parsing
 // localized console text, including Native errors raised before CoreCompile.

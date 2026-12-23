@@ -6,6 +6,8 @@
     <StackPanel>
         <TextBox x:Name="Editor" Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
         <TextBlock x:Name="Echo" Text="{Binding Equipment}"/>
+        <TextBlock x:Name="NamedEcho" Text="{tx:Bind Text, ElementName=Editor}"/>
+        <TextBlock x:Name="InputLength" Text="{tx:Bind Text.Length, ElementName=ConsumedText}"/>
         <CheckBox x:Name="Check" IsThreeState="True" IsChecked="{tx:Bind Returned, Mode=TwoWay}"/>
         <Slider x:Name="Level" ValueChanged="Consume" Maximum="100" Value="{tx:Bind Charge, Mode=TwoWay}"/>
         <ProgressBar x:Name="Gauge" Value="{Binding Charge, Mode=OneWay}"/>

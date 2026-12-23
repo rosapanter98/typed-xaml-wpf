@@ -306,6 +306,43 @@ public sealed partial class DirectBindingTests
         });
     }
 
+    [Fact]
+    public void ItemsSource_respects_only_selection_styles_compatible_with_each_control()
+    {
+        var fixture = PrepareEdge("""
+            <StackPanel>
+              <StackPanel.Resources>
+                <Style x:Key="Status" TargetType="TextBlock">
+                  <Setter Property="Text" Value="{Binding Query}" />
+                </Style>
+                <Style TargetType="{x:Type ComboBox}">
+                  <Setter Property="SelectedItem" Value="{Binding Choice}" />
+                </Style>
+              </StackPanel.Resources>
+              <ListBox x:Name="Rows" ItemsSource="{Bind Names}" />
+              <ComboBox x:Name="Picker" ItemsSource="{Bind Names}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(2);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var type = assembly.GetType("NativePrepareFixture.EdgeModel", throwOnError: true)!;
+            var list = (ListBox)view.FindName("Rows");
+            var picker = (ComboBox)view.FindName("Picker");
+            Assert.Null(list.GetBindingExpression(ItemsControl.ItemsSourceProperty));
+            Assert.NotNull(picker.GetBindingExpression(ItemsControl.ItemsSourceProperty));
+            for (var i = 0; i < 2; i++)
+            {
+                dynamic model = Activator.CreateInstance(type)!;
+                view.DataContext = (object)model;
+                PumpDispatcher(5);
+                Assert.Same((object)model.Names, list.ItemsSource);
+                Assert.Same((object)model.Names, picker.ItemsSource);
+            }
+        });
+    }
+
     [Theory]
     [InlineData("""<ComboBox IsEditable="True" ItemsSource="{Bind Names}" Text="{Bind Choice, Mode=TwoWay}" />""", "selection element")]
     [InlineData("""<ListBox ItemsSource="{Bind Names}"><ListBox.SelectedItem><Binding Path="Choice" /></ListBox.SelectedItem></ListBox>""", "selection element")]

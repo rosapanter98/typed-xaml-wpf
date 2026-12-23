@@ -717,6 +717,13 @@ Add `-IncludeCompletion` to check the XAML completion lists in Visual Studio
 stock and Typed XAML candidates. It restores the buffer and caret after
 each check and records the candidates in the editor log.
 
+Add `-IncludeBindingReports` to enable direct bindings and TX0241 in the
+private fixture. This includes member completion. Quick Info must identify
+the direct property and explain why an unsaved two-way editor uses WPF.
+`BindingReportsPassed` checks the installed provider's text and source spans.
+The editor log records broker delivery and popup visibility separately.
+Combine with `-IncludeCompact` to check the shorthand spelling too.
+
 Run `-MeasureEditorOnly` separately to time Quick Info on an open XAML page
 and unsaved edits through to the matching squiggle and Error List entry.
 `result.json` stores each sample in `EditorTimings` in microseconds. Exclude

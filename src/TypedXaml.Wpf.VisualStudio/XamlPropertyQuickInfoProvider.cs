@@ -17,6 +17,7 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Utilities;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
 
@@ -59,9 +60,10 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 common = info;
                 continue;
             }
-            var hits = XamlBindingNavigation.PropertyReferences(page.Input, page.Compilation, page.Options,
-                    project, token)
-                .Where(hit => hit.Span.Contains(position)).Take(2).ToArray();
+            var bindingPage = XamlBindingNavigation.GetPage(page.Input, page.Compilation, page.Options, project, token);
+            var hits = bindingPage.References.Where(hit => hit.Span.Contains(position)).Take(2).ToArray();
+            var decisions = bindingPage.Explanations.Where(item => item.Span.Contains(position)).Take(2).ToArray();
+            var decision = decisions.Length == 1 ? decisions[0] : null;
             (TextSpan Span, string Content) current;
             if (hits.Length == 1)
             {
@@ -69,8 +71,14 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 var content = property.ToDisplayString(Signature);
                 var summary = Summary(property.GetDocumentationCommentXml(cancellationToken: token));
                 if (summary.Length > 0) content += Environment.NewLine + summary;
+                if (decision is not null) content += Environment.NewLine + decision.Message;
+                if (bindingPage.Report && WpfRefreshDetails.ForProperty(property) is { } refresh &&
+                    decision?.Message.Contains(refresh) != true)
+                    content += Environment.NewLine + refresh;
                 current = (hits[0].Span, content);
             }
+            else if (hits.Length == 0 && decision is not null)
+                current = (decision.Span, decision.Message);
             else if (hits.Length == 0 && XamlTemplateEditor.Hover(project, page.Input, page.Compilation,
                 page.Options, position, token) is { } template)
                 current = template;

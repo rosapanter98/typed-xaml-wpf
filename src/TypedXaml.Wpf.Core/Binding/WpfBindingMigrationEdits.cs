@@ -409,30 +409,40 @@ internal sealed class WpfBindingMigrationEdits
         => " xmlns:" + prefix + "=\"" + xmlNamespace.NamespaceName + "\"";
 
     internal bool TryGetValueSpan(XAttribute attribute, out int start, out int end)
+        => TryGetValueSpan(source, NameStart(attribute), out start, out end);
+
+    internal static bool TryGetValueSpan(string source, int nameStart, out int start, out int end)
     {
         start = end = 0;
-        var cursor = NameEnd(attribute);
+        var cursor = NameEnd(source, nameStart);
         if (cursor < 0) return false;
-        SkipSpaces(ref cursor);
+        SkipSpaces(source, ref cursor);
         if (cursor >= source.Length || source[cursor++] != '=') return false;
-        SkipSpaces(ref cursor);
+        SkipSpaces(source, ref cursor);
         if (cursor >= source.Length || source[cursor] is not ('\'' or '"')) return false;
         start = cursor + 1;
         end = source.IndexOf(source[cursor], start);
         return end >= start;
     }
 
-    private int NameEnd(XObject node)
+    private int NameEnd(XObject node) => NameEnd(source, NameStart(node));
+
+    private int NameStart(XObject node)
     {
         var (line, column) = Position(node);
         if (line <= 0 || line > lineStarts.Count || column <= 0) return -1;
-        var start = lineStarts[line - 1] + column - 1;
+        return lineStarts[line - 1] + column - 1;
+    }
+
+    private static int NameEnd(string source, int start)
+    {
+        if (start < 0) return -1;
         var end = start;
         while (end < source.Length && source[end] is not (' ' or '\t' or '\r' or '\n' or '/' or '>' or '=')) end++;
         return end > start && end < source.Length ? end : -1;
     }
 
-    private void SkipSpaces(ref int cursor)
+    private static void SkipSpaces(string source, ref int cursor)
     {
         while (cursor < source.Length && source[cursor] is ' ' or '\t' or '\r' or '\n') cursor++;
     }

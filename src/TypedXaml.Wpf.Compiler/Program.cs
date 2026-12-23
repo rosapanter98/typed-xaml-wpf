@@ -681,13 +681,13 @@ internal static class Program
             cancellationToken.ThrowIfCancellationRequested();
             var input = inputs[index];
             var (result, namespaceOnly) = preparedPages.GetResult(index);
-            repairReport?.BeginPage(input.Input);
+            repairReport?.BeginPage(input.Input, result);
             SourceText? authoredText = null;
             foreach (var diagnostic in result.Diagnostics)
             {
                 var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
                 LinePositionSpan? range = null;
-                if (error && result.DiagnosticSpans.TryGetValue(diagnostic, out var span))
+                if ((error || diagnostic.Id == "TX0241") && result.DiagnosticSpans.TryGetValue(diagnostic, out var span))
                 {
                     authoredText ??= SourceText.From(input.Input.Text);
                     range = authoredText.Lines.GetLinePositionSpan(span);

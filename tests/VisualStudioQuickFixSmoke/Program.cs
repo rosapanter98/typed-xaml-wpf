@@ -181,6 +181,7 @@ internal static partial class Program
             var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(analyzerType)!;
             var reference = new AnalyzerImageReference(ImmutableArray.Create(analyzer));
             VerifyCompletionCommitOwnership();
+            await VerifyBindingHoverAsync(Path.GetDirectoryName(args.Single())!).ConfigureAwait(false);
             await VerifyProjectFixAsync(reference).ConfigureAwait(false);
             Console.WriteLine("Visual Studio quick-fix smoke passed.");
             return 0;

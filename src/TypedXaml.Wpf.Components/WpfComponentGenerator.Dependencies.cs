@@ -10,6 +10,25 @@ namespace TypedXaml.Wpf.Components;
 
 public sealed partial class WpfComponentGenerator
 {
+    // Invert the actual generated notifications, including indirect reads and explicit [DependsOn] paths.
+    private static void EmitRefreshDetails(StringBuilder sb, Dictionary<string, List<string>> dependents,
+        Dictionary<string, List<CommandInfo>> commands, InheritedState inherited)
+    {
+        var notifications = dependents.Keys.Where(source => inherited.CanFollow || !inherited.Names.Contains(source))
+            .OrderBy(source => source, StringComparer.Ordinal)
+            .SelectMany(source => dependents[source].Select(member => (Member: member, Source: source, Guard: false))
+                .Concat(commands[source].Select(cmd => (Member: cmd.PropertyName, Source: source, Guard: true))));
+        foreach (var group in notifications.GroupBy(item => (item.Member, item.Guard)))
+        {
+            var member = group.Key.Member;
+            var label = group.Key.Guard ? member + ".CanExecute" : member;
+            var message = label + " refreshes on changes to " + string.Join(", ", group.Select(item => item.Source)) + ".";
+            sb.Append("[global::TypedXaml.Wpf.GeneratedRefreshAttribute(")
+                .Append(SymbolDisplay.FormatLiteral(member, true)).Append(", ")
+                .Append(SymbolDisplay.FormatLiteral(message, true)).AppendLine(")]");
+        }
+    }
+
     // Store notification paths as additional sources in the existing reverse graph.
     // All reads of the same prefix share one weak listener (Customer, Customer.Address).
     private sealed class NestedDependencies(

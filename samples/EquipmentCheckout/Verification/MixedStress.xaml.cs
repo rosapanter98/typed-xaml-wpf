@@ -182,15 +182,34 @@ public partial class MixedStress : UserControl
 #endif
         Require(view.IsLoaded, "The mixed editor must be mounted.");
 #if CHECKOUT_DIRECT
-        Require(!BindingOperations.IsDataBound(view.ByIndex, ComboBox.SelectedIndexProperty) &&
-            !BindingOperations.IsDataBound(view.ByIndex, ItemsControl.ItemsSourceProperty) &&
-            !BindingOperations.IsDataBound(view.QuantityPreview, TextBlock.TextProperty) &&
-            !BindingOperations.IsDataBound(view.Picker, ComboBox.SelectedItemProperty) &&
-            !BindingOperations.IsDataBound(view.ByKey, ComboBox.SelectedValueProperty) &&
-            !BindingOperations.IsDataBound(view.ConsumedText, TextBox.TextProperty) &&
-            !BindingOperations.IsDataBound(view.OnBlur, TextBox.TextProperty) &&
-            !BindingOperations.IsDataBound(view.Delayed, TextBox.TextProperty) &&
-            !BindingOperations.IsDataBound(view.Editor, TextBox.TextProperty), "Expected direct paths.");
+        static void ExpectDirect(FrameworkElement target, DependencyProperty property) =>
+            Require(!BindingOperations.IsDataBound(target, property), $"Expected direct assignment for {target.Name}.{property.Name}.");
+        static void ExpectWpf(FrameworkElement target, DependencyProperty property) =>
+            Require(BindingOperations.IsDataBound(target, property), $"Expected WPF binding for {target.Name}.{property.Name}.");
+
+        ExpectDirect(view.Editor, TextBox.TextProperty);
+        ExpectDirect(view.Check, CheckBox.IsCheckedProperty);
+        ExpectDirect(view.Filter, TextBox.TextProperty);
+        ExpectDirect(view.OnBlur, TextBox.TextProperty);
+        ExpectDirect(view.QuantityPreview, TextBlock.TextProperty);
+        ExpectDirect(view.Selection, TextBlock.TextProperty);
+        ExpectDirect(view.NamedEcho, TextBlock.TextProperty);
+        ExpectWpf(view.InputLength, TextBlock.TextProperty);
+
+        // WPF preserves validation and source update order for XAML handlers on the write event.
+        // OnBlur handles TextChanged but writes on LostFocus, so it can still use a direct writer.
+        ExpectWpf(view.Quantity, TextBlock.TextProperty);
+        ExpectWpf(view.Level, Slider.ValueProperty);
+        ExpectWpf(view.Calendar, DatePicker.SelectedDateProperty);
+        ExpectWpf(view.ConsumedText, TextBox.TextProperty);
+        ExpectWpf(view.ConsumedFlag, CheckBox.IsCheckedProperty);
+        ExpectWpf(view.Delayed, TextBox.TextProperty);
+        ExpectWpf(view.Details, Expander.IsExpandedProperty);
+        ExpectWpf(view.ByIndex, ComboBox.SelectedIndexProperty);
+        ExpectWpf(view.Picker, ComboBox.SelectedItemProperty);
+        ExpectWpf(view.ByKey, ComboBox.SelectedValueProperty);
+        foreach (var picker in new[] { view.Picker, view.ByKey, view.ByIndex })
+            ExpectWpf(picker, ItemsControl.ItemsSourceProperty);
 #endif
         var cascade = new StressLoan();
         view.DataContext = cascade;
@@ -295,6 +314,9 @@ public partial class MixedStress : UserControl
                 HeadlessWindow.Pump();
                 Require(view.IsLoaded && view.Editor.Text == model.Equipment && view.Echo.Text == model.Equipment,
                     $"Loaded={view.IsLoaded}, model='{model.Equipment}', editor='{view.Editor.Text}', WPF='{view.Echo.Text}'.");
+                Require(view.NamedEcho.Text == view.Editor.Text &&
+                    view.InputLength.Text == view.ConsumedText.Text.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "Named reads lost the current editor or missed a handled change.");
                 Require(view.Check.IsChecked == model.Returned && view.Calendar.SelectedDate == model.Due &&
                     view.Level.Value == model.Charge && view.Gauge.Value == model.Charge &&
                     view.Details.IsExpanded == model.Expanded, "Editor values diverged.");

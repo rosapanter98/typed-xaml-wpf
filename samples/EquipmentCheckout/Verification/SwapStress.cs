@@ -61,6 +61,18 @@ internal static class SwapStress
             Require(binding?.ParentBinding.Delay == 100 && binding.ParentBinding.Path.Path ==
                 (stock ? "Draft.Query" : "(0).(1)"), $"{route} delayed editor has the wrong path.");
 #endif
+            // Direct Debounce saves to the outgoing DataContext on replacement or unload.
+            // A replacement within the same model cancels the timer. WPF Delay cancels both.
+            var expectedQueries = new string?[drafts.Length];
+            void CheckRetired(int index)
+            {
+                var draft = drafts[index];
+                var saved = expectedQueries[index];
+                Require(draft.Writes == (saved is null ? 0 : 1) && draft.Query == (saved ?? $"query {index}") &&
+                    draft.Note == $"note {index}" && draft.Equipment == $"kit {index}",
+                    $"{route} retired draft {index} expected {(saved ?? "no write")}, got {draft.Writes} writes, query '{draft.Query}'.");
+            }
+
             // Burst without pumping. Leave both timers and lost-focus edits pending at replacement.
             for (int i = 1; i <= Swaps; i++)
             {
@@ -73,6 +85,7 @@ internal static class SwapStress
 
                 if (i % 2 == 0)
                 {
+                    if (binding is null) expectedQueries[i - 1] = $"pending query {i}";
                     if (i % 8 == 0)
                         panel.DataContext = null;
                     panel.DataContext = model = new SwapModel(current);
@@ -85,8 +98,9 @@ internal static class SwapStress
                 }
                 LoseFocus(note);
                 Require(search.Text == current.Query && note.Text == current.Note &&
-                    equipment.Text == current.Equipment && current.Writes == 0 && previous.Writes == 0,
-                    $"{route} swap {i} leaked a value or wrote to a draft.");
+                    equipment.Text == current.Equipment && current.Writes == 0,
+                    $"{route} swap {i} leaked a value or wrote to the incoming draft.");
+                CheckRetired(i - 1);
 
                 if (i % 32 == 0)
                 {
@@ -103,9 +117,11 @@ internal static class SwapStress
 
             search.SetCurrentValue(TextBox.TextProperty, "unloaded query");
             note.SetCurrentValue(TextBox.TextProperty, "unloaded note");
+            if (binding is null) expectedQueries[Swaps] = "unloaded query";
             panel.Children.Remove(view);
             HeadlessWindow.Pump();
             Require(!view.IsLoaded && view.DataContext is null, $"{route} editor did not detach.");
+            CheckRetired(Swaps);
             equipment.SetCurrentValue(TextBox.TextProperty, "disconnected");
             LoseFocus(note);
 
@@ -160,8 +176,9 @@ internal static class SwapStress
                 $"{route} focus and immediate edits should each write once, with the query still pending.");
             await committed.Task.WaitAsync(TimeSpan.FromSeconds(3));
             HeadlessWindow.Pump();
-            Require(active.Query == "commit query" && active.Writes == 3 && drafts.All(d => d.Writes == 0),
-                $"{route} expected one delayed commit and no writes to retired drafts.");
+            Require(active.Query == "commit query" && active.Writes == 3,
+                $"{route} expected one delayed commit.");
+            for (int i = 0; i < drafts.Length; i++) CheckRetired(i);
             Console.WriteLine($"PASS  {route} {Swaps} rapid root/draft swaps, queued notifications, detach and edit recovery.");
         }
     }

@@ -20,6 +20,7 @@
     <CompilerVisibleProperty Include="TypedXamlBackend" Condition="'$(TypedXamlBackend)' != ''" />
     <CompilerVisibleProperty Include="TypedXamlSkipGenerators" />
     <CompilerVisibleProperty Include="TypedXamlEnabled" />
+    <CompilerVisibleProperty Include="TypedXamlDirectBindings;TypedXamlDirectBindingsReport;TypedXamlDirectTwoWayBindings" />
     <CompilerVisibleProperty Include="DesignTimeBuild" />
     <CompilerVisibleProperty Include="SkipCompilerExecution" />
   </ItemGroup>

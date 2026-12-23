@@ -8,6 +8,7 @@ param(
     [switch]$CompilerReuse,
     [switch]$AutomaticCompilerReuse,
     [switch]$SharedCSharp,
+    [switch]$CheckBindingReports,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
     [ValidateRange(0, 2147483647)][int]$ExtraSourceFiles = 0
 )
@@ -394,6 +395,42 @@ public partial class $name : System.Windows.Controls.UserControl
                 BodyEditRetainedPublication = $bodyEditPublication.Stamp -ceq $noOpPublication.Stamp
             })
         }
+    }
+    if ($CheckBindingReports) {
+        # Run outside the timed loop. The edit shifts both authored spans on one page.
+        $reportArgs = @('build', $native.Project, '-c', 'Release', '--no-restore', '-v:d', '-tl:off',
+            '-warnaserror:TX0241', '-p:TypedXamlDirectBindings=true', '-p:TypedXamlDirectBindingsReport=true') + $common
+        $page = Join-Path $native.Directory 'View0001.xaml'
+        foreach ($step in 'initial','edit','unchanged') {
+            if ($step -eq 'edit') {
+                [IO.File]::WriteAllText($page, [Environment]::NewLine + [IO.File]::ReadAllText($page))
+            }
+            Invoke-DotNet "report-$step" $reportArgs $null
+            $log = Join-Path $logs "report-$step.log"
+            $rows = @(Select-String -LiteralPath $log -Pattern 'message TX0241: \[' | ForEach-Object { $_.Line.Trim() })
+            $summaries = @(Select-String -LiteralPath $log -SimpleMatch 'message TX0241: Direct bindings:')
+            if ($summaries.Count -ne $generated -or $rows.Count -ne 2 * $generated -or
+                ($rows -notmatch '\(\d+,\d+,\d+,\d+\): message TX0241:')) {
+                throw "Incomplete binding summaries, decisions or spans in $log"
+            }
+            if ($step -eq 'unchanged' -and !(Select-String -LiteralPath $log -Quiet -SimpleMatch "WXSG native preparation is unchanged; reused $generated prepared pages.")) {
+                throw "Expected cached binding reports in $log"
+            }
+            if ($step -eq 'initial') {
+                $expected = @($rows | ForEach-Object {
+                    $_ -replace 'View0001\.xaml\((\d+),(\d+),(\d+),', {
+                        $groups = $_.Groups
+                        'View0001.xaml({0},{1},{2},' -f (1 + [int]$groups[1].Value), $groups[2].Value, (1 + [int]$groups[3].Value)
+                    }
+                })
+                continue
+            }
+            if (Compare-Object $expected $rows) { throw "Stale or missing binding spans in $log" }
+            if ($step -eq 'edit' -and $generated -gt 1 -and !(Select-String -LiteralPath $log -Quiet -SimpleMatch "Typed XAML reused $($generated-1) of $generated prepared pages.")) {
+                throw "Binding reports disabled page reuse in $log"
+            }
+        }
+        $result.BindingReportsChecked = $generated
     }
     if ((Get-FileHash -LiteralPath $localArchive -Algorithm SHA256).Hash -cne $packageHash) {
         throw 'The benchmark feed archive changed.'

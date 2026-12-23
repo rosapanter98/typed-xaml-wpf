@@ -463,6 +463,14 @@ internal static class BindingSmoke
         var outer = AppSmoke.Named<StackPanel>(view, "OuterSource");
         var self = AppSmoke.Named<TextBlock>(view, "SelfPreview");
 
+        var expectsWpfLength = true;
+#if CHECKOUT_DIRECT
+        expectsWpfLength = view is not CompiledProbes;
+#endif
+        Require(BindingOperations.IsDataBound(length, TextBlock.TextProperty) == expectsWpfLength,
+            "Only direct mode reads the named text length without a WPF binding.");
+        Require(BindingOperations.IsDataBound(mirror, TextBox.TextProperty),
+            "The two-way named editor retains WPF update timing.");
         Require(mirror.Text == "From source", "The binding resolves the named TextBox.");
         Require(length.Text == source.Text.Length.ToString(), "The read path reaches the named element's nested property.");
         AppSmoke.SetText(source, "Edited source");
@@ -470,6 +478,7 @@ internal static class BindingSmoke
         Require(mirror.Text == "Edited source", "The named source's dependency-property change reaches the target.");
         AppSmoke.SetText(mirror, "Edited mirror");
         Require(source.Text == "Edited mirror", "TwoWay binding writes back to the named element.");
+        Require(length.Text == source.Text.Length.ToString(), "The length follows edits made through the two-way mirror.");
 
         Require(ancestor.Text == "outer", "FindAncestor honors AncestorLevel and selects the second panel.");
         Require(self.Text == "self", "RelativeSource Self reads the target's own property.");

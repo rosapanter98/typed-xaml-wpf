@@ -394,14 +394,14 @@ internal sealed class NativePublicationStore
         Dictionary<string, (string Kind, string ExpectedDigest)> dependencies)
     {
         var prior = previous.Document.DocumentElement!;
-        if (prior.SelectSingleNode("Warning") is not null ||
+        if (previous.HasBlockingWarnings ||
             prior.GetAttribute("SharedInputs") != root.GetAttribute("SharedInputs") ||
             prior.GetAttribute("BindingContext") != root.GetAttribute("BindingContext"))
             throw new InvalidDataException("Native page reuse requires the same compilation context.");
 
         var files = prior.SelectNodes("File")!.Cast<XmlElement>()
             .ToDictionary(file => file.GetAttribute("Path"), StringComparer.OrdinalIgnoreCase);
-        var outputs = prior.SelectNodes("Page | Source")!.Cast<XmlElement>()
+        var outputs = previous.Outputs
             .ToLookup(item => item.GetAttribute("OriginalPath"), StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(dependencies.Keys.Select(path => Path.GetFileName(path)), StringComparer.OrdinalIgnoreCase);
         // XmlDocument links siblings in one direction. Repeated InsertBefore
@@ -507,36 +507,48 @@ internal sealed class NativePublicationStore
         var root = document.DocumentElement!;
         if (!IsAbsolute(root.GetAttribute("IntermediateDirectory")) || !IsAbsolute(root.GetAttribute("ProjectDirectory")) ||
             string.IsNullOrWhiteSpace(root.GetAttribute("ProjectName")) || string.IsNullOrWhiteSpace(root.GetAttribute("AssemblyName"))) return null;
-        foreach (var entry in root.ChildNodes.OfType<XmlElement>())
-        {
-            if (entry.NamespaceURI.Length != 0 || entry.Name is not ("Page" or "Source" or "File" or "Warning")) return null;
-            if (entry.Name == "Warning" && (string.IsNullOrWhiteSpace(entry.GetAttribute("Code")) ||
-                !int.TryParse(entry.GetAttribute("Line"), NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
-                !int.TryParse(entry.GetAttribute("Column"), NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
-                entry.ChildNodes.OfType<XmlElement>().Any())) return null;
-        }
-        var files = root.SelectNodes("File")!;
-        var dependencies = new List<NativeDependency>(files.Count);
+        // Index the validated entries once. Unchanged builds can replay diagnostics
+        // and return outputs without another XML scan or parsing coordinates twice.
+        var dependencies = new List<NativeDependency>();
+        var outputs = new List<XmlElement>();
+        var warnings = new List<NativeWarning>();
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (XmlElement file in files)
-        {
-            var path = Confined(contentRoot, file.GetAttribute("Path"));
-            if (!paths.Add(path)) return null;
-            if (!long.TryParse(file.GetAttribute("Length"), NumberStyles.None, CultureInfo.InvariantCulture, out var length) || length < 0 ||
-                !long.TryParse(file.GetAttribute("UtcTicks"), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) || ticks > DateTime.MaxValue.Ticks ||
-                file.GetAttribute("SHA256").Length != 64 || !file.GetAttribute("SHA256").All(Uri.IsHexDigit)) return null;
-            dependencies.Add(new NativeDependency(path, length, ticks, file.GetAttribute("SHA256")));
-        }
         var context = Confined(contentRoot, root.GetAttribute("ContextSourcePath"));
         var inputs = Confined(contentRoot, root.GetAttribute("ContextManifestPath"));
+        var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { context, inputs };
+        foreach (XmlNode node in root)
+        {
+            if (node is not XmlElement entry) continue;
+            if (entry.NamespaceURI.Length != 0) return null;
+            switch (entry.Name)
+            {
+                case "Page":
+                case "Source":
+                    if (!references.Add(Confined(contentRoot, entry.GetAttribute("Path")))) return null;
+                    outputs.Add(entry);
+                    break;
+                case "Warning":
+                    if (!NativeWarning.TryRead(entry, out var warning)) return null;
+                    warnings.Add(warning);
+                    break;
+                case "File":
+                    var path = Confined(contentRoot, entry.GetAttribute("Path"));
+                    var digest = entry.GetAttribute("SHA256");
+                    if (!paths.Add(path) ||
+                        !long.TryParse(entry.GetAttribute("Length"), NumberStyles.None, CultureInfo.InvariantCulture, out var length) || length < 0 ||
+                        !long.TryParse(entry.GetAttribute("UtcTicks"), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) || ticks > DateTime.MaxValue.Ticks ||
+                        digest.Length != 64 || !digest.All(Uri.IsHexDigit)) return null;
+                    dependencies.Add(new NativeDependency(path, length, ticks, digest));
+                    break;
+                default:
+                    return null;
+            }
+        }
         if (!paths.Contains(context) || !paths.Contains(inputs) ||
             !string.Equals(Path.GetDirectoryName(context), Path.GetDirectoryName(inputs), StringComparison.OrdinalIgnoreCase) ||
             Path.GetFileName(context) != NativePublicationStore.SourceFileName || Path.GetFileName(inputs) != NativePublicationStore.ManifestFileName) return null;
-        var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { context, inputs };
-        foreach (XmlElement entry in root.SelectNodes("Page | Source")!)
-            if (!references.Add(Confined(contentRoot, entry.GetAttribute("Path")))) return null;
         if (!references.SetEquals(paths)) return null;
-        return new NativePublication(recordPath, document, pendingPath, dependencies, descriptorDigest, contentRoot);
+        return new NativePublication(recordPath, document, pendingPath, dependencies, outputs, warnings, descriptorDigest, contentRoot);
     }
 
     private bool ValidateDependencies(NativePublication publication)
@@ -794,10 +806,37 @@ internal readonly struct NativeDependency(string path, long length, long utcTick
     internal string Digest { get; } = digest;
 }
 
+internal readonly struct NativeWarning(XmlElement entry, int line, int column, int endLine, int endColumn)
+{
+    internal XmlElement Entry { get; } = entry;
+    internal int Line { get; } = line;
+    internal int Column { get; } = column;
+    internal int EndLine { get; } = endLine;
+    internal int EndColumn { get; } = endColumn;
+
+    internal static bool TryRead(XmlElement entry, out NativeWarning warning)
+    {
+        warning = default;
+        var endLine = 0;
+        var endColumn = 0;
+        if (string.IsNullOrWhiteSpace(entry.GetAttribute("Code")) ||
+            !Read("Line", out var line) || !Read("Column", out var column) ||
+            ((entry.HasAttribute("EndLine") || entry.HasAttribute("EndColumn")) &&
+             (!Read("EndLine", out endLine) || !Read("EndColumn", out endColumn))) ||
+            entry.ChildNodes.OfType<XmlElement>().Any()) return false;
+        warning = new NativeWarning(entry, line, column, endLine, endColumn);
+        return true;
+
+        bool Read(string name, out int value) =>
+            int.TryParse(entry.GetAttribute(name), NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
+}
+
 internal sealed class NativePublication
 {
     internal NativePublication(string recordPath, XmlDocument document, string? pendingPath,
-        IReadOnlyList<NativeDependency> dependencies, string? descriptorDigest, string contentRoot)
+        IReadOnlyList<NativeDependency> dependencies, IReadOnlyList<XmlElement> outputs,
+        IReadOnlyList<NativeWarning> warnings, string? descriptorDigest, string contentRoot)
     {
         this.contentRoot = contentRoot;
         DescriptorDigest = descriptorDigest;
@@ -805,6 +844,8 @@ internal sealed class NativePublication
         Document = document;
         PendingPath = pendingPath;
         Dependencies = dependencies;
+        Outputs = outputs;
+        Warnings = warnings;
     }
 
     private readonly string contentRoot;
@@ -839,5 +880,8 @@ internal sealed class NativePublication
     internal string ContextPath => Document.DocumentElement!.GetAttribute("ContextSourcePath");
     internal string InputsPath => Document.DocumentElement!.GetAttribute("ContextManifestPath");
     internal IReadOnlyList<NativeDependency> Dependencies { get; }
+    internal IReadOnlyList<XmlElement> Outputs { get; }
+    internal IReadOnlyList<NativeWarning> Warnings { get; }
+    internal bool HasBlockingWarnings => Warnings.Any(warning => warning.Entry.GetAttribute("Code") != "TX0241");
     internal IEnumerable<string> Files => Dependencies.Select(file => file.Path).Append(RecordPath);
 }

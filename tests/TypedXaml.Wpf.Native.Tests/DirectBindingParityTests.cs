@@ -478,6 +478,98 @@ public sealed partial class DirectBindingTests
         });
     }
 
+    [Fact]
+    public void Connected_editor_removed_before_loaded_releases_its_model_and_rebinds_on_return()
+    {
+        var fixture = PrepareDirect("""
+            <TextBox x:Name="Edit" Text="{Bind Title, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var type = asm.GetType("NativePrepareFixture.DirectVm", true)!;
+            dynamic first = Activator.CreateInstance(type)!;
+            dynamic next = Activator.CreateInstance(type)!;
+            var editor = (TextBox)view.FindName("Edit");
+            var panel = new Grid();
+            using var host = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("Editor") { WindowStyle = 0 });
+            host.RootVisual = panel;
+            PumpDispatcher(20);
+
+            panel.Children.Add(view);
+            Assert.Same(host, PresentationSource.FromVisual(view));
+            Assert.False(view.IsLoaded);
+            view.DataContext = first;
+            first.Title = "First";
+            Assert.Equal("First", editor.Text);
+            view.DataContext = next;
+            Assert.Equal(0, (int)first.SubscriberCount);
+            Assert.Equal(1, (int)next.SubscriberCount);
+            editor.Text = "Next";
+            Assert.Equal("Next", (string)next.Title);
+
+            // The edit can finish before WPF delivers a single Loaded event.
+            Assert.False(view.IsLoaded);
+            panel.Children.Remove(view);
+            Assert.Equal(0, (int)next.SubscriberCount);
+            view.DataContext = first;
+            editor.Text = "Detached";
+            PumpDispatcher(20);
+            Assert.Equal("First", (string)first.Title);
+            Assert.Equal(0, (int)first.SubscriberCount);
+
+            panel.Children.Add(view);
+            PumpDispatcher(20);
+            Assert.Equal("First", editor.Text);
+            Assert.Equal(1, (int)first.SubscriberCount);
+            view.DataContext = next;
+            Assert.Equal("Next", editor.Text);
+            Assert.Equal(0, (int)first.SubscriberCount);
+            panel.Children.Remove(view);
+            Assert.Equal(0, (int)next.SubscriberCount);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Removing_the_view_inside_a_subscription_does_not_leave_a_live_handler(bool beforeMount)
+    {
+        var fixture = PrepareParity("""<TextBlock Text="{Bind Title}" />""", """
+            public class TransferVm : INotifyPropertyChanged
+            {
+                public string Title => "Title";
+                public System.Action? OnSubscribe { get; set; }
+                public int Listeners => changed?.GetInvocationList().Length ?? 0;
+                private PropertyChangedEventHandler? changed;
+                public event PropertyChangedEventHandler? PropertyChanged
+                {
+                    add { OnSubscribe?.Invoke(); changed += value; }
+                    remove { changed -= value; }
+                }
+            }
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.TransferVm", true)!)!;
+            var panel = new Grid();
+            using var host = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("Editor") { WindowStyle = 0 });
+            host.RootVisual = panel;
+            PumpDispatcher(20);
+            if (beforeMount) view.DataContext = vm;
+            panel.Children.Add(view);
+            Assert.False(view.IsLoaded);
+            vm.OnSubscribe = new Action(() => panel.Children.Remove(view));
+            if (!beforeMount) view.DataContext = vm;
+            PumpDispatcher(20);
+            Assert.Empty(panel.Children);
+            Assert.Equal(0, (int)vm.Listeners);
+        });
+    }
+
     private static NativeFixture PrepareParity(string body, string model) =>
         NativeTestSchema.Prepare(body, dataType: "local:TransferVm", extraSource: ModelSource + "\n" + model,
             implicitProperties: true, implicitExtensions: true, directBindings: true);

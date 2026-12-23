@@ -98,6 +98,8 @@
     <Compile Remove="Verification\ReactiveReturnProbe.xaml.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyComponents)' != 'true'">
+    <Page Remove="Verification\SharedPathProbe.xaml" />
+    <Compile Remove="Verification\SharedPathProbe.xaml.cs" />
     <Page Remove="Verification\GridStressLight.xaml" />
     <Page Remove="Verification\LoanFilterProbe.xaml" />
     <Page Remove="Verification\SwapStress*.xaml;Verification\MixedStress*.xaml" />

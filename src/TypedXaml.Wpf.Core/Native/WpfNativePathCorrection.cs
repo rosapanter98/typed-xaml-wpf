@@ -14,6 +14,8 @@ internal readonly record struct WpfNativePathCorrection(int Line, int Column, st
 internal sealed class WpfNativePathQuery
 {
     internal ImmutableArray<WpfNativePathCorrection>.Builder? Corrections { get; init; }
+    internal ImmutableArray<WpfBindingExplanation>.Builder? Explanations { get; init; }
+    internal bool DirectTwoWayBindings { get; init; }
     internal string? ProbeMember { get; init; }
     internal string Prefix { get; init; } = "";
     internal ImmutableSortedSet<string>.Builder? Members { get; init; }

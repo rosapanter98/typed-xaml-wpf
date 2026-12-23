@@ -330,9 +330,8 @@ for a runtime-only path that the compiler cannot verify.
 
 In a selected Native view, `{tx:Bind}` can use `ElementName`,
 `RelativeSource Self`, or `RelativeSource FindAncestor`. The compiler
-checks the property path against the selected source type. WPF resolves
-the source at runtime and observes its properties, even when
-[direct bindings](Upgrade3.md#1-opt-in-direct-bindings) are enabled.
+checks the property path against the selected source type. By default, WPF
+resolves the source at runtime and observes its properties.
 
 ```xml
 <StackPanel Tag="Checkout details">
@@ -341,6 +340,20 @@ the source at runtime and observes its properties, even when
     <TextBlock Text="{tx:Bind Tag, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type StackPanel}}}" />
 </StackPanel>
 ```
+
+With [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) enabled on a
+typed page, the first display above can read `Text` or `Text.Length` directly.
+Use sibling WPF `TextBox` and `TextBlock` controls in a panel, with only
+standard panels between them and the page root. This applies to simple
+one-way display bindings without formatting, fallback or validation options.
+A named editor with a XAML `TextChanged` handler keeps WPF lookup to preserve
+the order of updates. TX0241 reports `[change-handler]` for that case.
+Templates, two-way named edits and relative sources also keep WPF lookup.
+
+The generated code checks the registered names on initialization, load,
+view model changes and routed text changes. Registering a replacement alone
+does not raise a change event. Use ordinary `Binding` if the editor moves
+outside the page or a text handler needs to read the display during the edit.
 
 Use `tx:TemplateBind` for a checked templated-parent path. Use ordinary
 `Binding` for `PreviousData`, style setters,

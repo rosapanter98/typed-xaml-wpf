@@ -152,6 +152,16 @@ output goes to standard error. Check `failure` before using the report.
 | `verification` | The second build in the same format as `build`, or null when unavailable. |
 | `failure` | Operational or verification error, otherwise null. |
 
+When the project enables the [TX0241 report](Diagnostics.md#tx0241),
+`build.diagnostics` and `verification.diagnostics` also include
+`severity: "info"` entries per target `framework`. Each view summary
+is followed by binding decisions with `engine` (`Direct` or `WPF`),
+`reasonCode` and an optional `suggestion`. Filter by `reasonCode` to
+compare builds without parsing messages. For authored attribute values,
+`line`, `column`, `endLine` and `endColumn` use one-based UTF-16
+coordinates, starting after the opening quote and ending just before
+the closing quote. The end is exclusive. Suggestions never create edits.
+
 `fix` returns 1 when the final build failed, including a preview of a
 broken project. The JSON report is still available. A successful repair
 returns 0 even if the initial build failed.
@@ -594,6 +604,16 @@ Hover a bound source property in a path, expression or column list for its
 C# type, declaring type and XML `<summary>` when available. Quick Info waits
 for the owning projects and frameworks to agree. The build still checks
 the complete invocation, including overload selection.
+
+With both `TypedXamlDirectBindings` and `TypedXamlDirectBindingsReport` set
+to `true`, hover a typed binding path or option to see the compiler's
+`TX0241` reason and any suggested change. For example, hovering `Mode` in
+`Text="{tx:Bind Name, Mode=TwoWay}"` on a `TextBox` shows
+`[two-way-disabled]` when direct editing is off. The editor uses the current
+unsaved view and project settings. Hover a computed property or generated
+command to see which state changes refresh its value or `CanExecute`.
+These details come from the notification graph generated in the model
+project when reporting is enabled there.
 
 Accepting a suggestion replaces the current token. If the view uses the
 canonical `tx:` prefix without declaring it, the completion can add

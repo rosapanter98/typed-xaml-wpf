@@ -763,6 +763,9 @@ internal static class WpfCompiledBinding
                 context.RecordMissingBindingMember?.Invoke(diagnostic, assignment, missing.SegmentIndex, missing.Name);
             return true;
         }
+        if (context.RecordRefresh is { } recordRefresh && requiresNotifications && steps.Count > 0 &&
+            steps[steps.Count - 1].Property is { } leaf)
+            recordRefresh(assignment, leaf);
         if (context.NativePathQuery?.RecordPathProperty is { } recordPathProperty &&
             !explicitSource && !ambientDependencyPath && !objectForm && !attached &&
             assignment.Condition is null && (generatedControlTarget || assignment.XmlNamespace.Length == 0) &&

@@ -85,7 +85,7 @@ public sealed partial class WpfComponentGenerator
 
     private static void EmitReactiveComponent(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner,
         HashSet<INamedTypeSymbol> reactiveOwners, Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers, ref bool emitWeakCollection, ref bool emitLocalValidation,
-        CollectionFeatures collections)
+        CollectionFeatures collections, bool report)
     {
         var token = output.CancellationToken;
         if (owner.ContainingType is not null || owner.IsFileLocal)
@@ -545,6 +545,7 @@ public sealed partial class WpfComponentGenerator
         var baseClause = !implementsInpc ? " : global::System.ComponentModel.INotifyPropertyChanged" : "";
         if (hasValidation)
             baseClause += (implementsInpc ? " : " : ", ") + "global::System.ComponentModel.INotifyDataErrorInfo";
+        if (report) EmitRefreshDetails(sb, dependents, dependentCommands, inherited);
         sb.Append("partial class @").Append(owner.Name).Append(typeParams).Append(baseClause).Append("\n{\n");
         if (hasValidation)
         {

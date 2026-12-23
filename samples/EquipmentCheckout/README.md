@@ -63,6 +63,22 @@ A listener reads the selection count on each notification. Both models must
 produce 1,024 live reads and one batched read. Toolkit uses hand-written
 listeners for this fixed set of rows. The timed loops exclude setup and UI rendering.
 
+### Measure shared binding paths
+
+Use the verification build below with `TypedXamlDirectBindings=true`, then run
+
+```powershell
+dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-shared-paths
+```
+
+The hidden host tests four values from one contact, then a wider layout
+with ten readers, one editable field and two more readers. It counts listeners
+and swaps contacts 10,000 times per pass. It also checks write-back, queued
+changes after swapping back, nulls, reentrant updates and detachment.
+Discard the first timing for each layout as warmup.
+Use the same command on 3.0.0 and the candidate. Set `TypedXamlDirectBindings=false`
+to measure the typed WPF path. No database is needed.
+
 ### Stress the editor on a private desktop
 
 From this folder, use PowerShell 7 on Windows with the 3.0.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.

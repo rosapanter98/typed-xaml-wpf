@@ -179,7 +179,15 @@ internal static partial class Program
         var proof = Directory.GetFiles(reports, "*.json").Select(path =>
             JsonSerializer.Deserialize<BindingRepairReport>(File.ReadAllBytes(path)) is { Version: 1 } report
                 ? report : throw new InvalidDataException("Invalid binding repair report."))
-            .Where(report => string.Equals(report.Project, project, StringComparison.OrdinalIgnoreCase)).ToArray();
-        return new RepairScan(new RepairBuild(process.ExitCode == 0, diagnostics), graph, proof);
+            .OrderBy(report => report.Project, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(report => report.Framework, StringComparer.Ordinal).ToArray();
+        var decisions = from report in proof
+                        from page in report.Pages
+                        from item in page.Decisions ?? []
+                        select new BuildDiagnostic("info", "TX0241", item.Message, report.Project, page.File,
+                            item.Line, item.Column, item.EndLine, item.EndColumn, report.Framework,
+                            item.Engine, item.ReasonCode, item.Suggestion);
+        return new RepairScan(new RepairBuild(process.ExitCode == 0, [.. diagnostics, .. decisions]), graph,
+            proof.Where(report => string.Equals(report.Project, project, StringComparison.OrdinalIgnoreCase)).ToArray());
     }
 }

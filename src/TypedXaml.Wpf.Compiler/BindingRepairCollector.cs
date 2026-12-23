@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.Compiler;
 
@@ -20,10 +21,24 @@ internal sealed class BindingRepairCollector(string directory, BindingRepairRepo
         return new BindingRepairCollector(directory, new BindingRepairReport(1, project, framework, []));
     }
 
-    public void BeginPage(XamlFileInput input)
+    public void BeginPage(XamlFileInput input, WpfNativeBindingCompilation result)
     {
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input.Text)));
-        report.Pages.Add(new BindingRepairPage(input.FilePath, hash, []));
+        // MSBuild reports TX0241 as an informational message. Pass decisions to
+        // the CLI without parsing localized logs or treating them as warnings.
+        List<BindingDecision>? decisions = null;
+        if (!result.BindingExplanations.IsEmpty)
+        {
+            var summary = result.Diagnostics.First(item => item.Id == "TX0241");
+            decisions = [new(summary.Message, 1, 1, 0, 0)];
+            foreach (var item in result.BindingExplanations)
+            {
+                var span = item.Location;
+                decisions.Add(new(item.Message, span.Start.Line + 1, span.Start.Character + 1,
+                    span.End.Line + 1, span.End.Character + 1, item.Engine, item.ReasonCode, item.Suggestion));
+            }
+        }
+        report.Pages.Add(new BindingRepairPage(input.FilePath, hash, [], decisions));
     }
 
     public LinePositionSpan? Record(string id, SourceText text, TextSpan selection, WpfBindingMigrationQuickFix? fix)

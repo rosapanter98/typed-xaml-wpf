@@ -73,6 +73,11 @@ internal static class Program
             return 0;
         }
 #endif
+        if (args is ["--benchmark-shared-paths"])
+        {
+            SharedPathProbe.Measure();
+            return 0;
+        }
         if (args is ["--benchmark-reactive"])
         {
             ReactiveBenchmark.Run();

@@ -161,6 +161,18 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         }
         """;
 
+    private const string RefreshAttribute = """
+
+        namespace TypedXaml.Wpf
+        {
+            [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+            internal sealed class GeneratedRefreshAttribute : global::System.Attribute
+            {
+                public GeneratedRefreshAttribute(string member, string message) { }
+            }
+        }
+        """;
+
     private static readonly DiagnosticDescriptor Dependency = Rule("TX2500", "Invalid dependency property");
     private static readonly DiagnosticDescriptor Attached = Rule("TX2501", "Invalid attached property");
     private static readonly DiagnosticDescriptor View = Rule("TX2502", "Invalid typed view");
@@ -192,15 +204,21 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 or "State" or "StateAttribute" or "Prop" or "PropAttribute"
                 or "Command" or "CommandAttribute" or "DependsOn" or "DependsOnAttribute",
             static (syntax, _) => (AttributeSyntax)syntax.Node);
-        var register = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
-            !options.GlobalOptions.TryGetValue("build_property.TypedXamlAutoRegisterViews", out var value) ||
-            !bool.TryParse(value, out var enabled) || enabled);
-        context.RegisterSourceOutput(markers.Collect().Combine(context.CompilationProvider).Combine(register),
-            static (production, input) => Generate(production, input.Left.Left, input.Left.Right, input.Right));
+        var settings = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
+        {
+            bool Enabled(string name, bool fallback = false) =>
+                options.GlobalOptions.TryGetValue("build_property." + name, out var value) &&
+                bool.TryParse(value, out var enabled) ? enabled : fallback;
+            return (AutoRegister: Enabled("TypedXamlAutoRegisterViews", true),
+                Report: Enabled("TypedXamlDirectBindings") && Enabled("TypedXamlDirectBindingsReport"));
+        });
+        context.RegisterSourceOutput(markers.Collect().Combine(context.CompilationProvider).Combine(settings),
+            static (production, input) => Generate(production, input.Left.Left, input.Left.Right,
+                input.Right.AutoRegister, input.Right.Report));
     }
 
     private static void Generate(SourceProductionContext output, ImmutableArray<AttributeSyntax> markers,
-        Compilation compilation, bool autoRegister)
+        Compilation compilation, bool autoRegister, bool report)
     {
         if (markers.IsEmpty) return;
         // Bind the attribute identities before emitting anything. A project using another
@@ -334,7 +352,7 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         var emitLocalValidation = false;
         var collections = new CollectionFeatures();
         foreach (var owner in reactiveOwners)
-            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitWeakCollection, ref emitLocalValidation, collections);
+            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitWeakCollection, ref emitLocalValidation, collections, report);
         if (collections.Items)
             output.AddSource("TypedXaml.Items.g.cs", SourceText.From(ItemsSource, Encoding.UTF8));
         if (collections.Batch)
@@ -360,7 +378,7 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         }
         // Avoid introducing e.g. [Part] in existing consumers that import a different PartAttribute.
         var declarations = Attributes + (emitTemplates ? TemplateAttributes : "") + (emitEvents ? EventAttributes : "") +
-            (emitReactive ? ReactiveAttributes : "");
+            (emitReactive ? ReactiveAttributes : "") + (emitReactive && report ? RefreshAttribute : "");
         output.AddSource("TypedXaml.Attributes.g.cs", SourceText.From(declarations, Encoding.UTF8));
         foreach (var owner in properties)
         {

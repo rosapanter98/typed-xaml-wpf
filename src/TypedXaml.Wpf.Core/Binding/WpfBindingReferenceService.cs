@@ -36,7 +36,8 @@ public static class WpfBindingReferenceService
     internal static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
         Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken, bool directOnly,
         bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false,
-        bool includeDeferredImages = false)
+        bool includeDeferredImages = false, ImmutableArray<WpfBindingExplanation>.Builder? explanations = null,
+        bool directTwoWayBindings = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -52,6 +53,8 @@ public static class WpfBindingReferenceService
         var models = new Dictionary<SyntaxTree, SemanticModel>();
         var query = new WpfNativePathQuery
         {
+            Explanations = explanations,
+            DirectTwoWayBindings = directTwoWayBindings,
             RecordPathProperty = RecordPath,
             // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.
             RecordImageProperty = includeDeferredImages ? RecordImage : null,

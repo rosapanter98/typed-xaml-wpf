@@ -217,6 +217,40 @@ public sealed class ViewModel : System.ComponentModel.INotifyPropertyChanged
     & $dotnet typed-xaml expand $xaml --apply *> (Join-Path $OutputRoot 'expand-invalid.log')
     if ($LASTEXITCODE -ne 2) { throw 'Expansion must reject --apply.' }
 
+    $originalProject = [IO.File]::ReadAllText($project)
+    $reportOptions = @'
+    <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+    <TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>
+  </PropertyGroup>
+'@
+    [IO.File]::WriteAllText($project, $originalProject.Replace('</PropertyGroup>', $reportOptions))
+    $bindings = @'
+<UserControl x:Class="Repairs.Editor" tx:Scope.DataType="local:ViewModel">
+    <StackPanel>
+        <TextBlock Text="{tx:Bind Na&#109;e}" />
+        <TextBox Text="{tx:Bind Name,
+                        Mode=TwoWay}" />
+    </StackPanel>
+</UserControl>
+'@
+    [IO.File]::WriteAllText($xaml, $bindings)
+    $report = Invoke-Repair 'binding-report' 0
+    $entries = @($report.build.diagnostics | Where-Object diagnosticId -eq TX0241)
+    if ($entries.Count -ne 6 -or $report.edits.Count -or $report.failure) { throw 'Unexpected binding report.' }
+    foreach ($framework in 'net8.0-windows','net8.0-windows8.0') {
+        $summary, $direct, $fallback = $entries | Where-Object framework -eq $framework
+        if ($summary.message -notmatch '1/2' -or $direct.severity -ne 'info' -or
+            $direct.engine -ne 'Direct' -or $direct.reasonCode -ne 'direct-one-way' -or
+            $direct.line -ne 3 -or $direct.column -ne 26 -or $direct.endColumn -ne 45 -or
+            $fallback.engine -ne 'WPF' -or $fallback.reasonCode -ne 'two-way-disabled' -or
+            $fallback.suggestion -notmatch 'TypedXamlDirectTwoWayBindings' -or
+            $fallback.line -ne 4 -or $fallback.column -ne 24 -or
+            $fallback.endLine -ne 5 -or $fallback.endColumn -ne 37) {
+            throw "Incorrect binding decision or authored span for $framework."
+        }
+    }
+    [IO.File]::WriteAllText($project, $originalProject)
+
     $ordinary = $source.Replace('tx:Bind Naem','Binding Naem, Mode=OneWay')
     [IO.File]::WriteAllText($xaml, $ordinary)
     $stock = Invoke-Repair 'repair-ordinary' 0 -Apply

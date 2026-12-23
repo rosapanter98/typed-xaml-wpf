@@ -178,8 +178,11 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             return;
         }
         await ObserveModelRenameAsync();
+        var reports = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_BINDING_REPORTS") == "1";
         var propertiesPassed = !checkMembers || await CheckFeatureAsync("QuickInfo", () =>
             ObserveQuickInfoAsync(initial, AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length, "QuickInfo"));
+        if (reports)
+            propertiesPassed &= await CheckFeatureAsync("Fallback.QuickInfo", ObserveFallbackAsync);
         await ObserveTypoAsync("Root", "Text=\"{tx:Bind Name}\"", "Name", "Nmae");
         await ObserveTypoAsync("DataGridColumn", "Binding=\"{tx:Bind Equipment, Mode=OneWay}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewColumn", "DisplayMemberBinding=\"{tx:Bind Equipment}\"", "Equipment", "Equipemnt");
@@ -554,7 +557,29 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 element: page.Replace("Location", "Lo"), wholeView: true);
         }
 
-        async Task<bool> ObserveQuickInfoAsync(string page, int start, string scenario)
+        async Task<bool> ObserveFallbackAsync()
+        {
+            // Exercise a changed route in the open buffer without saving or rebuilding the view.
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            const string stockEditor = "{Binding EditableName}";
+            const string typedEditor = "{tx:Bind EditableName, Mode=TwoWay}";
+            var offset = initial.IndexOf(stockEditor, StringComparison.Ordinal);
+            var changed = initial.Replace(stockEditor, typedEditor);
+            Replace(buffer, offset, stockEditor, typedEditor);
+            try
+            {
+                return await ObserveQuickInfoAsync(changed, offset + typedEditor.IndexOf("Mode", StringComparison.Ordinal),
+                    "Fallback.QuickInfo", typedEditor);
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                Replace(buffer, offset, typedEditor, stockEditor);
+                AssertBuffer(initial, "Fallback Quick Info cleanup");
+            }
+        }
+
+        async Task<bool> ObserveQuickInfoAsync(string page, int start, string scenario, string? fallback = null)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var quickInfo = quickInfoBroker ?? throw new InvalidOperationException("The XAML view did not supply Quick Info.");
@@ -570,17 +595,31 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 view.Caret.EnsureVisible();
                 var point = view.TextSnapshot.CreateTrackingPoint(at.Position, PointTrackingMode.Positive);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                var expected = "string EditorModel.Name" + Environment.NewLine + "Name of the selected equipment.";
+                var summary = "string EditorModel.Name" + Environment.NewLine + "Name of the selected equipment.";
                 var provider = QuickInfoSources.Single(source => source.Metadata.TryGetValue("Name", out var name) &&
                     Equals(name, "Typed XAML property Quick Info")).Value;
                 using var source = provider.TryCreateQuickInfoSource(buffer);
                 var request = new HoverRequest(view, marker);
                 var item = await Task.Run(() => source.GetQuickInfoItemAsync(request, timeout.Token));
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                if (item?.Item as string != expected ||
-                    item.ApplicableToSpan.GetSpan(buffer.CurrentSnapshot) != new SnapshotSpan(buffer.CurrentSnapshot, start, 4))
-                    throw new InvalidOperationException("Expected the property type and summary on the exact Name span. " + item?.Item);
-                Write(run, $"{scenario}.Provider=True; Type=True; Summary=True; Applicable=True");
+                var span = fallback is null ? new SnapshotSpan(buffer.CurrentSnapshot, start, 4) :
+                    new SnapshotSpan(buffer.CurrentSnapshot, page.IndexOf(fallback, StringComparison.Ordinal), fallback.Length);
+                if (item?.Item is not string expected || item.ApplicableToSpan.GetSpan(buffer.CurrentSnapshot) != span)
+                    throw new InvalidOperationException($"Unexpected {scenario} content or span. " + item?.Item);
+                if (fallback is null)
+                {
+                    if (reports ? !expected.StartsWith(summary + Environment.NewLine, StringComparison.Ordinal) : expected != summary)
+                        throw new InvalidOperationException("Expected property type and summary. " + expected);
+                    Write(run, $"{scenario}.Provider=True; Type=True; Summary=True; Applicable=True");
+                }
+                if (reports)
+                {
+                    var code = fallback is null ? "direct-one-way" : "two-way-disabled";
+                    if (!expected.Contains($"[{code}]") ||
+                        (fallback is not null && !expected.Contains("TypedXamlDirectTwoWayBindings")))
+                        throw new InvalidOperationException($"Missing {code} explanation. " + expected);
+                    Write(run, $"{scenario}.Decision={code}; Applicable=True");
+                }
 
                 session = await quickInfo.TriggerQuickInfoAsync(view, point, QuickInfoSessionOptions.None, timeout.Token);
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();

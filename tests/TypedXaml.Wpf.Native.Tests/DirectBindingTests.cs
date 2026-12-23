@@ -28,6 +28,7 @@ public sealed partial class DirectBindingTests
             private string name = "Ada";
             private bool isActive = true;
             private double score = 95.0;
+            public int SubscriberCount => PropertyChanged?.GetInvocationList().Length ?? 0;
             public string Name { get => name; set { name = value; PropertyChanged?.Invoke(this, new(nameof(Name))); } }
             public bool IsActive { get => isActive; set { isActive = value; PropertyChanged?.Invoke(this, new(nameof(IsActive))); } }
             public double Score { get => score; set { score = value; PropertyChanged?.Invoke(this, new(nameof(Score))); } }
@@ -106,6 +107,44 @@ public sealed partial class DirectBindingTests
         Assert.Contains("__target.Value = __value;", fixture.Result.GeneratedSource);
         Assert.Contains("__target.IsEnabled = __value;", fixture.Result.GeneratedSource);
         Assert.Contains("__target.Visibility = __value;", fixture.Result.GeneratedSource);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Nested_readers_share_only_without_interleaved_editor(bool writer)
+    {
+        var editor = writer
+            ? """<TextBox x:Name="Edit" Text="{Bind CurrentOrder.Customer.Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Debounce=200}" />"""
+            : "";
+        var fixture = PrepareDirect($$"""
+            <StackPanel>
+                <TextBlock x:Name="First" Text="{Bind CurrentOrder.Customer.Name}" />
+                {{editor}}
+                <TextBlock x:Name="Last" Text="{Bind CurrentOrder.Customer.Name}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(writer ? 3 : 2);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            var first = (TextBlock)view.FindName("First");
+            var last = (TextBlock)view.FindName("Last");
+            view.DataContext = vm;
+            dynamic old = vm.CurrentOrder.Customer;
+            Assert.Equal(writer ? 3 : 1, (int)old.SubscriberCount);
+            if (writer) ((TextBox)view.FindName("Edit")).Text = "pending";
+            old.Name = "Morgan";
+            Assert.Equal("Morgan", first.Text);
+            Assert.Equal("Morgan", last.Text);
+            vm.CurrentOrder.Customer = null;
+            Assert.Equal(0, (int)old.SubscriberCount);
+            vm.CurrentOrder.Customer = old;
+            Assert.Equal("Morgan", last.Text);
+            view.DataContext = null;
+            Assert.Equal(0, (int)old.SubscriberCount);
+        });
     }
 
     [Fact]
@@ -429,6 +468,52 @@ public sealed partial class DirectBindingTests
     }
 
     [Fact]
+    public void TX0241_reports_authored_values_in_order_across_templates_and_preserves_generated_output()
+    {
+        const string body = """
+            <StackPanel>
+              <TextBlock Text = '{Bind Ti&#116;le}' />
+              <TextBox Text="{Bind Title,
+                            Mode=TwoWay}" />
+              <ItemsControl>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="local:Customer"><TextBlock Text="{Bind Name}" /></DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <TextBlock Text="{Bind Title, Mode=OneTime}" />
+            </StackPanel>
+            """;
+        static NativeFixture Prepare(bool report) => NativeTestSchema.Prepare(body, dataType: "local:DirectVm",
+            extraSource: ModelSource, implicitProperties: true, implicitExtensions: true,
+            directBindings: true, directBindingsReport: report, directTwoWay: false);
+        var fixture = Prepare(true);
+        fixture.AssertSuccess(4);
+        var disabled = Prepare(false);
+        Assert.Empty(disabled.Result.BindingExplanations);
+        Assert.DoesNotContain(disabled.Result.Diagnostics, item => item.Id == "TX0241");
+        Assert.Equal(disabled.Result.PreparedXaml, fixture.Result.PreparedXaml);
+        Assert.Equal(disabled.Result.GeneratedSource, fixture.Result.GeneratedSource);
+
+        var explanations = fixture.Result.BindingExplanations;
+        Assert.Equal(new[] { "direct-one-way", "two-way-disabled", "direct-one-way", "direct-one-time" },
+            explanations.Select(item => item.ReasonCode));
+        Assert.Equal(new[] { "Direct", "WPF", "Direct", "Direct" }, explanations.Select(item => item.Engine));
+        Assert.Contains("TypedXamlDirectTwoWayBindings", explanations[1].Suggestion);
+        Assert.Null(explanations[0].Suggestion);
+        var text = fixture.Input.Text;
+        var values = explanations.Select(item => text.Substring(item.Span.Start, item.Span.Length)).ToArray();
+        Assert.Equal("{Bind Ti&#116;le}", values[0]);
+        Assert.StartsWith("{Bind Title,", values[1]);
+        Assert.EndsWith("Mode=TwoWay}", values[1]);
+        Assert.Equal(explanations[1].Location.Start.Line + 1, explanations[1].Location.End.Line);
+        Assert.Equal("{Bind Name}", values[2]);
+        Assert.Equal("{Bind Title, Mode=OneTime}", values[3]);
+        var diagnostics = fixture.Result.Diagnostics.Where(item => item.Id == "TX0241").Skip(1).ToArray();
+        Assert.Equal(explanations.Select(item => item.Message), diagnostics.Select(item => item.Message));
+        Assert.Equal(explanations.Select(item => item.Span), diagnostics.Select(item => fixture.Result.DiagnosticSpans[item]));
+    }
+
+    [Fact]
     public void Extended_TwoWay_controls_and_coverage_report_TX0241_work_end_to_end()
     {
         var fixture = NativeTestSchema.Prepare("""
@@ -444,12 +529,14 @@ public sealed partial class DirectBindingTests
 
         fixture.AssertSuccess(6);
         var reports = fixture.Result.Diagnostics.Where(d => d.Id == "TX0241").ToArray();
-        Assert.Equal(3, reports.Length);
+        Assert.Equal(7, reports.Length);
         Assert.All(reports, item => Assert.False(item.IsError));
         var report = reports[0];
-        Assert.Contains("IsOpen binding.", reports[1].Message);
-        Assert.Contains("Text binding. The path or an option needs a WPF binding.", reports[2].Message);
-        Assert.True(reports[1].Line > 1);
+        Assert.Contains("[direct-two-way]", reports[1].Message);
+        Assert.Contains("IsOpen binding.", reports[5].Message);
+        Assert.Contains("[validation]", reports[6].Message);
+        Assert.Contains("ValidatesOnDataErrors", reports[6].Message);
+        Assert.All(reports.Skip(1), item => Assert.True(item.Line > 1));
         Assert.Contains("4/6", report.Message);
         Assert.Contains("2 fell back", report.Message);
 

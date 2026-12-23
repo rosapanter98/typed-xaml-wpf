@@ -360,23 +360,145 @@ on rollback. Startup varied too much to rank the packages.
 
 </details>
 
-## 3.1 — Explain binding choices and remove common bottlenecks
+## 3.1 — Binding decisions and update costs (in development)
 
-1. Extend the opt-in `TX0241` view summary with per-binding explanations.
-   Include a stable reason code, the authored XAML span and a safe alternative
-   when one exists. Expose the same information through editor hover and JSON
-   diagnostics. Explain which changes refresh computed values and `CanExecute`.
-2. Rank fallback causes in Checkout and a multi-project application by actual
-   update frequency and cost. Start with simple named sources (`ElementName`)
-   if the data supports it. Test namescope boundaries, deferred templates,
-   source replacement and recycling.
-3. Measure duplicate listeners along shared paths. Prototype one subscription
-   per source and property within a view. Check collection after unload,
-   reentrant setters and independent update triggers before enabling reuse.
+The default remains WPF. In a project using direct bindings, enable
+`TypedXamlDirectBindingsReport` for [TX0241](Diagnostics.md#tx0241).
+The compiler, Visual Studio Quick Info and [CLI JSON](Migration.md#preview-and-verify-binding-repairs)
+share the decision, reason code, authored range and suggested action when available.
+Reactive components can also explain what refreshes a computed value or a command.
+Treat fallbacks as information. For example, keeping a selector and its collection
+together can protect the selection during a model change.
 
-Success means a developer can explain an unexpected result and a measured
-workload improves without changing its behavior. A higher direct-binding
-percentage by itself is insufficient.
+- A sibling `TextBlock` can read a named `TextBox`'s `Text` or `Text.Length`
+  directly in an eligible page namescope. Templates and ambiguous sources stay
+  on WPF. See [the binding guide](SimpleXaml.md).
+- An unrelated style such as a `TextBlock.Text` setter no longer forces a
+  `ListBox.ItemsSource` onto WPF. Compatible and unresolved styles still count.
+- Adjacent readers of the same nested path share a listener within a view or
+  template instance. A run of ten readers uses two listeners, one for the
+  first eight and one for the remaining two. An editor or a gap starts a new
+  run so the order of change notifications stays intact.
+- If a getter or an event subscription changes the current model, older
+  callbacks can no longer overwrite the replacement in the covered cases.
+  Connected editors now listen directly before `Loaded`. An editor that
+  never connects keeps its weak listener.
+- The build reuses the validated publication's outputs and diagnostic locations
+  when replaying unchanged pages. Real warnings still require full preparation.
+  CLI repair builds collect their own structured results.
+
+### Local measurements against 3.0.0
+
+The .NET 11 [Checkout](../samples/EquipmentCheckout/README.md) probe swapped
+the same two contacts 10,000 times with four direct bindings. Four processes
+per mode alternated order, with one warmup and five measured passes per process.
+Tiered compilation was disabled. These numbers cover synchronous changes in a
+mounted view, excluding layout and rendering.
+
+| Mode | Listeners on contact | Median elapsed | UI-thread allocation |
+| --- | ---: | ---: | ---: |
+| Candidate with WPF binding expressions | 1 | 102.69 ms | 37.80 MB |
+| 3.0.0 direct | 4 | 13.38 ms | 13.80 MB |
+| 3.1 candidate direct | 1 | 8.65 ms | 2.60 MB |
+
+For the named `Text.Length` display, a separate unmounted .NET 10 fixture
+checked the value after each edit. In eight alternating pairs of 10,000 edits,
+the median was 139.52 ms and 34.4 MB with WPF bindings, 99.49 ms and 15.6 MB
+with direct reads. Registering a new name alone raises no change event.
+
+**Where WPF still does the work**
+
+Checkout's live template grid ran 256 steps over 250,000 rows with seed
+72931. Each run included 4,096 visible equipment changes routed through a WPF
+column and 64 borrower edits in the template. A full update batch included
+borrower, visible and offscreen changes. Its median cost was 6.28 ms on the
+candidate. The timing includes the entire batch.
+
+| Template grid, six runs per mode | Median edit | UI bytes per edit | Peak rows realized |
+| --- | ---: | ---: | ---: |
+| Stock WPF | 4.38 ms | 146,223 | 30 |
+| 3.0.0 direct | 4.51 ms | 147,069 | 30 |
+| 3.1 candidate direct | 4.63 ms | 146,789 | 30 |
+
+Reusing a single routed handler for each direct text editor saved 280 bytes
+entering edit mode. The total edit median was slower. Results varied by run
+order and the median entry times were 1.87 and 1.86 ms respectively.
+
+A separate multi-project .NET 10 docking app used a hidden window and 13
+typed bindings. The candidate ran 12 directly. The remaining list used WPF
+because its selection was bound through WPF. Reattaching that list and
+checking selection 1,000 times cost more than 1,000 document toggles. Each
+row below is the median of 15 warmed batches in three rotated process runs.
+
+| UI operation, 1,000 iterations | Stock WPF | 3.0.0 direct | Candidate direct |
+| --- | ---: | ---: | ---: |
+| Reattach list and verify selection | 109.48 ms | 118.35 ms | 115.33 ms |
+| Toggle document and verify menu | 69.86 ms | 66.87 ms | 66.03 ms |
+
+The candidate and 3.0.0 allocated the same 32.33 MB for the list and
+22.57 MB for toggles. These timings include dispatcher work. The list
+remains a candidate for a future paired selection optimization.
+
+**Incremental builds**
+
+On 500 views with .NET SDK 10.0.405, five measured same-node pairs without
+reporting gave a median warm preparation of 220 ms on 3.0.0 and 197 ms on
+the candidate. Whole edits measured 2.37 s and 2.22 s respectively.
+
+With reports enabled, three separate CLI edits each reused 499 pages and
+reported 500 summaries and 1,000 decisions on the candidate. Median preparation
+went from 1.42 s to 1.24 s. Unchanged preparation rose from 69 ms to 74 ms.
+3.0.0 only reported summaries for this all-direct fixture. Local tests ran
+during part of the timing pass, so use the results as a guide. Run
+`eng/Measure-WpfBuild.ps1` with `-CheckBindingReports` to verify shifted
+spans, unchanged decisions and reuse outside the timing loop.
+
+### Final 3.1 pass
+
+These comparisons use the same Checkout sources with the local 3.1 package
+before and after the final review. The optional Controls package stayed on
+3.0.0. The earlier 3.0.0 comparison above used a different build.
+
+[Shared paths](../samples/EquipmentCheckout/README.md#measure-shared-binding-paths)
+ran in four alternating processes per build on .NET 11 with tiered compilation
+disabled. Each row shows medians over 20 warmed passes of 10,000 swaps.
+
+| Checkout layout | Listeners before → after | UI allocation before → after | Time before → after |
+| --- | ---: | ---: | ---: |
+| Four readers | 1 → 1 | 2.60 → 2.20 MB | 8.78 → 8.67 ms |
+| Ten readers, editor, two readers | 13 → 4 | 88.12 → 44.44 MB | 612.52 → 564.05 ms |
+
+The 250,000-row template grid used seed 72931, 256 steps and 64 edits per
+process. Six rounds covered every ordering of the three builds. All three
+realized at most 30 rows.
+
+| Grid median | Stock WPF | Before | After |
+| --- | ---: | ---: | ---: |
+| Edit | 4.96 ms | 4.73 ms | 4.69 ms |
+| Enter edit mode | 1.91 ms | 1.90 ms | 1.98 ms |
+| Commit | 2.33 ms | 2.16 ms | 2.09 ms |
+| UI bytes per edit | 146,229 | 146,789 | 144,043 |
+| Live update batch | 6.57 ms | 6.33 ms | 6.79 ms |
+
+The editor avoided a temporary weak subscription when already connected.
+The allocation saving repeated across runs. Timing varied more than the
+difference in total edit time. Four additional alternating pairs measured 6.53 → 6.51 ms
+for updates. Across all ten pairs the median was 6.33 → 6.56 ms and the
+candidate was slower on updates in eight pairs. Treat this as a potential
+regression. Total edits measured 4.73 → 4.77 ms and 146,789 → 144,030 bytes
+across those ten pairs.
+
+Across 16 alternating pairs of unchanged Release builds on 500 views with
+reports enabled, acquiring the intermediate lease plus preparing XAML took
+102 → 98.5 ms. Preparation alone took 68 → 70 ms. Whole builds took
+785.5 → 788 ms, effectively flat. Each invocation ran in a fresh CLI process
+without restore or build servers. The last pair emitted identical sequences
+of 500 summaries and 1,000 binding decisions after normalizing project paths.
+
+In VS 2026 (18.13), the installed Quick Info provider returned the expected direct and WPF reasons,
+suggestion and source spans for saved and unsaved bindings. Broker delivery
+was intermittent after edits. The private desktop did not show a visible
+popup. See [live checks](NativeDevelopment.md#verify-diagnostics-in-the-live-visual-studio-editor).
 
 ## 3.2 — Cover more editing and source scenarios
 
@@ -394,8 +516,9 @@ percentage by itself is insufficient.
 
 ## 3.3 — Reduce update costs and decide on defaults
 
-- Use the 3.1 measurements to decide where to share subscriptions. Reduce
-  per-edit allocations and redundant generated code in large forms and grids.
+- Measure sharing across independent template instances before expanding it
+  beyond adjacent readers. Reduce per-edit allocations and redundant generated
+  code in large forms and grids.
 - Experiment with opt-in batching for repeated updates. Preserve ordering,
   reentrancy, validation and immediate reads. Cancel retired callbacks and
   retain weak lifetimes. Keep synchronous behavior when batching is unsafe.

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Explain direct and WPF binding decisions in opt-in TX0241 reports, Quick Info
+  and CLI JSON. Keep authored ranges when replaying unchanged pages.
+- Support direct one-way named text and length displays in simple page scopes.
+  Keep unrelated style setters from changing a list's binding mode.
+- Share nested property notifications in groups of up to eight adjacent readers,
+  including groups on either side of a two-way editor.
+- Reduce direct editor allocations during attachment. Retire listeners when a
+  control disconnects before `Loaded`, even during subscription. Preserve the
+  new model when getters or event accessors replace the old one.
+
 ## [3.0.0]
 
 WPF bindings remain the default. The core package adds no runtime DLL.

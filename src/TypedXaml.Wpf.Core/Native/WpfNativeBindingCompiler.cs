@@ -328,6 +328,7 @@ public sealed class WpfNativeBindingCompiler
         var sharedDescriptors = sharedSupportOwner is not null && !includeDiagnosticSpans
             ? new PropertyDescriptorEmitter.SharedScope(sharedSupportOwner)
             : null;
+        WpfNativeDirectBindingPlanner? directPlanner = null;
         var context = new BindingContext(document, compilation,
             XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation), diagnostics,
             options.StrictMode, options.CSharpExpressionsEnabled, options.ImplicitCSharpExpressionsEnabled,
@@ -335,7 +336,9 @@ public sealed class WpfNativeBindingCompiler
             nativeStockBindings: nativeStockBindings, nativePathQuery: pathQuery,
             recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors,
             recordAttributeValueSpan: RecordAttributeValueSpan, nativeBindingDefaults: bindingDefaults,
-            implicitExtensions: implicitExtensions);
+            implicitExtensions: implicitExtensions,
+            recordRefresh: DirectBindingsReport && DirectBindings || pathQuery?.Explanations is not null
+                ? (assignment, property) => directPlanner?.RecordRefresh(assignment, property) : null);
         if (compactStyles.HasDeclarations && context.NativePathQuery?.Members is not null)
             WpfBindingMemberCompletion.CollectStyleProperties(capture.Document.Root, context);
         stateMatches.ReportDeclarations(context);
@@ -413,9 +416,10 @@ public sealed class WpfNativeBindingCompiler
             }
         };
         var boundScopeTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
-        var directPlanner = DirectBindings && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null &&
-            !preferStockBindings && pathQuery is null
-            ? new WpfNativeDirectBindingPlanner(capture.Document.Root, DirectTwoWayBindings)
+        var planDirect = pathQuery is null ? DirectBindings : pathQuery.Explanations is not null;
+        directPlanner = planDirect && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null &&
+            !preferStockBindings
+            ? new WpfNativeDirectBindingPlanner(capture.Document.Root, pathQuery?.DirectTwoWayBindings ?? DirectTwoWayBindings)
             : null;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches,
@@ -434,6 +438,8 @@ public sealed class WpfNativeBindingCompiler
         if (pathQuery is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (directPlanner is not null && pathQuery.Explanations is { } queryExplanations && !HasErrors(diagnostics))
+                queryExplanations.AddRange(WpfBindingExplanation.Describe(directPlanner, bindings, input.Text, flow));
             return null;
         }
         if (validationSession?.HasPending == true)
@@ -725,6 +731,7 @@ public sealed class WpfNativeBindingCompiler
             sharedSupport |= directSupport;
         }
 
+        var explanations = ImmutableArray<WpfBindingExplanation>.Empty;
         if (DirectBindingsReport && directPlanner is not null)
         {
             var directCount = directPlanner.TotalEntryCount;
@@ -737,11 +744,15 @@ public sealed class WpfNativeBindingCompiler
                     $"Direct bindings: {directCount}/{totalCount} ({pct}%)" +
                     (fallbackCount > 0 ? $" — {fallbackCount} fell back to stock WPF Binding." : "."),
                     input.FilePath, 1, 1, false));
-                foreach (var binding in ordered)
-                    diagnostics.Add(new DiagnosticInfo("TX0241",
-                        "WPF handles this " + binding.PropertyName + " binding. " +
-                        directPlanner.FallbackReason(binding.Line, binding.Column),
-                        input.FilePath, binding.Line, binding.Column, false));
+                explanations = WpfBindingExplanation.Describe(directPlanner, ordered, input.Text, flow);
+                foreach (var explanation in explanations)
+                {
+                    var start = explanation.Location.Start;
+                    var diagnostic = new DiagnosticInfo("TX0241", explanation.Message,
+                        input.FilePath, start.Line + 1, start.Character + 1, false);
+                    diagnostics.Add(diagnostic);
+                    (diagnosticSpans ??= ImmutableDictionary.CreateBuilder<DiagnosticInfo, TextSpan>())[diagnostic] = explanation.Span;
+                }
             }
         }
 
@@ -761,6 +772,7 @@ public sealed class WpfNativeBindingCompiler
         return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, preparedXaml,
             generated, hint, ordered.Length + (directPlanner?.TotalEntryCount ?? 0), diagnostics.ToImmutable())
         {
+            BindingExplanations = explanations,
             SourceMap = preparedSourceMap,
             PreparedClassName = (string?)xml.Root.Attribute(XamlNamespace + "Class") ?? string.Empty,
             EventReceivers = survivingEvents,
@@ -2232,6 +2244,7 @@ public sealed record WpfNativeBindingCompilation(bool Success, string PreparedXa
     string HintName, int BindingCount, ImmutableArray<DiagnosticInfo> Diagnostics)
 {
     internal WpfNativeBindingSupport BindingSupport { get; init; }
+    internal ImmutableArray<WpfBindingExplanation> BindingExplanations { get; init; } = ImmutableArray<WpfBindingExplanation>.Empty;
 
     // Event proofs need the final x:Class attribute, not an inferred model name.
     internal string PreparedClassName { get; init; } = string.Empty;

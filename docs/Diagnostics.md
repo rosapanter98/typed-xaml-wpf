@@ -427,7 +427,21 @@ refresh generated properties that read it. Add `[DependsOn]` there.
 
 ### TX0241
 
-Direct-binding coverage per view, and one message with the reason for each binding that WPF handles. Information only. Emitted when `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` and `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` are enabled.
+Set both `TypedXamlDirectBindings` and `TypedXamlDirectBindingsReport` to
+`true` to see an informational summary for each view and one decision for
+each compiler-owned binding in XAML order. The report gives the engine,
+a stable reason code and the authored value range. A suggestion appears
+when the compiler can offer a safe next step.
+
+For example, a `TextBlock` reading a string can use `[direct-one-way]`.
+An editable `TextBox` reading the same property uses `[two-way-disabled]`
+until direct editing is enabled. A binding using a custom converter still
+reports `[converter]`. Keep WPF when you depend on its conversion or
+validation behavior.
+
+Hover a typed binding in Visual Studio or run
+[`dotnet typed-xaml fix App.csproj --json`](Migration.md#preview-and-verify-binding-repairs)
+to inspect the same decisions.
 
 See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
 routed events and conflicts in the view registry.

@@ -28,9 +28,9 @@ internal sealed class WpfNativeDirectBindingPlanner
     private readonly List<DirectEntry> rootEntries = new();
     private readonly Dictionary<XElement, TemplateGroup> templateGroups = new();
     private readonly List<TemplateGroup> orderedTemplateGroups = new();
-    private readonly Dictionary<(int Line, int Column), string> fallbackReasons = new();
+    private readonly Dictionary<(int Line, int Column), Reason> fallbackReasons = new();
     private readonly bool allowTwoWay;
-    private string? rejection;
+    private Reason? rejection;
     private int syntheticCounter;
 
     internal enum TwoWayKind
@@ -47,7 +47,12 @@ internal sealed class WpfNativeDirectBindingPlanner
         ExpanderExpanded
     }
 
-    internal sealed record DirectStep(string PropertyName, ITypeSymbol PropertyType, bool IsValueType, bool Notifies, bool HasPublicSetter);
+    internal sealed record DirectStep(IPropertySymbol Property, bool Notifies, bool HasPublicSetter)
+    {
+        internal string PropertyName => Property.Name;
+        internal ITypeSymbol PropertyType => Property.Type;
+        internal bool IsValueType => Property.Type.IsValueType;
+    }
 
     internal sealed record DirectEntry(
         XElement Element,
@@ -67,7 +72,9 @@ internal sealed class WpfNativeDirectBindingPlanner
         string? ExpressionCode = null,
         ITypeSymbol? ExpressionResultType = null,
         ImmutableArray<string> ExpressionObservedProperties = default,
-        bool FormatNumber = false)
+        bool FormatNumber = false,
+        string? NamedSource = null,
+        bool ReadLength = false)
     {
         internal bool IsExpression => ExpressionCode is not null;
     }
@@ -85,12 +92,21 @@ internal sealed class WpfNativeDirectBindingPlanner
     internal IReadOnlyList<TemplateGroup> TemplateGroups => orderedTemplateGroups;
 
     // Explains why WPF kept a binding, for the TX0241 coverage report.
-    internal string FallbackReason(int line, int column) =>
-        fallbackReasons.TryGetValue((line, column), out var reason) ? reason : "WPF handles this binding form.";
+    internal readonly record struct Reason(string Code, string Description, string? Suggestion = null);
 
-    private bool Reject(string reason)
+    internal void RecordRefresh(XamlPropertyAssignment assignment, IPropertySymbol property)
     {
-        rejection ??= reason;
+        if (WpfRefreshDetails.ForProperty(property) is not { } refresh) return;
+        var reason = FallbackReason(assignment.Line, assignment.Column);
+        fallbackReasons[(assignment.Line, assignment.Column)] = reason with { Description = reason.Description + " " + refresh };
+    }
+
+    internal Reason FallbackReason(int line, int column) =>
+        fallbackReasons.TryGetValue((line, column), out var reason) ? reason : new("binding-form", "This binding form requires a WPF binding object.");
+
+    private bool Reject(string code, string description, string? suggestion = null)
+    {
+        rejection ??= new Reason(code, description, suggestion);
         return false;
     }
 
@@ -139,7 +155,7 @@ internal sealed class WpfNativeDirectBindingPlanner
         rejection = null;
         if (TryPlanExpression(node, targetOwner, assignment, context, inControlTemplate, inOtherDeferredScope)) return true;
         rejection ??= bindingReason;
-        if (rejection is not null) fallbackReasons[(assignment.Line, assignment.Column)] = rejection;
+        if (rejection is { } reason) fallbackReasons[(assignment.Line, assignment.Column)] = reason;
         return false;
     }
 
@@ -153,11 +169,9 @@ internal sealed class WpfNativeDirectBindingPlanner
         bool probeSelection = false)
     {
         if (inControlTemplate || !context.Document.IsClassBacked || context.DataType is not { } sourceType)
-            return Reject("Control templates and untyped scopes use WPF.");
+            return Reject("template-or-untyped", "Control templates and untyped scopes use WPF.");
         if (assignment.IsAttached || assignment.Condition is not null || assignment.XmlNamespace.Length != 0)
-            return Reject("Attached properties use WPF.");
-        if (context.NativePathQuery is not null)
-            return false;
+            return Reject("attached-property", "Attached properties use WPF.");
         if (!elementsByLocation.TryGetValue((node.Line, node.Column), out var element) || element.Document is null)
             return false;
         if (!attributesByLocation.TryGetValue((assignment.Line, assignment.Column), out var attribute) || attribute.Parent is null)
@@ -171,17 +185,36 @@ internal sealed class WpfNativeDirectBindingPlanner
 
         var dataTemplateRoot = FindEnclosingDataTemplateRoot(element);
         if ((dataTemplateRoot is null && inOtherDeferredScope) || !SharesBinderSource(element, dataTemplateRoot, sourceType))
-            return Reject("The element has its own DataContext, or it is inside a deferred scope.");
+            return Reject("source-scope", "The element has its own DataContext, or it is inside a deferred scope.");
 
         if (!TryParseDirectBind(assignment.Value, context, out var rawPath, out var mode, out var updateTrigger,
-                out var debounceMs, out var stringFormat, out var targetNull, out var fallback, out var validateNotifyErrors))
-            return Reject("The path or an option needs a WPF binding.");
+                out var debounceMs, out var stringFormat, out var targetNull, out var fallback, out var validateNotifyErrors, out var namedSource))
+            return Reject("binding-syntax", "The path or an option needs a WPF binding.");
 
         var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
         if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
             return false;
-        if (targetProp.Name == "ItemsSource" && RequiresWpfItemsSource(element))
-            return Reject("Searching, filtering or a selection element needs WPF's ItemsSource binding.");
+        if (namedSource is not null)
+        {
+            if (targetOwner.ToDisplayString() != "System.Windows.Controls.TextBlock" || targetProp.Name != "Text" ||
+                rawPath is not ("Text" or "Text.Length") ||
+                (mode ?? context.NativeBindingDefaults.Mode) is not (null or "Default" or "OneWay") ||
+                updateTrigger is not null || stringFormat is not null || targetNull is not null || fallback is not null ||
+                !validateNotifyErrors)
+                return Reject("element-name-path", "Direct named reads support only one-way TextBox.Text or Text.Length to TextBlock.Text.");
+            if (dataTemplateRoot is not null || inOtherDeferredScope ||
+                FindNamedTextBox(element, namedSource, context) is not { } editor)
+                return Reject("element-name-scope", "Direct named text requires sibling controls in a panel in the same page namescope.");
+            if (editor.Attributes().Any(attr => AfterDot(attr.Name.LocalName) == "TextChanged"))
+                return Reject("change-handler", "The named TextBox has a TextChanged handler. WPF preserves the order of binding updates and handler calls.");
+
+            return RegisterEntry(new DirectEntry(element, attribute, EnsureElementName(element), targetOwner,
+                targetProp.Name, targetProp.Type, sourceType, ImmutableArray<DirectStep>.Empty, OneTime: false,
+                TwoWay: TwoWayKind.None, DebounceMilliseconds: 0, StringFormat: null, TargetNullValue: null,
+                FallbackValue: null, NamedSource: namedSource, ReadLength: rawPath == "Text.Length"), null, sourceType);
+        }
+        if (targetProp.Name == "ItemsSource" && RequiresWpfItemsSource(element, targetOwner, context))
+            return Reject("items-source", "Searching, filtering or a selection element needs WPF's ItemsSource binding.");
 
         // ItemsSource is planned first. Check every paired selection before committing
         // either route, so a context swap cannot write null or -1 into the incoming model.
@@ -193,7 +226,7 @@ internal sealed class WpfNativeDirectBindingPlanner
                 if (selection is null || !TryPlanBinding(node, targetOwner, selection, context, inControlTemplate, inOtherDeferredScope, probeSelection: true))
                 {
                     rejection = null;
-                    return Reject("The list and its " + name + " must use the same binding engine.");
+                    return Reject("selection-pair", "The list and its " + name + " must use the same binding engine.");
                 }
             }
 
@@ -202,9 +235,9 @@ internal sealed class WpfNativeDirectBindingPlanner
         if (!probeSelection && targetProp.Name is ("SelectedItem" or "SelectedValue" or "SelectedIndex") &&
             (element.Attribute("ItemsSource") is { } items && !registeredAttributes.Contains(items) ||
              element.Elements().Any(child => child.Name.LocalName.EndsWith(".ItemsSource", StringComparison.Ordinal))))
-            return Reject("The list's ItemsSource uses WPF.");
+            return Reject("selection-items-source", "The list's ItemsSource uses WPF.");
         if (stringFormat is not null && targetProp.Type.SpecialType != SpecialType.System_String)
-            return Reject("StringFormat applies only to string targets.");
+            return Reject("format-target", "StringFormat applies only to string targets.");
 
         var effectiveMode = mode ?? context.NativeBindingDefaults.Mode;
         if (string.IsNullOrEmpty(effectiveMode) || effectiveMode == "Default")
@@ -214,25 +247,27 @@ internal sealed class WpfNativeDirectBindingPlanner
             if (!WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "Control", context.Compilation, out var control) ||
                 control is null || !SymbolEqualityComparer.Default.Equals(targetOwner.ContainingAssembly, control.ContainingAssembly) &&
                 targetOwner.ContainingAssembly.Name != "PresentationCore")
-                return Reject("A custom control can choose its own default Mode. Set Mode explicitly.");
+                return Reject("default-mode", "A custom control can choose its own default Mode.",
+                    "Set Mode explicitly to match the default of the control.");
             effectiveMode = WpfCompiledBinding.IsStockEditableTarget(targetOwner, targetProp.Name, context.Compilation)
                 ? "TwoWay" : "OneWay";
         }
 
         if (effectiveMode is not ("OneWay" or "OneTime" or "TwoWay"))
-            return Reject("Mode=" + effectiveMode + " uses WPF.");
+            return Reject("binding-mode", "Mode=" + effectiveMode + " uses WPF.");
         if (effectiveMode == "TwoWay" && !allowTwoWay)
-            return Reject("Two-way bindings use WPF unless TypedXamlDirectTwoWayBindings is true.");
+            return Reject("two-way-disabled", "Two-way bindings use WPF by default.",
+                "To try direct edits, enable TypedXamlDirectTwoWayBindings and verify validation and update timing.");
 
         if (!TryResolveSteps(sourceType, rawPath, context.Compilation, out var steps))
-            return Reject("The path uses an indexer, a dependency property or a member that needs WPF.");
+            return Reject("path", "The path uses an indexer, a dependency property or a member that needs WPF.");
 
         var leaf = steps[steps.Length - 1];
         // WPF watches ErrorsChanged on both the leaf owner and its value by default.
         var owner = steps.Length == 1 ? sourceType : steps[steps.Length - 2].PropertyType;
         if (validateNotifyErrors && context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyDataErrorInfo") is { } errors &&
             (Implements(owner, errors) || Implements(leaf.PropertyType, errors)))
-            return Reject("The source reports validation errors through INotifyDataErrorInfo.");
+            return Reject("notify-data-errors", "The source reports validation errors through INotifyDataErrorInfo.");
 
         var formatNumber = false;
         var twoWayKind = TwoWayKind.None;
@@ -243,17 +278,18 @@ internal sealed class WpfNativeDirectBindingPlanner
             // Preserve direct-only paths that fail WPF's notification checks.
             if (bindingGroupOwners is not null && element.AncestorsAndSelf().Any(bindingGroupOwners.Contains) &&
                 steps.All(step => step.Notifies))
-                return Reject("A BindingGroup commits this edit.");
+                return Reject("binding-group", "A BindingGroup commits this edit.");
             if (stringFormat is not null || targetNull is not null || fallback is not null)
-                return Reject("A two-way binding with formatting or fallback values uses WPF.");
+                return Reject("two-way-options", "A two-way binding with formatting or fallback values uses WPF.");
             // A struct receiver is a copy. Writing its property cannot update the owner.
             if (!leaf.HasPublicSetter || sourceType.IsValueType || steps.Take(steps.Length - 1).Any(step => step.IsValueType))
-                return Reject("The source property cannot be written directly.");
+                return Reject("read-only-source", "The source property cannot be written directly.");
             var effectiveTrigger = updateTrigger ?? context.NativeBindingDefaults.UpdateSourceTrigger;
             // Derived controls may override the default trigger in DP metadata.
             if (effectiveTrigger is null or "" or "Default" &&
                 !SymbolEqualityComparer.Default.Equals(targetOwner.ContainingAssembly, targetProp.ContainingAssembly))
-                return Reject("A custom control can choose its own UpdateSourceTrigger. Set it explicitly.");
+                return Reject("default-trigger", "A custom control can choose its own UpdateSourceTrigger.",
+                    "Set UpdateSourceTrigger explicitly to match the default of the control.");
             twoWayKind = ResolveTwoWayKind(targetOwner, targetProp, leaf.PropertyType, effectiveTrigger, debounceMs);
             // DataGrid commits its row BindingGroup before a pending text edit
             // necessarily loses focus. Explicit live writes need no such handoff.
@@ -263,21 +299,21 @@ internal sealed class WpfNativeDirectBindingPlanner
                  slot.Name == Presentation + "DataGridTemplateColumn.CellTemplate" ||
                  slot.Name == Presentation + "DataGrid.RowDetailsTemplate") &&
                 steps.All(step => step.Notifies))
-                return Reject("DataGrid commits this edit with its row.");
+                return Reject("data-grid-edit", "DataGrid commits this edit with its row.");
             if (twoWayKind == TwoWayKind.None)
-                return Reject("This property, source type or trigger has no direct two-way writer.");
+                return Reject("two-way-writer", "This property, source type or trigger has no direct two-way writer.");
             // WPF updates the source before it raises the event. A direct writer runs after handlers from XAML.
             if (element.Attributes().FirstOrDefault(attr => ChangeEvents(twoWayKind).Contains(AfterDot(attr.Name.LocalName))) is { } handler)
-                return Reject("The " + AfterDot(handler.Name.LocalName) + " handler expects the source to be updated first.");
+                return Reject("change-handler", "The " + AfterDot(handler.Name.LocalName) + " handler expects the source to be updated first.");
             // Only the runtime type can tell whether the source reports errors.
             if (validateNotifyErrors && owner.IsAbstract &&
                 context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyDataErrorInfo") is not null)
-                return Reject("The source is declared as an abstract type or interface, and its implementation can report validation errors.");
+                return Reject("abstract-source", "The source is declared as an abstract type or interface, and its implementation can report validation errors.");
         }
         else
         {
             if (debounceMs > 0 || updateTrigger is not null)
-                return Reject("An update trigger on a one-way binding uses WPF.");
+                return Reject("one-way-trigger", "An update trigger on a one-way binding uses WPF.");
             // Keep compound formats, nullable values and type converters on WPF.
             // Direct numeric formatting observes the inherited Language separately.
             formatNumber = effectiveMode == "OneWay" && targetProp.Type.SpecialType == SpecialType.System_String &&
@@ -289,20 +325,20 @@ internal sealed class WpfNativeDirectBindingPlanner
                  targetProp.Type.SpecialType == SpecialType.System_String &&
                  leaf.PropertyType.SpecialType is not (SpecialType.System_String or SpecialType.System_Boolean or
                      SpecialType.System_Int32 or SpecialType.System_Int64)))
-                return Reject("WPF formats this source type.");
+                return Reject("source-format", "WPF formats this source type.");
             if (!IsDirectlyAssignable(leaf.PropertyType, targetProp.Type, context.Compilation))
-                return Reject("The source type needs a WPF type conversion.");
+                return Reject("source-conversion", "The source type needs a WPF type conversion.");
             if (targetProp.Type.SpecialType != SpecialType.System_String)
             {
                 if (fallback is not null && !TryFormatTypedLiteral(fallback, targetProp.Type, out _))
-                    return Reject("FallbackValue needs a WPF type conversion.");
+                    return Reject("fallback-conversion", "FallbackValue needs a WPF type conversion.");
                 if (targetNull is not null && !TryFormatTypedLiteral(targetNull, targetProp.Type, out _))
-                    return Reject("TargetNullValue needs a WPF type conversion.");
+                    return Reject("null-conversion", "TargetNullValue needs a WPF type conversion.");
             }
         }
 
         if (!CanNameElement(element, dataTemplateRoot, context))
-            return Reject("The element is inside a control with its own XAML namescope and has no x:Name.");
+            return Reject("namescope", "The element is inside a control with its own XAML namescope and has no x:Name.");
         if (probeSelection) return true;
         var elementName = EnsureElementName(element);
         var entry = new DirectEntry(
@@ -322,7 +358,30 @@ internal sealed class WpfNativeDirectBindingPlanner
             FallbackValue: fallback,
             FormatNumber: formatNumber);
 
-        return RegisterEntry(entry, dataTemplateRoot, sourceType);
+        if (!RegisterEntry(entry, dataTemplateRoot, sourceType)) return false;
+        // Direct paths bypass BindAttribute. Preserve editor references on the same traversal.
+        if (context.NativePathQuery?.RecordPathProperty is { } record)
+            for (var i = 0; i < steps.Length; i++)
+                record(assignment, i, steps.Length, steps[i].Property);
+        return true;
+    }
+
+    // Only ordinary panel children share a guaranteed event route. Deferred content,
+    // popups and custom controls can introduce an independent tree or namescope.
+    private static XElement? FindNamedTextBox(XElement target, string name, BindingContext context)
+    {
+        if (WpfElementSource.Resolve(name, context, out var exact, out _)?.ToDisplayString() !=
+                "System.Windows.Controls.TextBox" || !exact)
+            return null;
+        foreach (var parent in target.Ancestors())
+        {
+            if (parent.Name.Namespace != Presentation) return null;
+            if (parent.Parent is null && parent.Name.LocalName is "UserControl" or "Window" or "Page") break;
+            if (parent.Name.LocalName is not ("StackPanel" or "Grid" or "DockPanel" or "WrapPanel" or "Canvas" or "UniformGrid"))
+                return null;
+        }
+        return target.Parent!.Elements(Presentation + "TextBox").FirstOrDefault(box =>
+            ((string?)box.Attribute(Xaml + "Name") ?? (string?)box.Attribute("Name")) == name);
     }
 
     private bool TryPlanExpression(
@@ -334,11 +393,9 @@ internal sealed class WpfNativeDirectBindingPlanner
         bool inOtherDeferredScope)
     {
         if (inControlTemplate || !context.Document.IsClassBacked || context.DataType is not { } sourceType)
-            return Reject("Control templates and untyped scopes use WPF.");
+            return Reject("template-or-untyped", "Control templates and untyped scopes use WPF.");
         if (assignment.IsAttached || assignment.Condition is not null || assignment.XmlNamespace.Length != 0)
-            return Reject("Attached properties use WPF.");
-        if (context.NativePathQuery is not null)
-            return false;
+            return Reject("attached-property", "Attached properties use WPF.");
         if (!WpfExpressionBinding.IsCandidate(assignment, context) &&
             !WpfExpressionOptions.ContainsMarker(assignment.Value, context))
             return false;
@@ -355,21 +412,21 @@ internal sealed class WpfNativeDirectBindingPlanner
 
         var dataTemplateRoot = FindEnclosingDataTemplateRoot(element);
         if ((dataTemplateRoot is null && inOtherDeferredScope) || !SharesBinderSource(element, dataTemplateRoot, sourceType))
-            return Reject("The element has its own DataContext, or it is inside a deferred scope.");
+            return Reject("source-scope", "The element has its own DataContext, or it is inside a deferred scope.");
 
         var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
         if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
             return false;
         if (targetProp.Name == "ItemsSource" &&
-            (SelectionProperties.Any(name => element.Attribute(name) is not null) || RequiresWpfItemsSource(element)))
-            return Reject("A list expression with a selection, search or filter uses WPF.");
+            (SelectionProperties.Any(name => element.Attribute(name) is not null) || RequiresWpfItemsSource(element, targetOwner, context)))
+            return Reject("list-expression", "A list expression with a selection, search or filter uses WPF.");
 
         if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context,
                 out var expressionCode, out var resultType, out var observedProps) ||
             resultType is null || resultType.IsRefLikeType || resultType.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
-            return Reject("The expression reads a source that needs a WPF MultiBinding.");
+            return Reject("multi-binding", "The expression reads a source that needs a WPF MultiBinding.");
         if (!CanNameElement(element, dataTemplateRoot, context))
-            return Reject("The element is inside a control with its own XAML namescope and has no x:Name.");
+            return Reject("namescope", "The element is inside a control with its own XAML namescope and has no x:Name.");
 
         var elementName = EnsureElementName(element);
         var entry = new DirectEntry(
@@ -529,7 +586,7 @@ internal sealed class WpfNativeDirectBindingPlanner
         return null;
     }
 
-    private static string[] ChangeEvents(TwoWayKind kind) => kind switch
+    internal static string[] ChangeEvents(TwoWayKind kind) => kind switch
     {
         TwoWayKind.TextBoxLostFocus => ["LostFocus"],
         TwoWayKind.TextBoxPropertyChanged => ["TextChanged"],
@@ -643,7 +700,7 @@ internal sealed class WpfNativeDirectBindingPlanner
         return TwoWayKind.None;
     }
 
-    private static bool TryParseDirectBind(
+    private bool TryParseDirectBind(
         string raw,
         BindingContext context,
         out string path,
@@ -653,8 +710,10 @@ internal sealed class WpfNativeDirectBindingPlanner
         out string? stringFormat,
         out string? targetNull,
         out string? fallback,
-        out bool validateNotifyErrors)
+        out bool validateNotifyErrors,
+        out string? namedSource)
     {
+        namedSource = null;
         validateNotifyErrors = true;
         path = string.Empty;
         mode = null;
@@ -719,6 +778,10 @@ internal sealed class WpfNativeDirectBindingPlanner
                     if (path.Length > 0) return false;
                     path = val;
                     break;
+                case "ElementName":
+                    if (!SyntaxFacts.IsValidIdentifier(val)) return false;
+                    namedSource = val;
+                    break;
                 case "Mode":
                     if (val.Length == 0) return false;
                     mode = val;
@@ -734,12 +797,23 @@ internal sealed class WpfNativeDirectBindingPlanner
                     break;
                 // WPF Delay does not imply PropertyChanged. Preserve native timing and validation.
                 case "Delay":
-                    return false;
+                    return Reject("delay", "WPF preserves the update trigger and timing specified by Delay.");
                 case "ValidatesOnNotifyDataErrors" when string.Equals(val, "False", StringComparison.OrdinalIgnoreCase):
                     validateNotifyErrors = false;
                     break;
+                case "ValidatesOnNotifyDataErrors":
+                case "ValidatesOnDataErrors":
+                case "ValidatesOnExceptions":
+                case "NotifyOnValidationError":
+                    return Reject("validation", $"WPF handles the {key} option.");
+                case "Converter":
+                case "ConverterCulture":
+                case "ConverterParameter":
+                    return Reject("converter", "WPF applies the converter and its culture and handles converter return values.");
+                case "RelativeSource":
+                    return Reject("relative-source", "WPF resolves the relative source at runtime.");
                 case "StringFormat":
-                    if (val.StartsWith("{", StringComparison.Ordinal)) return false;
+                    if (val.StartsWith("{", StringComparison.Ordinal)) return Reject("composite-format", "WPF applies the composite StringFormat.");
                     stringFormat = val;
                     break;
                 case "TargetNullValue":
@@ -751,7 +825,7 @@ internal sealed class WpfNativeDirectBindingPlanner
                     fallback = val;
                     break;
                 default:
-                    return false;
+                    return Reject("binding-option", $"WPF handles the {key} option.");
             }
         }
 
@@ -798,7 +872,7 @@ internal sealed class WpfNativeDirectBindingPlanner
             if (!notifies && WpfCompiledBinding.HasNativeSignal(namedCurrent, prop, compilation))
                 return false;
             var hasSetter = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } setter && !IsObsoleteError(setter);
-            builder.Add(new DirectStep(prop.Name, prop.Type, prop.Type.IsValueType, notifies, hasSetter));
+            builder.Add(new DirectStep(prop, notifies, hasSetter));
             current = prop.Type;
         }
 
@@ -836,22 +910,37 @@ internal sealed class WpfNativeDirectBindingPlanner
         SymbolEqualityComparer.Default.Equals(type, iface) ||
         type.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, iface));
 
-    private bool? stylesBindSelection;
+    private INamedTypeSymbol?[]? selectionStyleTargets;
 
     private static string AfterDot(string name) => name.Substring(name.LastIndexOf('.') + 1);
 
     private static bool IsSelection(string property) => property == "Text" || SelectionProperties.Contains(property);
 
-    private bool RequiresWpfItemsSource(XElement element)
+    private static INamedTypeSymbol? SelectionStyleTarget(XElement setter, BindingContext context)
+    {
+        var style = setter.Parent;
+        if (style?.Name == Presentation + "Style.Setters") style = style.Parent;
+        // A trigger or template setter can address another object. Without a
+        // proven target, keep the collection and selection together on WPF.
+        if (style?.Name != Presentation + "Style" || setter.Attribute("TargetName") is not null)
+            return null;
+        return WpfNativeCompactStyles.ResolveTarget(style, context.WithXmlNamespaces(context.Document.RootObject.XmlNamespaces));
+    }
+
+    private bool RequiresWpfItemsSource(XElement element, INamedTypeSymbol targetOwner, BindingContext context)
     {
         // WPF writes the old selection and text back when a direct list changes first. That clears the previous model.
         if (element.Elements().Any(child => IsSelection(AfterDot(child.Name.LocalName)))) return true;
         if (element.Attributes().Any(attr => AfterDot(attr.Name.LocalName) == "Text" &&
             attr.Value.TrimStart().StartsWith("{", StringComparison.Ordinal))) return true;
-        if (stylesBindSelection ??= element.Document!.Descendants().Any(setter => setter.Name.LocalName == "Setter" &&
-            (string?)setter.Attribute("Property") is { } property && IsSelection(AfterDot(property.Trim())) &&
-            (setter.Elements().Any() || (string?)setter.Attribute("Value") is { } bound && bound.TrimStart().StartsWith("{", StringComparison.Ordinal))))
-            return true;
+        // A TextBlock.Text setter cannot select an item in a ListBox on the same page.
+        selectionStyleTargets ??= element.Document!.Descendants()
+            .Where(setter => setter.Name.LocalName == "Setter" &&
+                (string?)setter.Attribute("Property") is { } property && IsSelection(AfterDot(property.Trim())) &&
+                (setter.Elements().Any() || (string?)setter.Attribute("Value") is { } bound && bound.TrimStart().StartsWith("{", StringComparison.Ordinal)))
+            .Select(setter => SelectionStyleTarget(setter, context)).ToArray();
+        foreach (var target in selectionStyleTargets)
+            if (target is null || TypeMemberFinder.IsSameOrDerivedFrom(targetOwner, target)) return true;
 
         // Filtering and search temporarily replace ItemsSource and need its binding to survive reload.
         foreach (var attr in element.Attributes())

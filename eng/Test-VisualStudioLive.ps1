@@ -10,6 +10,7 @@ param(
     [switch]$IncludeCompletion,
     [switch]$IncludeMemberCompletion,
     [switch]$IncludeCompact,
+    [switch]$IncludeBindingReports,
     [switch]$IncludeNavigation,
     [switch]$IncludeOrdinaryBindingQuickAction,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
@@ -18,7 +19,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The live Visual Studio smoke requires Windows.' }
-if ($IncludeCompact) { $IncludeMemberCompletion = $true }
+if ($IncludeCompact -or $IncludeBindingReports) { $IncludeMemberCompletion = $true }
 if ($MeasureEditorOnly -and ($IncludeDesigner -or $IncludeCompletion -or $IncludeMemberCompletion -or
     $IncludeNavigation -or $IncludeOrdinaryBindingQuickAction)) {
     throw 'Run MeasureEditorOnly separately from the functional checks.'
@@ -308,6 +309,11 @@ if ($IncludeMemberCompletion) {
     $null = $properties.AppendChild($project.CreateElement('TypedXamlCompact'))
     $properties.TypedXamlCompact = if ($IncludeCompact) { 'true' } else { 'false' }
 }
+if ($IncludeBindingReports) {
+    foreach ($name in 'TypedXamlDirectBindings','TypedXamlDirectBindingsReport') {
+        $properties.AppendChild($project.CreateElement($name)).InnerText = 'true'
+    }
+}
 $project.Save($fixtureProject)
 $xaml = Join-Path $fixture 'Live.xaml'
 [IO.File]::WriteAllText($xaml,([IO.File]::ReadAllText($xaml) -replace '\r?\n',[Environment]::NewLine))
@@ -350,6 +356,7 @@ $environment = @{
     TYPED_XAML_MEASURE_EDITOR = $(if ($MeasureEditorOnly) { '1' } else { '0' })
     TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_COMPACT = $(if ($IncludeCompact) { '1' } else { '0' })
+    TYPED_XAML_LIVE_BINDING_REPORTS = $(if ($IncludeBindingReports) { '1' } else { '0' })
     TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_NAVIGATION = $(if ($IncludeNavigation) { '1' } else { '0' })
     TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
@@ -477,6 +484,15 @@ try {
             $result | Add-Member -NotePropertyName CompactViewPassed -NotePropertyValue $compactPassed
             if (!$compactPassed) {
                 $qualificationFailures.Add("The compact view checks did not pass. See $memberReport.")
+            }
+        }
+        if ($IncludeBindingReports) {
+            $reportsPassed = $memberPassed -and
+                (Select-String -LiteralPath $memberReport -SimpleMatch 'QuickInfo.Decision=direct-one-way;' -Quiet) -and
+                (Select-String -LiteralPath $memberReport -SimpleMatch 'Fallback.QuickInfo.Decision=two-way-disabled;' -Quiet)
+            $result | Add-Member -NotePropertyName BindingReportsPassed -NotePropertyValue $reportsPassed
+            if (!$reportsPassed) {
+                $qualificationFailures.Add("Binding decision Quick Info failed. See $memberReport.")
             }
         }
         if (!$memberPassed) {

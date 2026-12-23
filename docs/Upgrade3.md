@@ -11,6 +11,9 @@ The optional Controls package adds one assembly.
 | 3.0 preview | Rebuild libraries that expose [generated task commands](#validate-a-form-and-cancel-an-async-command) and their callers. Also check the RC1 changes below. |
 | 3.0 RC1 | Review [direct edits](#1-opt-in-direct-bindings), [component data contexts](#2-reactive-component-authoring) and [Controls](#4-control-defaults). |
 
+Sections marked 3.1 or 3.2 describe unreleased work on `main`. They do not apply
+to the 3.0.0 packages.
+
 ## Install 3.0.0
 
 Update the package references your WPF project already uses. If you use a local

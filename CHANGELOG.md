@@ -13,6 +13,8 @@
 - Open the `FilePathBox` dialog for folders written with forward slashes or
   as relative paths.
 - Clear a rejected date when Escape is pressed in the `DateTimePicker` time box.
+- Keep text entered without a model when a view with direct two-way bindings
+  is removed and shown again.
 - Support direct two-way nullable selection on eligible single-select lists
   and explain why paired bindings fall back to WPF.
 - Keep rejected text visible when a live setter raises a change before

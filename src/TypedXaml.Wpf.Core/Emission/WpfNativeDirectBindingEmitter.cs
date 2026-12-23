@@ -860,6 +860,8 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).Append("        private ").Append(sourceTypeName).AppendLine("? source;");
         if (entries.Any(UsesEditorText))
             sb.Append(indent).AppendLine("        private global::System.Windows.PropertyPath? editorTextPath;");
+        if (hasAnyTwoWay)
+            sb.Append(indent).AppendLine("        private bool emptyContext;");
         var hasSnapshot = entries.Any(e => e.OneTime || CanResumeEdit(e));
         if (hasSnapshot)
             sb.Append(indent).AppendLine("        private global::System.WeakReference<object>? snapshotSource;");
@@ -986,6 +988,8 @@ internal static partial class WpfNativeDirectBindingEmitter
         else sb.Append(indent).AppendLine("            Unsubscribe();");
         if (hasSnapshot)
             sb.Append(indent).AppendLine("            if (!attached) snapshotSource = null;");
+        if (hasAnyTwoWay)
+            sb.Append(indent).AppendLine("            if (dataContext is not null) emptyContext = false;");
         sb.Append(indent).AppendLine("            if (!attached || global::System.Object.ReferenceEquals(dataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource)) return;");
         sb.Append(indent).Append("            if (dataContext is not ").Append(sourceTypeName).AppendLine(" typed)");
         sb.Append(indent).AppendLine("            {");
@@ -993,6 +997,12 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("                AwaitNames();");
         if (hasSnapshot)
             sb.Append(indent).AppendLine("                snapshotSource = null;");
+        if (hasAnyTwoWay)
+        {
+            // Mounting a view again without a model must keep what the user entered, as WPF does.
+            sb.Append(indent).AppendLine("                if (emptyContext) return;");
+            sb.Append(indent).AppendLine("                emptyContext = resolved && dataContext is null;");
+        }
         // Restoring a default can itself attach another model. Leave its edits intact.
         for (var i = 0; i < entries.Count; i++)
         {

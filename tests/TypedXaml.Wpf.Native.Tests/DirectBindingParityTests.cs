@@ -428,6 +428,46 @@ public sealed partial class DirectBindingTests
     }
 
     [Fact]
+    public void Input_without_a_model_survives_reparenting_as_with_WPF()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+              <TextBox x:Name="Draft" Text="{Bind Title, Mode=TwoWay}"/>
+              <TextBox x:Name="Stock" Text="{Binding Title, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic model = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            using var host = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("Empty") { WindowStyle = 0 });
+            view.DataContext = null;
+            host.RootVisual = view;
+            PumpDispatcher(15);
+            var editors = new[] { (TextBox)view.FindName("Draft"), (TextBox)view.FindName("Stock") };
+            void Type(string text) { foreach (var editor in editors) editor.SetCurrentValue(TextBox.TextProperty, text); }
+            void Expect(string text) { PumpDispatcher(15); foreach (var editor in editors) Assert.Equal(text, editor.Text); }
+
+            Type("typed");
+            host.RootVisual = null;
+            host.RootVisual = view;
+            Expect("typed");
+            view.DataContext = model;
+            Expect("Hello");
+            view.DataContext = null;
+            Expect("");
+            Type("again");
+            host.RootVisual = null;
+            view.DataContext = model;
+            view.DataContext = null;
+            host.RootVisual = view;
+            Expect("");
+            Assert.Equal("Hello", (string)model.Title);
+        });
+    }
+
+    [Fact]
     public void Init_only_targets_are_reported_at_the_binding()
     {
         PrepareParity("""

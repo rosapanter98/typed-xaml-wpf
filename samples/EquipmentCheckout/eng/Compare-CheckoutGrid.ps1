@@ -74,7 +74,7 @@ try {
                 $measurements.LayoutBytes = $layout.Layout.UiBytesPerBatch
                 $measurements.AfterLayoutBytes = $layout.AfterLayout.UiBytesPerBatch
             }
-            if ($env:CHECKOUT_GRID_WORKER -cin '1','live','sustained') {
+            if ($env:CHECKOUT_GRID_WORKER -cin '1','live','sustained','sustained-live','recycled') {
                 $bursts = @($lines | Where-Object { $_ -like 'GRID-WORKER *' })
                 if ($bursts.Count -ne 1) { throw "Expected one worker measurement in $out." }
                 $burst = $bursts[0].Substring('GRID-WORKER '.Length) | ConvertFrom-Json

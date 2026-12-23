@@ -116,6 +116,12 @@ The stream probe runs 64 bursts of 128 changes with the dispatcher active.
 It checks the final text after each burst. Times are per burst, while reads
 and allocations cover the full pass. Compare the stock label to the typed
 label with and without `TypedXamlBatchWorkerText` on a direct build.
+The ordered direct path must read every change, even while the dispatcher drains.
+
+The recycled-row probe rebinds 128 labels and sends one change to each new
+model. It reports UI allocations for rebinding and delivery separately from
+worker allocations for the first post. It repeats with detached labels to
+exercise weak subscriptions before the first load.
 
 The separate loan probe sends 256 revisions to both a loan and its contact.
 Neither revision counter appears in the UI. The full feed publishes each of
@@ -269,10 +275,17 @@ while the producer runs. In this mode `WorkerPumpMs` measures only the time
 after the UI continuation resumes. Use `WorkerTotalMs` to compare builds
 in the same mode.
 
-Use `$env:CHECKOUT_GRID_WORKER = 'sustained'` for a long-running backlog.
-It warms up with 1,024 bursts and measures 256. The shorter backlog and
+Use `$env:CHECKOUT_GRID_WORKER = 'sustained'` for a long-running backlog
+or `'sustained-live'` to run the UI and producer together with the same warmup.
+Both warm up with 1,024 bursts and measure 256. The shorter backlog and
 live runs warm up with 16 bursts and measure 64. After every timed burst,
 the probe checks the final producer values against both the model and the cells.
+
+Use `$env:CHECKOUT_GRID_WORKER = 'recycled'` to measure the first worker
+update after each scroll. The grid alternates between two disjoint sets of
+rows before timing a single change to each of the two properties on 16 rows.
+It excludes scrolling and initial binding, warms up for 16 bursts and measures
+64. Compare this 32-change workload only with the same mode on the other build.
 
 All modes use a separate untimed backlog burst to count producer posts.
 `WorkerPosts` gives the total. `WorkerNormalPosts` and `WorkerIdlePosts`

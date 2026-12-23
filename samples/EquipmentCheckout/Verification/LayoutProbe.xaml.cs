@@ -113,8 +113,17 @@ public partial class LayoutProbe : StackPanel
             Console.WriteLine(FormattableString.Invariant($"Layout toggle={toggle} pass={pass} refreshes={count} dirty={dirty} measures={measures} arrangements={arrangements} ms={elapsed.TotalMilliseconds:F3} bytes={bytes}"));
     }
 
+    // Only opt-in batching may merge reads. The ordered path must deliver each one.
+    private static bool ExpectedWorkerReads(int reads, int changes, bool blocked = false)
+    {
+#if TYPEDXAML_WPF_BATCH_WORKER_TEXT
+        return blocked ? reads == 1 : reads > 0 && reads <= changes;
+#else
+        return reads == changes;
+#endif
+    }
+
     // Unlike the timed backlog, let the dispatcher drain while producers post.
-    // The number of reads depends on scheduling. The final value must not.
     private static void VerifyConcurrentDelivery(DataTemplate template)
     {
         var draft = new LayoutDraft();
@@ -142,7 +151,7 @@ public partial class LayoutProbe : StackPanel
         });
         Dispatcher.PushFrame(frame);
         producers.GetAwaiter().GetResult();
-        Require(label.Text == "Confirmed" && draft.Reads is > 0 and <= 8193,
+        Require(label.Text == "Confirmed" && ExpectedWorkerReads(draft.Reads, 8193),
             "A concurrent update was lost or delivered more than once.");
         Console.WriteLine($"Concurrent notifications=8193 reads={draft.Reads} final={label.Text}");
     }
@@ -152,11 +161,26 @@ public partial class LayoutProbe : StackPanel
     internal static void MeasureFeed()
     {
         var template = (DataTemplate)new LayoutProbe().Resources["Worker"];
-        var stock = new TextBlock();
-        stock.SetBinding(TextBlock.TextProperty, new Binding(nameof(LayoutDraft.Borrower)));
-        ReplayFeed(stock, "stock");
+        ReplayFeed(StockCell(), "stock");
         var label = (TextBlock)template.LoadContent();
-        ReplayFeed(label, BindingOperations.IsDataBound(label, TextBlock.TextProperty) ? "compiled" : "direct");
+#if CHECKOUT_DIRECT
+        const string route = "direct";
+#else
+        const string route = "compiled";
+#endif
+        ReplayFeed(label, route);
+        foreach (bool mounted in new[] { true, false })
+        {
+            MeasureRecycledRows("stock", StockCell, mounted);
+            MeasureRecycledRows(route, () => (TextBlock)template.LoadContent(), mounted);
+        }
+
+        static TextBlock StockCell()
+        {
+            var cell = new TextBlock();
+            cell.SetBinding(TextBlock.TextProperty, new Binding(nameof(LayoutDraft.Borrower)));
+            return cell;
+        }
 
         static void ReplayFeed(TextBlock label, string route)
         {
@@ -166,6 +190,7 @@ public partial class LayoutProbe : StackPanel
             label.DataContext = draft;
             using var host = new HeadlessWindow(label, 240, 40);
             var dispatcher = label.Dispatcher;
+            CheckCell(label, route, mounted: true);
             for (int pass = 0; pass <= 3; pass++)
             {
                 var frame = new DispatcherFrame();
@@ -196,10 +221,54 @@ public partial class LayoutProbe : StackPanel
                 Dispatcher.PushFrame(frame);
                 var worker = producer.GetAwaiter().GetResult();
                 var ui = GC.GetAllocatedBytesForCurrentThread() - before;
+                if (route == "direct")
+                    Require(ExpectedWorkerReads(draft.Reads, names.Length), "Unexpected number of worker transfers.");
                 Array.Sort(times);
                 if (pass > 0)
                     Console.WriteLine(FormattableString.Invariant($"Stream route={route} pass={pass} bursts={bursts} size={size} reads={draft.Reads} median_ms={times[bursts / 2]:F3} p95_ms={times[(int)(bursts * 0.95)]:F3} worker={worker} ui={ui}"));
             }
+        }
+    }
+
+    private static void CheckCell(TextBlock cell, string route, bool mounted)
+    {
+        Require(cell.IsLoaded == mounted && BindingOperations.IsDataBound(cell, TextBlock.TextProperty) == (route != "direct"),
+            $"Unexpected binding or load state for {route} (mounted={mounted}).");
+    }
+
+    // Isolate the first worker post per subscription from steady-state feed cost.
+    // Account for the UI rebind separately so moving allocations to setup is visible.
+    private static void MeasureRecycledRows(string route, Func<TextBlock> create, bool mounted)
+    {
+        const int count = 128;
+        var panel = new StackPanel();
+        var cells = Enumerable.Range(0, count).Select(_ => create()).ToArray();
+        foreach (var cell in cells) panel.Children.Add(cell);
+        using var host = mounted ? new HeadlessWindow(panel, 240, 320) : null;
+        for (int pass = 0; pass <= 5; pass++)
+        {
+            var drafts = Enumerable.Range(0, count).Select(_ => new LayoutDraft()).ToArray();
+            var names = Enumerable.Range(0, count).Select(i => $"Borrower {pass}-{i}").ToArray();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < count; i++) cells[i].DataContext = drafts[i];
+            panel.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            long rebind = GC.GetAllocatedBytesForCurrentThread() - before;
+            foreach (var cell in cells) CheckCell(cell, route, mounted);
+            foreach (var draft in drafts) draft.Reads = 0;
+            before = GC.GetAllocatedBytesForCurrentThread();
+            long worker = Task.Run(() =>
+            {
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < count; i++) drafts[i].Borrower = names[i];
+                return GC.GetAllocatedBytesForCurrentThread() - start;
+            }).GetAwaiter().GetResult();
+            panel.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            long ui = GC.GetAllocatedBytesForCurrentThread() - before;
+            for (int i = 0; i < count; i++)
+                Require(cells[i].Text == names[i] && (route != "direct" || drafts[i].Reads == 1),
+                    "Recycled row missed its first update or read twice.");
+            if (pass > 0)
+                Console.WriteLine($"Recycled route={route} mounted={mounted} pass={pass} rows={count} rebind={rebind} worker={worker} ui={ui}");
         }
     }
 
@@ -260,7 +329,8 @@ public partial class LayoutProbe : StackPanel
             label.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
             var elapsed = Stopwatch.GetElapsedTime(start);
             bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
-            Require(label.Text == names[^1] && draft.Reads > 0, "Worker update did not reach the label.");
+            Require(label.Text == names[^1] && ExpectedWorkerReads(draft.Reads, names.Length, blocked: true),
+                "Unexpected worker read count or final label.");
             if (pass > 0)
                 Console.WriteLine(FormattableString.Invariant($"Worker pass={pass} notifications={names.Length} reads={draft.Reads} ms={elapsed.TotalMilliseconds:F3} worker={worker} ui={bytes}"));
         }

@@ -48,6 +48,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             var first = group[0].FieldName;
             var setter = "Set" + first;
             var handler = "Changed" + first;
+            EmitWorkerFilter(sb, indent, observation, "_filter" + first, group.Select(hop => hop.NextProperty));
             setters ??= new(StringComparer.Ordinal);
             // Cache only the session callback. A new registration still owns each source's queued deliveries.
             sb.Append(indent).Append("private global::System.ComponentModel.PropertyChangedEventHandler? _notify").Append(first).AppendLine(";");
@@ -67,7 +68,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     .Append("?.Source)) slot = ").Append(hop.FieldName).AppendLine(";");
             }
             sb.Append(indent).Append("        else { slot = new(view, next, _notify").Append(first).Append(" ??= ").Append(handler);
-            AppendWorkerFilter(sb, group.Select(hop => hop.NextProperty).Distinct(StringComparer.Ordinal));
+            sb.Append(", _filter").Append(first);
             sb.AppendLine("); slot.Connect(view); }");
             sb.Append(indent).AppendLine("    }");
             sb.Append(indent).AppendLine("    finally");

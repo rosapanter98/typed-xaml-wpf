@@ -75,7 +75,7 @@ internal static partial class GridStress
         // Keep sort, filter, validation, and forced collections out of the timing samples.
         var result = Replay(grid, rows, steps, seed);
         var workerMode = Environment.GetEnvironmentVariable("CHECKOUT_GRID_WORKER");
-        if (workerMode is "1" or "live" or "sustained")
+        if (workerMode is "1" or "live" or "sustained" or "sustained-live" or "recycled")
             await MeasureWorkerAsync(grid, rows, workerMode);
         await RaceRecyclingAsync(grid, rows);
         ExerciseLiveEdits(grid, rows);
@@ -87,15 +87,16 @@ internal static partial class GridStress
     // while the producer publishes the same burst, so those phases can overlap.
     private static async Task MeasureWorkerAsync(DataGrid grid, ObservableCollection<CheckoutDraft> rows, string mode)
     {
-        const int ticks = 8;
-        bool live = mode == "live";
-        int warmup = mode == "sustained" ? 1024 : Warmup;
-        int bursts = mode == "sustained" ? 256 : 64;
+        bool recycle = mode == "recycled";
+        int ticks = recycle ? 1 : 8;
+        bool live = mode is "live" or "sustained-live";
+        bool sustained = mode is "sustained" or "sustained-live";
+        int warmup = sustained ? 1024 : Warmup;
+        int bursts = sustained ? 256 : 64;
         var scroll = BindingSmoke.FindChild<DataGridRowsPresenter>(grid)!;
-        scroll.SetVerticalOffset(0);
-        grid.UpdateLayout();
-        HeadlessWindow.Pump();
-        var visible = rows.Take(HotRows).ToArray();
+        int first = 0;
+        var visible = new CheckoutDraft[HotRows];
+        MoveTo(0);
         var setters = new Samples();
         var pump = new Samples();
         var total = new Samples();
@@ -157,6 +158,7 @@ internal static partial class GridStress
         try { grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle); }
         finally { grid.LayoutUpdated -= CountLayout; }
         VerifyBurst();
+        if (first != 0) MoveTo(0);
         CheckWorkerOrder(grid, visible);
         Console.WriteLine("GRID-WORKER " + JsonSerializer.Serialize(new
         {
@@ -164,6 +166,15 @@ internal static partial class GridStress
             Changes = ticks * HotRows * 2, ProducerPosts = posts, LayoutUpdates = layoutUpdates,
             Setters = setters.Summary(worker: true), Pump = pump.Summary(), Updates = total.Summary()
         }));
+
+        void MoveTo(int offset)
+        {
+            first = offset;
+            scroll.SetVerticalOffset(first);
+            grid.UpdateLayout();
+            grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            for (int j = 0; j < HotRows; j++) visible[j] = rows[first + j];
+        }
 
         void VerifyBurst()
         {
@@ -174,12 +185,22 @@ internal static partial class GridStress
                 var item = visible[j];
                 Require(item.Equipment == equipment[final] && item.Borrower == names[final],
                     "A worker update was lost or overwritten.");
-                CheckLiveRow(grid, Realized(grid, j), item);
+                CheckLiveRow(grid, Realized(grid, first + j), item);
             }
         }
 
         void PrepareBurst(int batch)
         {
+            // Alternate disjoint viewports. Only the first burst on each new
+            // registration is timed, excluding scrolling and initial binding.
+            if (recycle)
+            {
+                int next = first == 0 ? 4 * HotRows : 0;
+                for (int j = 0; j < HotRows; j++)
+                    Require(grid.ItemContainerGenerator.ContainerFromIndex(next + j) is null,
+                        "The incoming row was still realized before scrolling.");
+                MoveTo(next);
+            }
             for (int i = 0; i < names.Length; i++)
             {
                 equipment[i] = $"Tool {i} tick {batch}";
@@ -413,6 +434,9 @@ internal static partial class GridStress
                     afterLayout.Add(laidOut, done);
                 }
             }
+            if (Math.Abs(scroll.VerticalOffset - offset) >= 1)
+                throw new InvalidOperationException(
+                    $"Step {i} moved from row {offset} to {scroll.VerticalOffset} during updates. Current item index {grid.Items.IndexOf(grid.CurrentItem)}.");
             for (int j = 0; j < HotRows; j++)
                 CheckLiveRow(grid, Realized(grid, offset + j), rows[offset + j]);
 

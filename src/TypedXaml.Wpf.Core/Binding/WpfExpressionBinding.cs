@@ -133,6 +133,16 @@ internal static class WpfExpressionBinding
             return true;
         }
         var parseOptions = context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
+        // These two path helpers return before ordinary expression completion.
+        if (options is { ObservesTask: true } or { ReadsValidationError: true } &&
+            context.NativePathQuery?.ProbeMember is { } pathProbe && context.DataType is not null &&
+            WpfCompiledBinding.TryParsePath(code, out var pathMembers) &&
+            (options.ObservesTask || pathMembers.Length == 1) && pathMembers[pathMembers.Length - 1] == pathProbe)
+        {
+            WpfBindingMemberCompletion.CollectExpressionMembers(SyntaxFactory.ParseExpression(code, options: parseOptions), context);
+            expression = "new global::System.Windows.Data.Binding()";
+            return true;
+        }
         if (options is { ObservesTask: true })
         {
             var failure = WpfAsyncBinding.Bind(options, targetType, context, assignment, out expression, captureBoxedResult);
@@ -1207,7 +1217,8 @@ internal static class WpfExpressionBinding
             node.WithPattern((PatternSyntax)Visit(node.Pattern)!);
 
         public override SyntaxNode VisitRecursivePattern(RecursivePatternSyntax node) =>
-            node.WithPropertyPatternClause((PropertyPatternClauseSyntax?)Visit(node.PropertyPatternClause));
+            node.WithType(node.Type is { } type ? ResolveType(type) : null)
+                .WithPropertyPatternClause((PropertyPatternClauseSyntax?)Visit(node.PropertyPatternClause));
 
         private IPropertySymbol? FindReadableModelProperty(string name) =>
             TypeMemberFinder.FindProperty(dataType, name) is

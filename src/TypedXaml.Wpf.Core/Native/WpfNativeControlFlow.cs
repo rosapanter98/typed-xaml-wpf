@@ -102,7 +102,7 @@ internal sealed class WpfNativeControlFlow
                 if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                     (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
                      WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName, implicitProperties) ||
-                     HostPropertyName(a) is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate" or "Tag")))
+                     HostPropertyName(a) is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate" or "ContentTemplateSelector" or "ContentStringFormat" or "Tag")))
                     return Fail("Remove conflicting host properties or use an explicit WPF control.");
 
                 XElement? loadingContainer = null, errorContainer = null, loadedContainer = null;
@@ -333,9 +333,9 @@ internal sealed class WpfNativeControlFlow
                     if (emptyNode is null || emptyNode.ChildObjects.Length != 1 || !emptyNode.PropertyElements.IsEmpty)
                         return Fail("tx:Empty requires exactly one visual child.");
                     if (element.Attributes().Any(a =>
-                        HostPropertyName(a) == "Style" ||
+                        HostPropertyName(a) is "Style" or "Template" ||
                         WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName, implicitProperties)))
-                        return Fail("tx:Empty cannot be combined with an explicit Style or inline state setters on tx:For.");
+                        return Fail("tx:Empty cannot be combined with an explicit Style, Template, or inline state setters on tx:For.");
                 }
             }
 
@@ -580,6 +580,9 @@ internal sealed class WpfNativeControlFlow
                 if (errorTemplate is not null)
                     failed.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
                         new XAttribute("Value", "{" + wpfPrefix + "StaticResource " + ErrorTemplateKey + "}")));
+                else if (loadingTemplate is not null)
+                    failed.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
+                        new XElement(Wpf + "Setter.Value", new XElement(XNamespace.Get(WpfXmlNamespaces.Xaml) + "Null"))));
                 triggers.Add(failed);
             }
 

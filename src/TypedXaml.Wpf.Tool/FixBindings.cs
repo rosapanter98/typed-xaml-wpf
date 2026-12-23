@@ -174,6 +174,8 @@ internal static partial class Program
         var log = json ? process.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardError(), token) : Task.CompletedTask;
         await WaitForSdkAsync(process, token);
         await log;
+        if (!File.Exists(events))
+            throw new InvalidDataException($"MSBuild exited with code {process.ExitCode} without writing diagnostic events.");
         var diagnostics = JsonSerializer.Deserialize<BuildDiagnostic[]>(File.ReadAllBytes(events))
             ?? throw new InvalidDataException("Missing MSBuild diagnostic events.");
         var proof = Directory.GetFiles(reports, "*.json").Select(path =>

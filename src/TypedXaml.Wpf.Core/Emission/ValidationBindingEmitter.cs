@@ -361,7 +361,7 @@ internal static class ValidationBindingEmitter
                                 !global::System.Object.ReferenceEquals(current, sender))
                                 return;
 
-                            var changedProperty = args.PropertyName;
+                            var changedProperty = args?.PropertyName;
                             var broadcast = string.IsNullOrEmpty(changedProperty);
                             if (!broadcast && !string.Equals(changedProperty, owner.propertyName, global::System.StringComparison.Ordinal))
                                 return;

@@ -32,7 +32,8 @@ internal sealed record WpfBindingExplanation(TextSpan Span, LinePositionSpan Loc
 
         void Add(int line, int column, string property, string engine, Reason reason)
         {
-            var offset = source.Lines[line - 1].Start + column - 1;
+            if (line < 1 || line > source.Lines.Count) return;
+            var offset = source.Lines[line - 1].Start + Math.Max(0, column - 1);
             // Synthesized targets may have only the originating element location.
             var span = WpfBindingMigrationEdits.TryGetValueSpan(text, offset, out var start, out var end)
                 ? TextSpan.FromBounds(start, end) : new TextSpan(offset, 0);
@@ -58,7 +59,9 @@ internal sealed record WpfBindingExplanation(TextSpan Span, LinePositionSpan Loc
             return new("direct-one-time", $"Generated C# reads {path} without watching property changes.");
 
         var (code, description) = entry.TwoWay != TwoWayKind.None
-            ? ("direct-two-way", $"Generated C# reads {path} and writes edits back on {string.Join(" or ", ChangeEvents(entry.TwoWay))}.")
+            ? ("direct-two-way", entry.DebounceMilliseconds > 0
+                ? $"Generated C# reads {path} and writes edits back on {string.Join(" or ", ChangeEvents(entry.TwoWay))} ({entry.DebounceMilliseconds}ms debounce)."
+                : $"Generated C# reads {path} and writes edits back on {string.Join(" or ", ChangeEvents(entry.TwoWay))}.")
             : ("direct-one-way", $"Generated C# reads {path} and assigns the target directly.");
         if (WpfRefreshDetails.ForProperty(entry.Steps[entry.Steps.Length - 1].Property) is { } refresh)
             description += " " + refresh;

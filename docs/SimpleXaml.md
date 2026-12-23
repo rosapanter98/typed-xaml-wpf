@@ -569,9 +569,9 @@ default. Choose one root default, either `LiveEditing` or
 `tx:Scope.DefaultUpdateSourceTrigger`.
 
 Name a Panel, Border or GroupBox in the same namescope. The button checks
-visible errors first, then looks inside inactive tabs with explicit `TabItem`
-content. It opens nested tabs to focus the invalid input and skips hidden
-or disabled fields. It does not create editors from data templates on other tabs.
+visible errors first, then looks inside collapsed expanders and inactive tabs
+with explicit content. It opens nested containers to focus the invalid
+input and skips hidden or disabled fields. It does not create editors from data templates on other tabs.
 
 The button can also target a named [Controls Form](Forms.md) directly.
 In that case it calls the form's `FocusFirstError()` method, which uses the

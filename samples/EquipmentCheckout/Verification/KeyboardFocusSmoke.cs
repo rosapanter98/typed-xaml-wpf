@@ -215,6 +215,67 @@ internal static class KeyboardFocusSmoke
     }
 
 #if CHECKOUT_FORMS_23 && CHECKOUT_VERIFY_FORMS_22
+#if CHECKOUT_VERIFY_NAVIGATION32
+    private static void ExerciseNestedErrors(CheckoutProductivityProbe view)
+    {
+        var field = new TextBox { Name = "Serial" };
+        var details = new Expander { Header = "Details", Content = field };
+        var visible = new TextBox { Name = "Notes" };
+        var tab = new TabItem { Header = "Equipment", Content = new StackPanel { Children = { details, visible } } };
+        var tabs = new TabControl { Items = { new TabItem { Header = "General" }, tab } };
+        view.Editor.Children.Clear();
+        view.Editor.Children.Add(tabs);
+        HeadlessWindow.Pump();
+
+        var binding = field.SetBinding(TextBox.TextProperty,
+            new System.Windows.Data.Binding("Tag") { Source = field, Mode = System.Windows.Data.BindingMode.OneWay });
+        Validation.MarkInvalid(binding, new ValidationError(new ExceptionValidationRule(), binding, "Missing", null));
+        HeadlessWindow.Pump();
+        Require(!tab.IsSelected && !details.IsExpanded && view.Errors.Items.Count == 1,
+            "Summarize the hidden error without opening its tab or expander.");
+
+        foreach (var action in new[] { view.First, (Button)view.Errors.Items[0] })
+        {
+            GiveFocus(action);
+            action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            HeadlessWindow.Pump();
+            Require(tab.IsSelected && details.IsExpanded && field.IsKeyboardFocused,
+                "Reveal the nested editor and focus it from either action.");
+            details.IsExpanded = false;
+            tabs.SelectedIndex = 0;
+            HeadlessWindow.Pump();
+        }
+
+        KeyboardFocusChangedEventHandler veto = (_, args) => args.Handled = true;
+        field.PreviewGotKeyboardFocus += veto;
+        GiveFocus(view.First);
+        view.First.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        HeadlessWindow.Pump();
+        field.PreviewGotKeyboardFocus -= veto;
+        Require(tabs.SelectedIndex == 0 && !details.IsExpanded,
+            "A vetoed focus request must restore the original tab and collapsed state.");
+
+        var other = visible.SetBinding(TextBox.TextProperty,
+            new System.Windows.Data.Binding("Tag") { Source = visible, Mode = System.Windows.Data.BindingMode.OneWay });
+        tabs.SelectedItem = tab;
+        HeadlessWindow.Pump();
+        Validation.MarkInvalid(other, new ValidationError(new ExceptionValidationRule(), other, "Missing", null));
+        HeadlessWindow.Pump();
+        GiveFocus(view.First);
+        view.First.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        HeadlessWindow.Pump();
+        Require(!details.IsExpanded && visible.IsKeyboardFocused,
+            "A visible invalid field takes priority over an earlier collapsed editor.");
+        Validation.ClearInvalid(other);
+        tabs.SelectedIndex = 0;
+        HeadlessWindow.Pump();
+        Validation.ClearInvalid(binding);
+        HeadlessWindow.Pump();
+        Require(view.Errors.Items.Count == 0, "A hidden correction should remove the summary link.");
+        Console.WriteLine("adaptive: nested navigation, focus veto, visible priority and correction passed.");
+    }
+#endif
+
     private static void ExerciseAdaptiveEditor()
     {
         var model = new CheckoutFormModel();
@@ -244,6 +305,9 @@ internal static class KeyboardFocusSmoke
             ReplaceText(view.Amount, "2");
             Require(view.Errors.Items.Count == 0 && model.Quantity == 2, "Correcting the input clears the summary.");
             Traverse(view.Amount, FocusNavigationDirection.Next, view.First);
+#if CHECKOUT_VERIFY_NAVIGATION32
+            ExerciseNestedErrors(view);
+#endif
             Console.WriteLine("adaptive: keyboard focus survives reflow, both error links and correction.");
         }
         finally

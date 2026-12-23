@@ -149,7 +149,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     {
                         bool needsInitialValues = !resolved;
                         ResolveTargets();
-                        Mount();
+                        if (attached || global::System.Windows.PresentationSource.FromVisual(view) is not null) Mount();
                         if (needsInitialValues) ApplyInitialValues();
                     }
 
@@ -262,40 +262,41 @@ internal static partial class WpfNativeDirectBindingEmitter
         {
             // TextChanged includes IME preedit. WPF can consume the final TextInput itself,
             // so listen even for handled events and read the final text after the class handler.
-            sb.Append(indent).AppendLine("        internal static void WireEditor(global::System.Windows.Controls.TextBox editor, global::System.Action write, global::System.Func<bool>? pause = null, global::System.Action? resume = null)");
+            sb.Append(indent).AppendLine("        internal static void WireEditor(global::System.Windows.Controls.TextBox editor, global::System.Action write, global::System.Action? pause = null, global::System.Action? resume = null)");
             sb.Append(indent).AppendLine("        {");
             sb.Append(indent).AppendLine("            bool composing = false;");
-            sb.Append(indent).AppendLine("            bool paused = false;");
             // The six routed events can share one handler. Keep the composition
             // state local to this editor, including during handled IME events.
             sb.AppendLine("""
                         global::System.Windows.RoutedEventHandler changed = (sender, e) =>
                         {
+                            if (!ReferenceEquals(sender, e.OriginalSource)) return;
                             var route = e.RoutedEvent;
                             if (route == global::System.Windows.Input.Keyboard.LostKeyboardFocusEvent)
                             {
                                 composing = false;
-                                if (paused) { paused = false; resume?.Invoke(); }
+                                resume?.Invoke();
                                 return;
                             }
-                            if (!ReferenceEquals(sender, e.OriginalSource)) return;
                             if (route == global::System.Windows.Input.TextCompositionManager.PreviewTextInputStartEvent)
                             {
                                 composing = true;
-                                if (pause is not null && pause()) paused = true;
+                                pause?.Invoke();
                             }
                             else if (route == global::System.Windows.Input.TextCompositionManager.PreviewTextInputUpdateEvent)
                             {
                                 if (!composing || !string.IsNullOrEmpty(((global::System.Windows.Input.TextCompositionEventArgs)e).TextComposition?.CompositionText)) return;
                                 composing = false;
-                                if (paused) { paused = false; resume?.Invoke(); }
+                                resume?.Invoke();
                             }
                             else if (route == global::System.Windows.Input.TextCompositionManager.PreviewTextInputEvent)
+                            {
                                 composing = false;
+                                resume?.Invoke();
+                            }
                             else if (route == global::System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent ? !composing : composing)
                             {
                                 composing = false;
-                                paused = false;
                                 write();
                             }
                         };
@@ -336,11 +337,10 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        }");
     }
 
-    // Bound the extra generated code. Larger sessions still filter on the dispatcher.
     private static void AppendWorkerFilter(StringBuilder sb, IEnumerable<string> names)
     {
-        var properties = names.Take(9).ToArray();
-        if (properties.Length is 0 or > 8) return;
+        var properties = names.Distinct(StringComparer.Ordinal).ToArray();
+        if (properties.Length == 0) return;
         sb.Append(", static name => name is ")
             .Append(string.Join(" or ", properties.Select(property => SymbolDisplay.FormatLiteral(property, true))));
     }
@@ -375,42 +375,61 @@ internal static partial class WpfNativeDirectBindingEmitter
 
                 // Every eligible notification has the same immutable name. A UI change,
                 // wildcard or custom event starts a new run, independent of earlier posts.
+                // State: 0 = idle, 1 = queued, 2 = retired (never resurrected).
                 private sealed class TextRefresh
                 {
                     internal readonly global::System.ComponentModel.PropertyChangedEventArgs Args;
-                    internal int Queued;
+                    internal int State;
                     internal readonly global::System.EventHandler Aborted;
                     internal TextRefresh({{name}} owner, global::System.ComponentModel.PropertyChangedEventArgs args)
                     {
                         Args = args;
-                        Aborted = (_, _) => global::System.Threading.Interlocked.CompareExchange(ref owner.refresh, null, this);
+                        Aborted = (_, _) =>
+                        {
+                            global::System.Threading.Interlocked.Exchange(ref State, 2);
+                            global::System.Threading.Interlocked.CompareExchange(ref owner.refresh, null, this);
+                        };
                     }
                 }
 
                 private void QueueText(global::System.ComponentModel.PropertyChangedEventArgs args)
                 {
-                    var current = global::System.Threading.Volatile.Read(ref refresh);
-                    if (current is null)
+                    while (true)
                     {
-                        var next = new TextRefresh(this, args);
-                        current = global::System.Threading.Interlocked.CompareExchange(ref refresh, next, null) ?? next;
+                        var current = global::System.Threading.Volatile.Read(ref refresh);
+                        if (current is null)
+                        {
+                            var next = new TextRefresh(this, args);
+                            current = global::System.Threading.Interlocked.CompareExchange(ref refresh, next, null) ?? next;
+                        }
+                        var previous = global::System.Threading.Interlocked.CompareExchange(ref current.State, 1, 0);
+                        if (previous == 1) return;
+                        if (previous == 2)
+                        {
+                            global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
+                            continue;
+                        }
+                        // A dispatcher hook can abort the operation before BeginInvoke returns.
+                        // Retire only this run, even if both checks observe the cancellation.
+                        global::System.Windows.Threading.DispatcherOperation operation;
+                        try
+                        {
+                            operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= Deliver, current);
+                        }
+                        catch
+                        {
+                            global::System.Threading.Interlocked.Exchange(ref current.State, 2);
+                            global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
+                            throw;
+                        }
+                        operation.Aborted += current.Aborted;
+                        if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                        {
+                            global::System.Threading.Interlocked.Exchange(ref current.State, 2);
+                            global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
+                        }
+                        return;
                     }
-                    if (global::System.Threading.Interlocked.Exchange(ref current.Queued, 1) != 0) return;
-                    // A dispatcher hook can abort the operation before BeginInvoke returns.
-                    // Retire only this run, even if both checks observe the cancellation.
-                    global::System.Windows.Threading.DispatcherOperation operation;
-                    try
-                    {
-                        operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= Deliver, current);
-                    }
-                    catch
-                    {
-                        global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
-                        throw;
-                    }
-                    operation.Aborted += current.Aborted;
-                    if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                        global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
                 }
             #endif
 
@@ -497,9 +516,10 @@ internal static partial class WpfNativeDirectBindingEmitter
 
                 internal void Mount()
                 {
-                    if (pending is null) return;
-                    PendingManager.Current.Remove(pending, Changed);
+                    var link = pending;
+                    if (link is null) return;
                     pending = null;
+                    PendingManager.Current.Remove(link, Changed);
                     if (notify is not null) Connect(true);
                 }
 
@@ -514,9 +534,13 @@ internal static partial class WpfNativeDirectBindingEmitter
                 internal void Detach()
                 {
                     notify = null;
-                    if (changed is null) return;
-                    if (pending is null) Source.PropertyChanged -= changed;
-                    else PendingManager.Current.Remove(pending, Changed);
+                    var handler = changed;
+                    if (handler is null) return;
+                    changed = null;
+                    var link = pending;
+                    pending = null;
+                    if (link is null) Source.PropertyChanged -= handler;
+                    else PendingManager.Current.Remove(link, Changed);
                 }
 
                 private void Changed(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)
@@ -557,7 +581,8 @@ internal static partial class WpfNativeDirectBindingEmitter
                     if (state is TextRefresh text)
                     {
                         // A worker racing the getter must be able to schedule the next read.
-                        global::System.Threading.Interlocked.Exchange(ref text.Queued, 0);
+                        // Only return to idle if this run has not been retired.
+                        global::System.Threading.Interlocked.CompareExchange(ref text.State, 0, 1);
                         state = text.Args;
                     }
             #endif
@@ -716,7 +741,10 @@ internal static partial class WpfNativeDirectBindingEmitter
             if (FollowsLanguage(entries[i]))
                 sb.Append(indent).Append("        private LanguageObserver? _language_").Append(i).AppendLine(";");
             if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
+            {
                 sb.Append(indent).Append("        private global::System.Windows.Threading.DispatcherTimer? _debounce_").Append(i).AppendLine(";");
+                sb.Append(indent).Append("        private bool _paused_").Append(i).AppendLine(";");
+            }
             if (entries[i].TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus)
                 sb.Append(indent).Append("        private bool _edited_").Append(i).AppendLine(";");
             if (DeferTextRefresh(entries[i]))
@@ -871,8 +899,8 @@ internal static partial class WpfNativeDirectBindingEmitter
         // A pending edit belongs to the model that is about to leave.
         for (var i = 0; i < entries.Count; i++)
             if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
-                sb.Append(indent).Append("            if (_debounce_").Append(i).Append(" is { IsEnabled: true } __pending_").Append(i)
-                    .Append(") { __pending_").Append(i).Append(".Stop(); if (!Dismissed) CommitWrite_").Append(i).AppendLine("(); if (version != bindVersion) return; }");
+                sb.Append(indent).Append("            if (_debounce_").Append(i).Append(" is { IsEnabled: true } || _paused_").Append(i)
+                    .Append(") { _debounce_").Append(i).Append("?.Stop(); _paused_").Append(i).Append(" = false; if (!Dismissed) CommitWrite_").Append(i).AppendLine("(); if (version != bindVersion) return; }");
         sb.Append(indent).AppendLine("            source = null;");
         if (hasAnyOneWay)
             sb.Append(indent).Append("            ").Append(observation).AppendLine(".Disconnect(ref inpc);");
@@ -1000,7 +1028,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                 if (entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus)
                     sb.Append(indent).Append("            _edited_").Append(i).AppendLine(" = false;");
                 if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entry.DebounceMilliseconds > 0)
-                    sb.Append(indent).Append("            _debounce_").Append(i).AppendLine("?.Stop();");
+                    sb.Append(indent).Append("            _debounce_").Append(i).Append("?.Stop(); _paused_").Append(i).AppendLine(" = false;");
                 sb.Append(indent).Append("            var wasWriting = _writing").Append(targetField).AppendLine(";");
                 sb.Append(indent).Append("            _writing").Append(targetField)
                     .AppendLine(selectionSource ? " = wasWriting || rebinding;" : " = true;");
@@ -1051,10 +1079,9 @@ internal static partial class WpfNativeDirectBindingEmitter
                 case WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged:
                     if (entry.DebounceMilliseconds > 0)
                     {
-                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) WireEditor(").Append(field).Append(", OnWrite_").Append(i)
-                            .Append(", () => { if (_debounce_").Append(i).Append(" is { IsEnabled: true } __pending) { __pending.Stop(); return true; } return false; }, OnWrite_")
-                            .Append(i).AppendLine(");");
-                        OnRouted("UIElement.LostFocusEvent", $"if (_debounce_{i} is {{ IsEnabled: true }} __pending) {{ __pending.Stop(); CommitWrite_{i}(); }}", handledEventsToo: false);
+                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) WireEditor(").Append(field).Append(", () => { _paused_").Append(i).Append(" = false; OnWrite_").Append(i).Append("(); }")
+                            .Append(", () => { if (_debounce_").Append(i).Append(" is { IsEnabled: true } __pending) { __pending.Stop(); _paused_").Append(i).Append(" = true; } }, () => { if (_paused_").Append(i).Append(") { _paused_").Append(i).Append(" = false; OnWrite_").Append(i).AppendLine("(); } });");
+                        OnRouted("UIElement.LostFocusEvent", $"if (_debounce_{i} is {{ IsEnabled: true }} || _paused_{i}) {{ _debounce_{i}?.Stop(); _paused_{i} = false; if (!Dismissed) CommitWrite_{i}(); }}", handledEventsToo: false);
                     }
                     else
                     {
@@ -1224,9 +1251,9 @@ internal static partial class WpfNativeDirectBindingEmitter
         }
 
         // Preserve signed zero and NaN payloads, including when Width/Height is Auto.
-        sb.Append(indent).Append("if (IsPlainLocalValue(__target, ").Append(dp).AppendLine(") &&");
-        sb.Append(indent).Append("    global::System.BitConverter.DoubleToInt64Bits(__target.").Append(entry.TargetPropertyName)
-            .Append(") == global::System.BitConverter.DoubleToInt64Bits(").Append(value).AppendLine(")) return;");
+        sb.Append(indent).Append("if (global::System.BitConverter.DoubleToInt64Bits(__target.").Append(entry.TargetPropertyName)
+            .Append(") == global::System.BitConverter.DoubleToInt64Bits(").Append(value)
+            .Append(") && IsPlainLocalValue(__target, ").Append(dp).AppendLine(")) return;");
     }
 
     // WPF converts a binding result with the target's Language, not the thread culture.

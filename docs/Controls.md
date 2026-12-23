@@ -206,7 +206,7 @@ Merge `<ui:Theme FontFamily="Segoe UI" FontSize="15" Spacing="10"/>` in the near
 From a source checkout, use two fresh absolute output paths on Windows. The gallery runs only on request. The verification script tests all pages on a private desktop first.
 
 ~~~powershell
-./eng/Test-Native.ps1 -PackageVersion 2.8.0-local -OutputRoot $verified
+./eng/Test-Native.ps1 -PackageVersion 3.0.0-local -OutputRoot $verified
 ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $controls
 $gallery = (Get-Content "$controls/result.json" -Raw | ConvertFrom-Json).Gallery
 dotnet $gallery --gallery
@@ -243,7 +243,7 @@ Call this from a visible owner window with an unparented dialog. Provide a WPF e
 
 ## Tags, loading skeletons, and drawers
 
-- **`TagInput`**: editable chip/tag input (`Tags`, `Placeholder`, `AllowDuplicates`, `MaxTags`). Press Enter or comma to add a tag, Backspace on an empty box to remove the last tag, or click `×` (`TagInput.RemoveTagCommand`) to remove any chip.
+- **`TagInput`**: editable chip/tag input (`Tags`, `Placeholder`, `AllowDuplicates`, `MaxTags`). Press Enter or comma to add a tag, Backspace on an empty box to remove the last tag, or click `×` (`TagInput.RemoveTagCommand`) to remove any chip. Bind `Tags` to an initialized mutable collection, including a getter-only property. If the source starts as `null`, use `Tags="{Bind Tags, Mode=TwoWay}"` on a writable property to receive the new list.
 - **`Skeleton`**: themed loading placeholder (`IsAnimating`, `CornerRadius`, `IsCircular`). Automatically stops animating when hidden, unloaded, in High Contrast, or when Windows client-area animations are disabled.
 - **`Drawer`**: collapsible side pane (`IsOpen`, `Header`, `Placement` (`Right` | `Left`), `PaneWidth`, `CloseOnEscape`, `ShowCloseButton`) for inspectors and item details.
 - **`ProgressRing`**: themed circular loading spinner (`IsActive`, `StrokeThickness`) that stops animating when inactive, hidden, in High Contrast, or when Windows animations are disabled.

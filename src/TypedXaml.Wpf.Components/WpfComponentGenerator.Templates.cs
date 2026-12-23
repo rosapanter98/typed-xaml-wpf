@@ -86,7 +86,16 @@ public sealed partial class WpfComponentGenerator
         }
 
         var hasLifecycle = parts.Count != 0 || states.Count != 0;
-        if (hasLifecycle && (!owner.GetMembers("OnApplyTemplate").IsEmpty || !owner.GetMembers("OnTemplateChanged").IsEmpty ||
+        var sealedLifecycle = false;
+        if (hasLifecycle)
+            for (var cur = owner.BaseType; cur is not null; cur = cur.BaseType)
+                if (cur.GetMembers("OnApplyTemplate").OfType<IMethodSymbol>().Any(m => m.IsSealed && m.Parameters.Length == 0) ||
+                    cur.GetMembers("OnTemplateChanged").OfType<IMethodSymbol>().Any(m => m.IsSealed && m.Parameters.Length == 2))
+                {
+                    sealedLifecycle = true;
+                    break;
+                }
+        if (hasLifecycle && (sealedLifecycle || !owner.GetMembers("OnApplyTemplate").IsEmpty || !owner.GetMembers("OnTemplateChanged").IsEmpty ||
             !owner.GetMembers("__DetachParts").IsEmpty || !owner.GetMembers("__partsApplied").IsEmpty ||
             HookConflict(owner, "OnPartsDetaching", isStatic: false) || HookConflict(owner, "OnPartsApplied", isStatic: false)))
         {

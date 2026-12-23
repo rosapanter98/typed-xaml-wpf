@@ -19,6 +19,7 @@ public sealed partial class TagInput : Control
     [PartEvent(nameof(TextBox.PreviewTextInput), nameof(OnInputPreviewTextInput))]
     private partial TextBox? Input { get; }
 
+    /// <summary>Edits the bound collection in place. Use Mode=TwoWay to write back a new collection when the source is null.</summary>
     [DependencyProperty] public partial IList? Tags { get; set; }
     [DependencyProperty("Add tag...")] public partial string? Placeholder { get; set; }
     [DependencyProperty] public partial bool AllowDuplicates { get; set; }
@@ -98,7 +99,7 @@ public sealed partial class TagInput : Control
 
         if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Enter)
             e.Handled = CommitInput(input);
-        else if (e.Key == Key.Back && string.IsNullOrEmpty(input.Text) && Tags is { Count: > 0 } list)
+        else if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Back && string.IsNullOrEmpty(input.Text) && Tags is { Count: > 0 } list)
         {
             // Holding Backspace clears the text, but must not continue into the tags.
             e.Handled = true;

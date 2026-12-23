@@ -127,7 +127,7 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
 
                 // Avoid starting semantic analysis when hovering ordinary WPF elements or text.
                 var start = point.Position;
-                while (start > 0 && point.Position - start < 4096 && snapshot[start - 1] != '<') start--;
+                while (start > 0 && point.Position - start < 65536 && snapshot[start - 1] != '<') start--;
                 if (!XamlBindingMemberCompletionProvider.InTypedAttribute(
                         snapshot.GetText(start, point.Position - start), typedCharacter: false) &&
                     XamlFormProperties.PropertySpan(snapshot.GetText(start, Math.Min(snapshot.Length - start,

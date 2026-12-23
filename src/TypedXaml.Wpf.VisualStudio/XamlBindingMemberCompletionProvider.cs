@@ -142,7 +142,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (attribute is not null && !attribute.EndsWith("=", StringComparison.Ordinal)) return false;
             return !typedCharacter || head.TrimEnd().Length == end || head.EndsWith("Key=", StringComparison.Ordinal);
         }
-        if (kind is "Expression" or "Visible" or "Not" or "TemplateBind" or "=")
+        if (kind is "Expression" or "Visible" or "Not" or "Error" or "Async" or "TemplateBind" or "=")
         {
             var tail = head.TrimEnd();
             return !typedCharacter || tail[tail.Length - 1] is '.' or '{' or ',';
@@ -405,7 +405,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             // A Format pattern may have several {...} placeholders before the caret.
             // Look back within this tag only. Native parsing verifies the exact operand.
             var start = caret.Position;
-            var lowerBound = Math.Max(0, start - 4096);
+            var lowerBound = Math.Max(0, start - 65536);
             while (start > lowerBound && caret.Snapshot[start - 1] != '<') start--;
             var tag = caret.Snapshot.GetText(start, caret.Position - start);
             if (!TryGetTrigger(tag, typing && !continuing, out var attributeName)) return hr;

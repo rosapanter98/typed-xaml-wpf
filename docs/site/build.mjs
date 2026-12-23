@@ -16,6 +16,8 @@ const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
 const gallery = ['gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'favicon.png', 'guide.css']
 const tutorials = [
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.0',
+    description: 'Upgrade to TypedXaml.Wpf 3.0 with opt-in direct bindings, reactive components, editable compact columns, and Controls defaults.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',
@@ -277,7 +279,7 @@ const sidebarGroups = [
   { heading: 'Reference', files: ['syntax.html', 'xaml.html', 'diagnostics.html', 'compatibility.html', 'comparison.html'] },
   { heading: 'Controls', collapsible: true, files: ['controls.html', 'inputs.html', 'specialized.html', 'layout.html', 'feedback.html'] },
   { heading: 'Data and editing', collapsible: true, files: ['editing-forms.html', 'collections.html', 'details.html', 'async-state.html'] },
-  { heading: '2.x & Components', collapsible: true, files: ['forms.html', 'upgrade-2.html', 'components.html', 'control-flow.html', 'compact-settings.html'] },
+  { heading: 'Upgrades & Components', collapsible: true, files: ['upgrade-3.html', 'upgrade-2.html', 'forms.html', 'components.html', 'control-flow.html', 'compact-settings.html'] },
   {
     heading: 'Guides',
     collapsible: true,

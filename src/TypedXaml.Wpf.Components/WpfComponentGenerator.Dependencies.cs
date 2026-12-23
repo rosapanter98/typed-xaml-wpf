@@ -39,7 +39,9 @@ public sealed partial class WpfComponentGenerator
         HashSet<INamedTypeSymbol> reactiveOwners,
         HashSet<string> commandNames,
         INamedTypeSymbol? inpc,
-        INamedTypeSymbol? incc)
+        INamedTypeSymbol? incc,
+        INamedTypeSymbol? validationAttribute,
+        INamedTypeSymbol boolType)
     {
         private sealed class Node(string method, INamedTypeSymbol type)
         {
@@ -106,7 +108,8 @@ public sealed partial class WpfComponentGenerator
                 declarations = declarations.Concat(implementation.DeclaringSyntaxReferences.Select(r => r.GetSyntax(token)));
             else if (member is IPropertySymbol && declarations.OfType<PropertyDeclarationSyntax>().Any(p => p.Modifiers.Any(SyntaxKind.PartialKeyword)))
                 declarations = member.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(token)).OfType<TypeDeclarationSyntax>()
-                    .SelectMany(type => type.Members).OfType<PropertyDeclarationSyntax>().Where(p => p.Identifier.ValueText == member.Name);
+                    .SelectMany(type => type.Members).OfType<PropertyDeclarationSyntax>()
+                    .Where(p => p.Identifier.ValueText == member.Name && p.ExplicitInterfaceSpecifier is null && !p.Modifiers.Any(SyntaxKind.StaticKeyword));
             return declarations.Select(GetterBody).Where(body => body is not null).Distinct()!;
         }
 
@@ -193,14 +196,23 @@ public sealed partial class WpfComponentGenerator
                     if (current.Parent is ConditionalAccessExpressionSyntax optional && optional.Expression == current)
                     {
                         current = optional.WhenNotNull;
-                        // Conditional and ordinary accesses can alternate in either order.
-                        while (current is MemberAccessExpressionSyntax or ConditionalAccessExpressionSyntax)
-                            current = current is MemberAccessExpressionSyntax next
-                                ? next.Expression
-                                : ((ConditionalAccessExpressionSyntax)current).Expression;
+                        // Conditional, ordinary and null-forgiving accesses can alternate in any order.
+                        while (current is MemberAccessExpressionSyntax or ConditionalAccessExpressionSyntax or PostfixUnaryExpressionSyntax)
+                            current = current switch
+                            {
+                                MemberAccessExpressionSyntax next => next.Expression,
+                                ConditionalAccessExpressionSyntax cond => cond.Expression,
+                                PostfixUnaryExpressionSyntax postfix => postfix.Operand,
+                                _ => current
+                            };
                         if (current is not MemberBindingExpressionSyntax binding) break;
                         path += "." + binding.Name.Identifier.ValueText;
                     }
+                    // A pattern after ?. applies to the entire conditional expression.
+                    else if (current.Parent is ConditionalAccessExpressionSyntax completed && completed.WhenNotNull == current)
+                        current = completed;
+                    else if (current.Parent is ParenthesizedExpressionSyntax grouped)
+                        current = grouped;
                     else if (current.Parent is MemberAccessExpressionSyntax member && member.Expression == current)
                     {
                         current = member;
@@ -256,7 +268,9 @@ public sealed partial class WpfComponentGenerator
                     foreach (var part in clause.Subpatterns)
                     {
                         if (part.ExpressionColon?.Expression is not { } member) continue;
-                        var next = path + "." + member.ToString().Replace(" ", "");
+                        var subPath = string.Concat(member.DescendantTokens().Select(t => t.ValueText));
+                        if (subPath.Length == 0) continue;
+                        var next = path + "." + subPath;
                         AddPath(next, references);
                         AddPattern(next, part.Pattern, references);
                     }
@@ -333,7 +347,10 @@ public sealed partial class WpfComponentGenerator
                 if (!nodes.TryGetValue(prefix, out var node))
                 {
                     if (i == 1) RootNames.Add(prefix);
-                    nodes.Add(prefix, node = new Node(i == 1 ? "__Track" + prefix : "__TrackHop" + nodes.Count, type));
+                    var methodName = i == 1 ? "__Track" + prefix : "__Track_Hop_" + nodes.Count;
+                    if (i > 1)
+                        while (roots.ContainsKey(methodName.Substring("__Track".Length))) methodName += "_";
+                    nodes.Add(prefix, node = new Node(methodName, type));
                 }
                 node.Members.Add(member);
                 current = next;
@@ -350,13 +367,20 @@ public sealed partial class WpfComponentGenerator
                 foreach (var p in current.GetMembers(name).OfType<IPropertySymbol>())
                     if (!p.IsStatic && !p.IsIndexer && p.GetMethod?.DeclaredAccessibility == Accessibility.Public)
                         return p.Type;
-                // Other generated [State] members do not appear as properties until the next compilation.
-                if (reactiveOwners.Contains(current.OriginalDefinition))
-                    foreach (var f in current.GetMembers().OfType<IFieldSymbol>())
-                        if (DerivePropertyName(f.Name) == name && f.GetAttributes().Any(a =>
-                            a.AttributeClass?.ToDisplayString() is "TypedXaml.Wpf.ObservableAttribute" or "TypedXaml.Wpf.StateAttribute"))
-                            return f.Type;
+                // Generated state and validation properties are not in this compilation yet.
+                if (!reactiveOwners.Contains(current.OriginalDefinition)) continue;
+                foreach (var f in current.GetMembers().OfType<IFieldSymbol>())
+                    if (!f.IsStatic && !f.IsConst && !f.IsReadOnly && DerivePropertyName(f.Name) == name && IsState(f))
+                        return f.Type;
+                if (name == "HasErrors" && !ImplementsDataErrorInfo(current) &&
+                    current.GetMembers().Any(m => !m.IsStatic && IsState(m) && HasValidationRule(m, validationAttribute)))
+                    return boolType;
             }
+            if (owner.TypeKind == TypeKind.Interface)
+                foreach (var iface in owner.AllInterfaces)
+                    foreach (var p in iface.GetMembers(name).OfType<IPropertySymbol>())
+                        if (!p.IsStatic && !p.IsIndexer && p.GetMethod?.DeclaredAccessibility == Accessibility.Public)
+                            return p.Type;
             return null;
         }
 

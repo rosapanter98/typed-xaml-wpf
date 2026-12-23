@@ -56,6 +56,7 @@ public sealed partial class WpfComponentGenerator
                 argument = $"({type.ToDisplayString(Signature)})__p!";
                 condition = type switch
                 {
+                    { TypeKind: TypeKind.Dynamic } => null,
                     ITypeParameterSymbol { IsValueType: false, NullableAnnotation: not NullableAnnotation.NotAnnotated } =>
                         $"(__p is {pattern} || (__p is null && default({pattern}) is null))",
                     _ when type.IsReferenceType && type.NullableAnnotation != NullableAnnotation.NotAnnotated ||
@@ -118,15 +119,22 @@ __RaiseMembers
             var progress = commands.Any(c => c.Progress);
             sb.AppendLine(AsyncCommandSource
                 .Replace("__RaiseMembers", raise.Replace("__OwnerCommand", "__CommandType"))
-                .Replace("__ProgressMembers", progress ? ProgressSource : "")
+                .Replace("__ProgressMembers", progress ? ProgressSource.Replace("__DispatcherContext", hasDispatcher ? DispatcherContext : "global::System.Threading.SynchronizationContext.Current") : "")
                 .Replace("__EndProgress", progress ? "_reporter = null; _progressToken = default;" : "")
                 .Replace("__CommandType", asyncType));
         }
     }
 
     // "is (int, string)" would test the items one by one and also accept other tuple types.
-    private static string PatternType(ITypeSymbol type) => type is INamedTypeSymbol { IsTupleType: true } tuple
-        ? "global::System.ValueTuple<" + string.Join(", ", tuple.TypeArguments.Select(PatternType)) + ">" : TypeName(type);
+    private static string PatternType(ITypeSymbol type)
+    {
+        if (type is INamedTypeSymbol { IsTupleType: true } tuple)
+        {
+            var underlying = tuple.TupleUnderlyingType ?? tuple;
+            return "global::System.ValueTuple<" + string.Join(", ", underlying.TypeArguments.Select(PatternType)) + ">";
+        }
+        return TypeName(type);
+    }
 
     // A thread can build its views before its dispatcher installs a context.
     private const string DispatcherContext = """
@@ -235,7 +243,7 @@ global::System.Threading.SynchronizationContext.Current ??
         private sealed class Reporter : global::System.IProgress<double>
         {
             private readonly global::System.WeakReference<__CommandType> _owner;
-            private readonly global::System.Threading.SynchronizationContext? _context = global::System.Threading.SynchronizationContext.Current;
+            private readonly global::System.Threading.SynchronizationContext? _context = __DispatcherContext;
             private readonly int _thread = global::System.Environment.CurrentManagedThreadId;
             private double _latest;
             private int _posted;
@@ -244,10 +252,14 @@ global::System.Threading.SynchronizationContext.Current ??
 
             public void Report(double value)
             {
-                if (!_owner.TryGetTarget(out var owner) || owner._reporter != this || owner._progressToken.IsCancellationRequested) return;
+                if (!_owner.TryGetTarget(out var owner) || owner._reporter != this) return;
+                var token = owner._progressToken;
+                if (owner._reporter != this || token.IsCancellationRequested) return;
                 global::System.Threading.Volatile.Write(ref _latest, value);
                 if (_context is null || _thread == global::System.Environment.CurrentManagedThreadId)
-                    owner.SetProgress(value);
+                {
+                    if (owner._reporter == this && !token.IsCancellationRequested) owner.SetProgress(value);
+                }
                 else if (global::System.Threading.Interlocked.Exchange(ref _posted, 1) == 0)
                     _context.Post(static state => ((Reporter)state!).Deliver(), this);
             }
@@ -255,7 +267,9 @@ global::System.Threading.SynchronizationContext.Current ??
             private void Deliver()
             {
                 global::System.Threading.Interlocked.Exchange(ref _posted, 0);
-                if (_owner.TryGetTarget(out var owner) && owner._reporter == this && !owner._progressToken.IsCancellationRequested)
+                if (!_owner.TryGetTarget(out var owner) || owner._reporter != this) return;
+                var token = owner._progressToken;
+                if (owner._reporter == this && !token.IsCancellationRequested)
                     owner.SetProgress(global::System.Threading.Volatile.Read(ref _latest));
             }
         }
@@ -420,16 +434,22 @@ __RaiseMembers
                 lock (_execute)
                     if (sequence == global::System.Threading.Volatile.Read(ref _sequence)) ExecutionTask = task;
             }
-            if (first) NotifyRunning();
-            if (becameCancelable && CanBeCanceled) NotifyCancellation();
-            if (global::System.Object.ReferenceEquals(ExecutionTask, task)) NotifyTaskChanged();
-            if (completion is null) Finish(source);
-            else if (operation.IsCompleted) completion.FinishOperation();
-            else if (_allowConcurrent) operation.GetAwaiter().OnCompleted(completion.FinishOperation);
-            else
+            try
             {
-                _active = completion;
-                operation.GetAwaiter().OnCompleted(_resume ??= FinishCurrent);
+                if (first) NotifyRunning();
+                if (becameCancelable && CanBeCanceled) NotifyCancellation();
+                if (global::System.Object.ReferenceEquals(ExecutionTask, task)) NotifyTaskChanged();
+            }
+            finally
+            {
+                if (completion is null) Finish(source);
+                else if (operation.IsCompleted) completion.FinishOperation();
+                else if (_allowConcurrent) operation.GetAwaiter().OnCompleted(completion.FinishOperation);
+                else
+                {
+                    _active = completion;
+                    operation.GetAwaiter().OnCompleted(_resume ??= FinishCurrent);
+                }
             }
             return task;
         }

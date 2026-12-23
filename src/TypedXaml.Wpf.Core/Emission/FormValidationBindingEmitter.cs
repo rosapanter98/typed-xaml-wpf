@@ -55,8 +55,8 @@ internal static class FormValidationBindingEmitter
                     if (!(sender is global::System.Windows.FrameworkElement)) return;
                     if ((bool)sender.GetValue(FieldProperty))
                     {
-                        ((Scope)args.OldValue)?.Update(-1);
                         ((Scope)args.NewValue)?.Update(1);
+                        ((Scope)args.OldValue)?.Update(-1);
                     }
                     // WPF's routed Validation.Error is opt-in. Observe the existing HasError
                     // property instead, including conversion failures and already-invalid fields.

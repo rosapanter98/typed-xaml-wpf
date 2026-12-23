@@ -29,8 +29,9 @@ internal sealed class BindingRepairCollector(string directory, BindingRepairRepo
         List<BindingDecision>? decisions = null;
         if (!result.BindingExplanations.IsEmpty)
         {
-            var summary = result.Diagnostics.First(item => item.Id == "TX0241");
-            decisions = [new(summary.Message, 1, 1, 0, 0)];
+            decisions = [];
+            if (result.Diagnostics.FirstOrDefault(item => item.Id == "TX0241") is { } summary)
+                decisions.Add(new(summary.Message, 1, 1, 1, 1));
             foreach (var item in result.BindingExplanations)
             {
                 var span = item.Location;
@@ -55,8 +56,20 @@ internal sealed class BindingRepairCollector(string directory, BindingRepairRepo
 
     public void Write()
     {
-        var path = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".json");
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        JsonSerializer.Serialize(stream, report);
+        Directory.CreateDirectory(directory);
+        var id = Guid.NewGuid().ToString("N");
+        var temp = Path.Combine(directory, id + ".tmp");
+        var path = Path.Combine(directory, id + ".json");
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                JsonSerializer.Serialize(stream, report);
+            File.Move(temp, path);
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch { }
+            throw;
+        }
     }
 }

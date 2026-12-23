@@ -181,6 +181,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 // MSBuild items only from the final publication, never from private staging.
                 ValidateSelection(candidate);
                 var reused = candidate.SelectNodes("/NativeOutputs/Reuse")!;
+                List<NativeWarning>? retainedCoverage = null;
                 if (reused.Count != 0)
                 {
                     foreach (XmlElement marker in reused)
@@ -188,7 +189,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                             digest != marker.GetAttribute("InputHash"))
                             throw new InvalidDataException("Native reuse does not match the current input snapshot.");
                     if (DirectBindingsReport && publication is not null)
-                        RetainCoverage(publication, candidate, reused);
+                        retainedCoverage = RetainCoverage(publication, candidate, reused);
                     Log.LogMessage(MessageImportance.Low, "Typed XAML reused {0} of {1} prepared pages.", reused.Count, Pages.Length);
                 }
                 using var mutation = store.AcquireMutation(ThrowIfCancelled);
@@ -202,6 +203,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     // Only the standalone CLI allows overlapping publishers.
                     store.Commit(prepared);
                 }
+                if (retainedCoverage is not null)
+                    foreach (var report in retainedCoverage)
+                        ReplayWarning(report);
             }
             Log.LogMessage(MessageImportance.Low, PreparationSkipped
                 ? "WXSG native preparation is unchanged; reused {0} prepared pages."
@@ -236,7 +240,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         snapshotHashes.Add(path, BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", string.Empty));
         using var stream = new MemoryStream(bytes, writable: false);
         var text = NativeInputFile.ReadText(stream);
-        if (text.Contains(":Resource")) return true;
+        if (text.Contains(":Resource") || text.Contains("StaticResource")) return true;
         if (!text.Contains("&#")) return false;
 
         // Numeric XML references are decoded before the compiler sees a markup extension head.
@@ -250,7 +254,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 if (xml.NodeType != XmlNodeType.Element || !xml.MoveToFirstAttribute()) continue;
                 do
                 {
-                    if (xml.Value.Contains(":Resource")) return true;
+                    if (xml.Value.Contains(":Resource") || xml.Value.Contains("StaticResource")) return true;
                 } while (xml.MoveToNextAttribute());
                 xml.MoveToElement();
             }
@@ -710,16 +714,18 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
 
     // Copy only decisions for pages the compiler actually reused, after proving
     // the input hash and binding context. Never replay stale spans on edited pages.
-    private void RetainCoverage(NativePublication prior, XmlDocument candidate, XmlNodeList reused)
+    private List<NativeWarning> RetainCoverage(NativePublication prior, XmlDocument candidate, XmlNodeList reused)
     {
         var paths = new HashSet<string>(reused.Cast<XmlElement>().Select(item => item.GetAttribute("OriginalPath")),
             StringComparer.OrdinalIgnoreCase);
+        var retained = new List<NativeWarning>();
         foreach (var report in prior.Warnings)
         {
             if (report.Entry.GetAttribute("Code") != "TX0241" || !paths.Contains(report.Entry.GetAttribute("File"))) continue;
             candidate.DocumentElement!.AppendChild(candidate.ImportNode(report.Entry, deep: true));
-            ReplayWarning(report);
+            retained.Add(report);
         }
+        return retained;
     }
 
     private void ReplayWarning(NativeWarning warning) =>

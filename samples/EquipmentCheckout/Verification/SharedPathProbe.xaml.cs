@@ -45,7 +45,7 @@ public partial class SharedPathProbe : UserControl
                 dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
                 var elapsed = Stopwatch.GetElapsedTime(start);
                 var uiBytes = GC.GetAllocatedBytesForCurrentThread() - before;
-                if (view.Name1.Text != values[^1] || view.Name2.Text != values[^1])
+                if (view.Name1.Text != values[^1] || view.Name2.Text != values[^1] || view.City.Text != contact.City)
                     throw new InvalidOperationException("Missed a worker update to the shared contact.");
                 if (pass > 0)
                     Console.WriteLine(FormattableString.Invariant($"Feed snapshot={snapshot} pass={pass} ms={elapsed.TotalMilliseconds:F3} worker={workerBytes} ui={uiBytes}"));
@@ -77,9 +77,11 @@ public partial class SharedPathProbe : UserControl
         view.Editor.Text = "Edited";
         if (c.Name != "Edited") throw new InvalidOperationException("Editor did not write back");
         CheckWide(c);
-        // Queue a worker notification, retire its registration, then reuse the same model.
+        // Queue a worker notification, retire its registration, verify it does not overwrite d, then reuse c.
         Task.Run(() => c.Refresh("Queued")).GetAwaiter().GetResult();
         model.Alternate = d;
+        Pump();
+        CheckWide(d);
         model.Alternate = c;
         Pump();
         CheckWide(c);

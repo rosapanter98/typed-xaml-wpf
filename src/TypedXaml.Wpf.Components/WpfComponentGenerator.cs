@@ -268,6 +268,9 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                         if (declaration is ClassDeclarationSyntax control &&
                             semantic.GetDeclaredSymbol(control, token) is { } controlType && templates.Add(controlType))
                             AddTemplate(output, compilation, controlType, location, acceptedStates);
+                        else if (declaration is not ClassDeclarationSyntax)
+                            output.ReportDiagnostic(Diagnostic.Create(Template, location,
+                                "[TemplatedControl] can only be applied to a partial class."));
                         break;
                     case "PartAttribute":
                     case "PartEventAttribute":
@@ -294,6 +297,9 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                         if (declaration is ClassDeclarationSyntax compClass &&
                             semantic.GetDeclaredSymbol(compClass, token) is { } compOwner)
                             reactiveOwners.Add(compOwner);
+                        else if (declaration is not ClassDeclarationSyntax)
+                            output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, location,
+                                "[Component] can only be applied to a partial class."));
                         break;
                     case "ObservableAttribute":
                     case "StateAttribute":

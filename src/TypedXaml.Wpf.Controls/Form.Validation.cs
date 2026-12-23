@@ -206,9 +206,12 @@ public sealed partial class Form
 
     private bool FocusInvalidEditor() => CustomEditors.Any(editor => editor.InvalidInput && FocusEditor((FrameworkElement)editor));
 
+    private static DependencyObject? GetVisualParent(DependencyObject element) =>
+        element is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(element) : null;
+
     private static Field? Enclosing(DependencyObject element)
     {
-        for (var current = element; current is not (null or Form); current = VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current))
+        for (var current = element; current is not (null or Form); current = GetVisualParent(current) ?? LogicalTreeHelper.GetParent(current))
             if (current is Field field) return field;
         return null;
     }
@@ -217,7 +220,7 @@ public sealed partial class Form
     private static bool ShowTab(FrameworkElement editor)
     {
         var tabs = new List<(TabControl Owner, object? Selected, TabItem Tab)>();
-        for (DependencyObject? current = editor; current != null; current = LogicalTreeHelper.GetParent(current) ?? VisualTreeHelper.GetParent(current))
+        for (DependencyObject? current = editor; current != null; current = LogicalTreeHelper.GetParent(current) ?? GetVisualParent(current))
             if (current is TabItem { IsSelected: false } tab)
             {
                 if (tab is not { IsEnabled: true, Visibility: Visibility.Visible } ||

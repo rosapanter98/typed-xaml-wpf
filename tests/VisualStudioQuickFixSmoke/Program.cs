@@ -441,6 +441,36 @@ internal static partial class Program
         var ownerInfo = await XamlPropertyQuickInfoProvider.FindAsync(new[] { typedContext }, new[] { projectPath },
             path, tooltipText, hovered - "Owner.".Length, token).ConfigureAwait(false);
         Require(ownerInfo?.Content == "ViewModel ViewModel.Owner", "Hover must follow the caret within the same binding.");
+
+        var statusModel = ModelSource + """
+            namespace QuickFixFixture
+            {
+                public sealed class LookupModel : System.ComponentModel.INotifyDataErrorInfo
+                {
+                    public string Name => "";
+                    public LookupModel Owner => this;
+                    public System.Threading.Tasks.Task<string> LookupTask => System.Threading.Tasks.Task.FromResult(Name);
+                    public bool HasErrors => false;
+                    public System.Collections.IEnumerable GetErrors(string name) => null;
+                    public event System.EventHandler<System.ComponentModel.DataErrorsChangedEventArgs> ErrorsChanged { add { } remove { } }
+                }
+            }
+            """;
+        var lookup = typedContext.Solution.WithDocumentText(sourceId, SourceText.From(statusModel)).GetProject(projectId)!;
+        foreach (var (head, member) in new[] { ("Error ", "Name"), ("Async Owner.", "LookupTask") })
+        {
+            var markup = typedXaml.Replace("local:ViewModel", "local:LookupModel")
+                .Replace("tx:Bind Path=Naem, Mode=OneWay", "tx:" + head + member);
+            var position = markup.IndexOf(member + "}", StringComparison.Ordinal);
+            var partialMarkup = markup.Remove(position + 3, member.Length - 3);
+            var suggestions = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { lookup },
+                new[] { projectPath }, path, partialMarkup, position + 3, token).ConfigureAwait(false);
+            Require(suggestions?.Span == new TextSpan(position, 3) && suggestions.Members.SequenceEqual(new[] { member }),
+                "Missing member completion for tx:" + head);
+            var hover = await XamlPropertyQuickInfoProvider.FindAsync(new[] { lookup },
+                new[] { projectPath }, path, markup, position, token).ConfigureAwait(false);
+            Require(hover?.Content.Contains("LookupModel." + member) == true, "Missing Quick Info for tx:" + head);
+        }
         var nameDefinition = await XamlBindingNavigation.FindDefinitionAsync(new[] { typedContext }, new[] { projectPath },
             path, tooltipText, new TextSpan(hovered, 0), token).ConfigureAwait(false);
         Require(nameDefinition is not null && nameDefinition.Text.ToString(nameDefinition.Span) == "Name" &&
@@ -992,6 +1022,8 @@ internal static partial class Program
         Require(XamlBindingMemberCompletionProvider.CanTrigger("tx:Bind Path='Owner.", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.CanTrigger("tx:Format 'By {Owner.", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.CanTrigger("ui:Expression Owner.", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.CanTrigger("tx:Async Owner.", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.CanTrigger("tx:Error Nam", typedCharacter: false) &&
             XamlBindingMemberCompletionProvider.CanTrigger("tx:Visible 'Owner is { ", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.CanTrigger("tx:Expression 'Owner is { Name: null, ", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.CanTrigger("= Owner is { Name.", typedCharacter: true) &&

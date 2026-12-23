@@ -142,8 +142,9 @@ public sealed partial class Field : Control
         Editor = editor;
         UpdatePresentation();
         HelpText = property.GetCustomAttribute<DisplayAttribute>()?.GetDescription();
-        // Writing through a boxed struct would silently leave the original model unchanged.
-        bool editable = !owner.GetType().IsValueType && property.SetMethod?.IsPublic == true &&
+        // Writing through a boxed struct or an init-only setter would corrupt immutable models.
+        bool editable = !owner.GetType().IsValueType && property.SetMethod is { IsPublic: true } setter &&
+            !setter.ReturnParameter.GetRequiredCustomModifiers().Any(m => m.FullName == "System.Runtime.CompilerServices.IsExternalInit") &&
             property.GetCustomAttribute<ReadOnlyAttribute>()?.IsReadOnly != true &&
             property.GetCustomAttribute<EditableAttribute>()?.AllowEdit != false;
         if (!editable) editor.IsEnabled = false;

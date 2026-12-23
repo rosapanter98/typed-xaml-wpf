@@ -181,7 +181,7 @@ internal sealed class WpfNativeDeferredLoad
     }
 
     private static bool HasConverter(string value) => new MarkupExpressionParser().TryParseMarkupExtension(value, out var markup) &&
-        markup.Arguments.Any(argument => argument is { IsNamed: true, Name: "Converter" });
+        markup.Arguments.Any(argument => argument is { IsNamed: true, Name: "Converter" or "StringFormat" });
 
     internal void ReportUnbound()
     {

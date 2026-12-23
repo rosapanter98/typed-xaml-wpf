@@ -95,6 +95,7 @@ internal sealed class NativePublicationStore
             throw new InvalidOperationException("A Native mutation lease is already held by this store.");
         var path = Path.Combine(WxsgRoot, "native.mutation.lock");
         var elapsed = Stopwatch.StartNew();
+        var accessDeniedAttempts = 0;
         while (true)
         {
             cancellationCheck?.Invoke();
@@ -108,8 +109,15 @@ internal sealed class NativePublicationStore
                 mutationLease = lease;
                 return lease;
             }
-            catch (IOException error) when ((error.HResult & 0xFFFF) is 2 or 3 or 32 or 33 or 80 or 183)
+            catch (Exception error) when (error is UnauthorizedAccessException ||
+                error is IOException && (error.HResult & 0xFFFF) is 2 or 3 or 5 or 32 or 33 or 80 or 183)
             {
+                var isAccessDenied = error is UnauthorizedAccessException || (error.HResult & 0xFFFF) == 5;
+                if (isAccessDenied)
+                {
+                    if (++accessDeniedAttempts >= 20) throw;
+                }
+                else accessDeniedAttempts = 0;
                 if (elapsed.Elapsed >= TimeSpan.FromSeconds(30))
                     throw new IOException("Timed out waiting for the Native publication mutation lease.", error);
                 Thread.Sleep(25);
@@ -858,14 +866,14 @@ internal sealed class NativePublication
 
     private Dictionary<string, NativeDependency> IndexObjects()
     {
-        var index = new Dictionary<string, NativeDependency>(StringComparer.Ordinal);
+        var index = new Dictionary<string, NativeDependency>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in Dependencies)
         {
             foreach (var directory in NativePublicationStore.ObjectDirectories(contentRoot, file.Digest))
             {
                 var prefix = directory + Path.DirectorySeparatorChar;
-                if (!file.Path.StartsWith(prefix, StringComparison.Ordinal)) continue;
-                index.Add(file.Path.Substring(prefix.Length), file);
+                if (!file.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                index[file.Path.Substring(prefix.Length)] = file;
                 break;
             }
         }

@@ -114,8 +114,8 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
 
     private void ShowValue()
     {
+        bool changed = pending != null || InvalidInput;
         InvalidInput = false;
-        bool changed = pending != null;
         pending = null;
         if (changed) PendingChanged?.Invoke(this, EventArgs.Empty);
         if (Input == null) return;

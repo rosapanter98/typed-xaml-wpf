@@ -120,7 +120,7 @@ public sealed partial class ContentDialog : Control
     private void Decline() => Close(false);
     private void Close(bool accepted)
     {
-        if (host != null) host.DialogResult = accepted;
-        else Completed?.Invoke(this, accepted);
+        if (host is { IsVisible: true }) host.DialogResult = accepted;
+        else if (host is null) Completed?.Invoke(this, accepted);
     }
 }

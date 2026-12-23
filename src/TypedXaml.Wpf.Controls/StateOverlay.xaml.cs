@@ -65,7 +65,10 @@ internal partial class StateOverlay : UserControl
 
     private void UpdateChildren(Grid host)
     {
-        if (blocked.Count != host.Children.Count - 1 || blocked.Keys.Any(child => VisualTreeHelper.GetParent(child) != host))
+        int nonOverlayCount = 0;
+        foreach (UIElement child in host.Children)
+            if (child is not StateOverlay) nonOverlayCount++;
+        if (blocked.Count != nonOverlayCount || blocked.Keys.Any(child => VisualTreeHelper.GetParent(child) != host))
         {
             foreach (var child in blocked.Keys.Where(child => VisualTreeHelper.GetParent(child) != host).ToArray())
             {

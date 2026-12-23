@@ -50,7 +50,7 @@ public sealed partial class WpfComponentGenerator
                     Add(name, field.Type);
                     if (!Fields.ContainsKey(field.Name)) Fields.Add(field.Name, name);
                 }
-                if (validated && !def.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.INotifyDataErrorInfo"))
+                if (validated && !ImplementsDataErrorInfo(def))
                 {
                     HasGeneratedValidation = true;
                     Names.Add("HasErrors");
@@ -133,24 +133,42 @@ public sealed partial class WpfComponentGenerator
         private static bool IsArgs(IMethodSymbol m) =>
             m.Parameters[0].Type.ToDisplayString().TrimEnd('?') == "System.ComponentModel.PropertyChangedEventArgs";
 
+        private static bool DeclaresOverload(INamedTypeSymbol owner, bool args) =>
+            owner.GetMembers("OnPropertyChanged").OfType<IMethodSymbol>().Any(m => !m.IsStatic && !m.IsGenericMethod &&
+                m.Parameters.Length == 1 && m.Parameters[0].RefKind == RefKind.None && (args ? IsArgs(m) : IsName(m)));
+
         private void FindOverride(INamedTypeSymbol owner, HashSet<INamedTypeSymbol> reactiveOwners, Compilation compilation)
         {
+            var ownByName = DeclaresOverload(owner, args: false);
+            var ownByArgs = DeclaresOverload(owner, args: true);
             IMethodSymbol? byName = null, byArgs = null;
+            var generatedNameBase = false;
+            var generatedNameBaseForwards = false;
             for (var cur = owner.BaseType; cur is not null; cur = cur.BaseType)
             {
                 // Only the most derived declaration of each overload counts. A sealed or hiding one blocks the rest.
                 foreach (var method in Methods(cur, compilation))
                     if (IsName(method)) byName ??= method;
                     else byArgs ??= method;
-                if (byName is not null || !reactiveOwners.Contains(cur.OriginalDefinition) || !IsPartialClass(cur.OriginalDefinition) ||
+                if (byName is not null || cur.ContainingType is not null || cur.OriginalDefinition.IsFileLocal ||
+                    !reactiveOwners.Contains(cur.OriginalDefinition) || !IsPartialClass(cur.OriginalDefinition) ||
                     HasAccessibleOnPropertyChanged(cur.OriginalDefinition, compilation)) continue;
-                Follow("protected", "string? propertyName", "propertyName", "propertyName");
-                return;
+                generatedNameBase = true;
+                generatedNameBaseForwards = HasAccessibleOnPropertyChangedArgs(cur.OriginalDefinition, compilation);
+                if (!generatedNameBaseForwards) break;
             }
             // The string overload usually forwards to the one that takes the event arguments, which then sees every change.
-            var target = byArgs is not null && CanOverride(byArgs) && (byName is null || !CanOverride(byName) || Forwards(byName)) ? byArgs :
-                byName is not null && CanOverride(byName) ? byName : null;
-            if (target is null) return;
+            var canArgs = !ownByArgs && byArgs is not null && CanOverride(byArgs);
+            var canName = !ownByName && byName is not null && CanOverride(byName);
+            var target = generatedNameBase && !generatedNameBaseForwards
+                ? null
+                : canArgs && (generatedNameBaseForwards || !canName || Forwards(byName!)) ? byArgs : canName ? byName : null;
+            if (target is null)
+            {
+                if (generatedNameBase && !ownByName)
+                    Follow("protected", "string? propertyName", "propertyName", "propertyName");
+                return;
+            }
             var access = target.DeclaredAccessibility switch
             {
                 Accessibility.Public => "public",
@@ -161,7 +179,8 @@ public sealed partial class WpfComponentGenerator
             };
             if (SymbolEqualityComparer.Default.Equals(target, byArgs))
             {
-                Follow(access, "global::System.ComponentModel.PropertyChangedEventArgs e", "e.PropertyName", "e");
+                var nullable = target.Parameters[0].NullableAnnotation == NullableAnnotation.Annotated ? "?" : "";
+                Follow(access, $"global::System.ComponentModel.PropertyChangedEventArgs{nullable} e", "e?.PropertyName", "e");
                 return;
             }
             var parameter = target.Parameters[0];

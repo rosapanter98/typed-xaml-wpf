@@ -15,14 +15,66 @@ internal static partial class WpfNativeControlBehaviorEmitter
             // Walk only after the invalid set changes or the user asks to navigate.
             // The order is the form's current visual order, never error arrival order.
             private static global::System.Collections.Generic.IEnumerable<global::System.Windows.FrameworkElement>
-                FormElements(global::System.Windows.DependencyObject root)
+                FormElements(global::System.Windows.FrameworkElement form)
             {
-                if (root is global::System.Windows.FrameworkElement field)
-                    yield return field;
-                var count = global::System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
-                for (var i = 0; i < count; i++)
-                    foreach (var child in FormElements(global::System.Windows.Media.VisualTreeHelper.GetChild(root, i)))
-                        yield return child;
+                var visited = new global::System.Collections.Generic.HashSet<global::System.Windows.DependencyObject>();
+                var pending = new global::System.Collections.Generic.Queue<global::System.Windows.DependencyObject>();
+                pending.Enqueue(form);
+                while (pending.Count != 0)
+                    foreach (var element in Walk(pending.Dequeue()))
+                        yield return element;
+
+                global::System.Collections.Generic.IEnumerable<global::System.Windows.FrameworkElement>
+                    Walk(global::System.Windows.DependencyObject root)
+                {
+                    if (!visited.Add(root)) yield break;
+                    if (root is global::System.Windows.FrameworkElement field)
+                        yield return field;
+                    if (root is global::System.Windows.Controls.Expander hiddenExp &&
+                        (!hiddenExp.IsEnabled || hiddenExp.Visibility != global::System.Windows.Visibility.Visible))
+                        yield break;
+                    var isVisual = root is global::System.Windows.Media.Visual || root is global::System.Windows.Media.Media3D.Visual3D;
+                    var visualCount = isVisual ? global::System.Windows.Media.VisualTreeHelper.GetChildrenCount(root) : 0;
+                    if (visualCount > 0)
+                    {
+                        for (var i = 0; i < visualCount; i++)
+                            foreach (var child in Walk(global::System.Windows.Media.VisualTreeHelper.GetChild(root, i)))
+                                yield return child;
+                    }
+                    else if (root is global::System.Windows.Controls.TabControl unrealizedTabs && unrealizedTabs.ItemsSource == null &&
+                             unrealizedTabs.IsEnabled && unrealizedTabs.Visibility == global::System.Windows.Visibility.Visible)
+                    {
+                        foreach (var item in unrealizedTabs.Items)
+                            if (item is global::System.Windows.Controls.TabItem { IsSelected: true, IsEnabled: true } selected &&
+                                selected.Visibility == global::System.Windows.Visibility.Visible &&
+                                selected.Content is global::System.Windows.DependencyObject selectedContent)
+                                foreach (var child in Walk(selectedContent))
+                                    yield return child;
+                    }
+                    else
+                    {
+                        foreach (var logical in global::System.Windows.LogicalTreeHelper.GetChildren(root))
+                            if (logical is global::System.Windows.DependencyObject child)
+                                foreach (var descendant in Walk(child))
+                                    yield return descendant;
+                    }
+
+                    if (root is global::System.Windows.Controls.TabControl tabs && tabs.ItemsSource == null &&
+                        tabs.IsEnabled && tabs.Visibility == global::System.Windows.Visibility.Visible)
+                    {
+                        foreach (var item in tabs.Items)
+                            if (item is global::System.Windows.Controls.TabItem { IsSelected: false, IsEnabled: true } tab &&
+                                tab.Visibility == global::System.Windows.Visibility.Visible &&
+                                tab.Content is global::System.Windows.DependencyObject content)
+                                pending.Enqueue(content);
+                    }
+                    else if (root is global::System.Windows.Controls.Expander { IsExpanded: false, IsEnabled: true } exp &&
+                             exp.Visibility == global::System.Windows.Visibility.Visible &&
+                             exp.Content is global::System.Windows.DependencyObject expContent)
+                    {
+                        pending.Enqueue(expContent);
+                    }
+                }
             }
 
             private static bool NavigateToError(global::System.Windows.FrameworkElement field)
@@ -31,6 +83,51 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     !global::System.Windows.Controls.Validation.GetHasError(field)) return false;
                 field.BringIntoView();
                 return field.Focus() || field.IsKeyboardFocusWithin;
+            }
+
+            private static bool RevealError(global::System.Windows.FrameworkElement field)
+            {
+                if (field.IsVisible) return NavigateToError(field);
+                var path = new global::System.Collections.Generic.Stack<global::System.Windows.DependencyObject>();
+                for (global::System.Windows.DependencyObject current = field; current != null;
+                    current = global::System.Windows.LogicalTreeHelper.GetParent(current) ??
+                        (current is global::System.Windows.Media.Visual || current is global::System.Windows.Media.Media3D.Visual3D
+                            ? global::System.Windows.Media.VisualTreeHelper.GetParent(current) : null))
+                {
+                    if (current is global::System.Windows.UIElement ui &&
+                        (!ui.IsEnabled || (ui.Visibility != global::System.Windows.Visibility.Visible &&
+                            !(ui is global::System.Windows.FrameworkElement { TemplatedParent: global::System.Windows.Controls.Expander { IsExpanded: false } }))))
+                        return false;
+                    if (current is global::System.Windows.Controls.TabItem { IsSelected: false } tab) path.Push(tab);
+                    else if (current is global::System.Windows.Controls.Expander { IsExpanded: false } expander) path.Push(expander);
+                }
+                return path.Count > 0 && OpenNext();
+
+                // Open outer tabs and expanders first. Roll back each change if focus fails.
+                bool OpenNext()
+                {
+                    if (path.Count == 0) return NavigateToError(field);
+                    var container = path.Pop();
+                    if (container is global::System.Windows.Controls.Expander expander)
+                    {
+                        expander.SetCurrentValue(global::System.Windows.Controls.Expander.IsExpandedProperty, true);
+                        expander.UpdateLayout();
+                        if (!expander.IsExpanded) return false;
+                        if (OpenNext()) return true;
+                        expander.SetCurrentValue(global::System.Windows.Controls.Expander.IsExpandedProperty, false);
+                        return false;
+                    }
+                    var tab = (global::System.Windows.Controls.TabItem)container;
+                    if (global::System.Windows.Controls.ItemsControl.ItemsControlFromItemContainer(tab) is not global::System.Windows.Controls.TabControl owner)
+                        return false;
+                    var previous = owner.SelectedItem;
+                    tab.SetCurrentValue(global::System.Windows.Controls.TabItem.IsSelectedProperty, true);
+                    owner.UpdateLayout();
+                    if (!tab.IsSelected) return false;
+                    if (OpenNext()) return true;
+                    owner.SetCurrentValue(global::System.Windows.Controls.Primitives.Selector.SelectedItemProperty, previous);
+                    return false;
+                }
             }
 
         """;
@@ -57,56 +154,29 @@ internal static partial class WpfNativeControlBehaviorEmitter
             private static void FocusFirstErrorClick(object sender, global::System.Windows.RoutedEventArgs args)
             {
                 var button = (global::System.Windows.Controls.Button)sender;
-                if (button.FindName(GetFocusFirstError(button).Trim()) is not global::System.Windows.FrameworkElement form) return;
+                var targetName = GetFocusFirstError(button)?.Trim();
+                if (string.IsNullOrEmpty(targetName) || button.FindName(targetName) is not global::System.Windows.FrameworkElement form) return;
                 {{(controlsForm ? "if (form is global::TypedXaml.Wpf.Controls.Form editor) { editor.FocusFirstError(); return; }" : "")}}
 
-                // Keep the existing visual order first. Inactive TabItems retain their
-                // content outside the visual tree. Inspect it without selecting each tab.
-                var pending = new global::System.Collections.Generic.Queue<global::System.Windows.FrameworkElement>();
-                pending.Enqueue(form);
-                while (pending.Count != 0)
+                // Some Expander templates keep collapsed content in the visual tree.
+                // Try visible editors before opening containers or changing the tree.
+                global::System.Collections.Generic.List<global::System.Windows.FrameworkElement> hidden = null;
+                foreach (var field in FormElements(form))
                 {
-                    foreach (var field in FormElements(pending.Dequeue()))
+                    if (!field.IsEnabled || !field.Focusable || !global::System.Windows.Controls.Validation.GetHasError(field)) continue;
+                    if (field.IsVisible)
                     {
-                        if (field.IsEnabled && field.Focusable && global::System.Windows.Controls.Validation.GetHasError(field) &&
-                            RevealError(field)) return;
-                        if (field is global::System.Windows.Controls.TabControl tabs && tabs.ItemsSource == null)
-                            foreach (var item in tabs.Items)
-                                if (item is global::System.Windows.Controls.TabItem { IsSelected: false, IsEnabled: true } tab &&
-                                    tab.Visibility == global::System.Windows.Visibility.Visible &&
-                                    tab.Content is global::System.Windows.FrameworkElement content)
-                                    pending.Enqueue(content);
+                        if (NavigateToError(field)) return;
+                    }
+                    else
+                    {
+                        hidden ??= new global::System.Collections.Generic.List<global::System.Windows.FrameworkElement>();
+                        hidden.Add(field);
                     }
                 }
-            }
-
-            private static bool RevealError(global::System.Windows.FrameworkElement field)
-            {
-                if (field.IsVisible) return NavigateToError(field);
-                var path = new global::System.Collections.Generic.Stack<global::System.Windows.Controls.TabItem>();
-                for (var current = field; current != null;
-                    current = current.Parent as global::System.Windows.FrameworkElement ??
-                        global::System.Windows.Media.VisualTreeHelper.GetParent(current) as global::System.Windows.FrameworkElement)
-                {
-                    if (!current.IsEnabled || current.Visibility != global::System.Windows.Visibility.Visible) return false;
-                    if (current is global::System.Windows.Controls.TabItem { IsSelected: false } tab) path.Push(tab);
-                }
-                return path.Count > 0 && SelectNext();
-
-                // Open outer tabs first. Roll back each selection if focus fails.
-                bool SelectNext()
-                {
-                    if (path.Count == 0) return NavigateToError(field);
-                    var tab = path.Pop();
-                    if (global::System.Windows.Controls.ItemsControl.ItemsControlFromItemContainer(tab) is not global::System.Windows.Controls.TabControl owner)
-                        return false;
-                    var previous = owner.SelectedIndex;
-                    tab.SetCurrentValue(global::System.Windows.Controls.TabItem.IsSelectedProperty, true);
-                    owner.UpdateLayout();
-                    if (tab.IsSelected && SelectNext()) return true;
-                    owner.SetCurrentValue(global::System.Windows.Controls.Primitives.Selector.SelectedIndexProperty, previous);
-                    return false;
-                }
+                if (hidden != null)
+                    foreach (var field in hidden)
+                        if (RevealError(field)) return;
             }
 
         """;
@@ -183,7 +253,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 {
                     labels.TryGetValue(field, out var text);
                     var button = new global::System.Windows.Controls.Button();
-                    button.Click += (sender, args) => NavigateToError(field);
+                    button.Click += (sender, args) => { if (field.IsEnabled && field.Focusable) RevealError(field); };
                     // The first message may change while HasError remains true.
                     button.SetBinding(global::System.Windows.Controls.ContentControl.ContentProperty,
                         new global::System.Windows.Data.Binding
@@ -207,7 +277,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     if (!string.IsNullOrEmpty(caption)) return;
                     if (!string.IsNullOrEmpty(label))
                         caption = label.Replace("_", "");
-                    else if (!field.Name.StartsWith("__txField", global::System.StringComparison.Ordinal))
+                    else if (!string.IsNullOrEmpty(field.Name) && !field.Name.StartsWith("__txField", global::System.StringComparison.Ordinal))
                         caption = field.Name;
                 }
 

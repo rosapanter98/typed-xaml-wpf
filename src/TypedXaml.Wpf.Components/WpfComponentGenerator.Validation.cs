@@ -13,6 +13,9 @@ public sealed partial class WpfComponentGenerator
         public bool IsPartial => Source is IPropertySymbol;
     }
 
+    private static bool ImplementsDataErrorInfo(INamedTypeSymbol owner) =>
+        owner.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.INotifyDataErrorInfo");
+
     private static bool HasValidationRule(ISymbol symbol, INamedTypeSymbol? validationAttribute) =>
         validationAttribute is not null && symbol.GetAttributes().Any(a =>
             a.AttributeClass is { } type && Inherits(type, validationAttribute));
@@ -145,6 +148,7 @@ public sealed partial class WpfComponentGenerator
 
                 private void __ValidateState(string? changed, bool notify)
                 {
+                    bool created = __stateErrors is null;
                     var errors = __stateErrors ??= new global::System.Collections.Generic.Dictionary<string, string[]>();
                     bool hadErrors = errors.Count != 0;
                     // A custom validator can reenter. Only reuse a buffer between passes.
@@ -170,6 +174,8 @@ public sealed partial class WpfComponentGenerator
                         errors[name] = messages;
                         return true;
                     }
+                    try
+                    {
             """);
         foreach (var (field, property) in validated)
         {
@@ -180,33 +186,33 @@ public sealed partial class WpfComponentGenerator
                 : $"TryValidateValue(this.@{field.Name}, {context}, results, __ValidationPlan.Field_{property})";
             if (!CanSpecialize(field))
             {
-                sb.AppendLine($"        {annotations}Validator.{validate};");
-                sb.AppendLine($"        bool changed_{property} = Store({name});");
+                sb.AppendLine($"            {annotations}Validator.{validate};");
+                sb.AppendLine($"            bool changed_{property} = Store({name});");
                 continue;
             }
             sb.AppendLine($$"""
-                        bool changed_{{property}} = false;
-                        if (__ValidationPlan.Rules_{{property}} is not { } rules_{{property}})
-                        {
-                            {{annotations}}Validator.{{validate}};
-                            changed_{{property}} = Store({{name}});
-                        }
-                        else if (changed is null || changed == {{name}})
-                        {
-                            global::TypedXaml.Wpf.__TxValidation.Check(this.@{{field.Name}}, __context_{{property}} ??= {{context}}, rules_{{property}}, results);
-                            changed_{{property}} = Store({{name}});
-                        }
+                            bool changed_{{property}} = false;
+                            if (__ValidationPlan.Rules_{{property}} is not { } rules_{{property}})
+                            {
+                                {{annotations}}Validator.{{validate}};
+                                changed_{{property}} = Store({{name}});
+                            }
+                            else if (changed is null || changed == {{name}})
+                            {
+                                global::TypedXaml.Wpf.__TxValidation.Check(this.@{{field.Name}}, __context_{{property}} ??= {{context}}, rules_{{property}}, results);
+                                changed_{{property}} = Store({{name}});
+                            }
                 """);
         }
         // Publish only after all cross-field rules have run. Local flags avoid
         // allocating a list of changed properties for each keystroke.
-        sb.AppendLine("        __validationBuffer = results;");
-        sb.AppendLine("        if (!notify) return;");
+        sb.AppendLine("            __validationBuffer = results;");
+        sb.AppendLine("            if (!notify) return;");
         foreach (var (_, property) in validated)
-            sb.AppendLine($"        if (changed_{property}) ErrorsChanged?.Invoke(this, __ValidationPlan.Changed_{property});");
+            sb.AppendLine($"            if (changed_{property}) ErrorsChanged?.Invoke(this, __ValidationPlan.Changed_{property});");
         sb.AppendLine("""
-                    if (hadErrors == (errors.Count != 0)) return;
-                    OnPropertyChanged(nameof(HasErrors));
+                        if (hadErrors == (errors.Count != 0)) return;
+                        OnPropertyChanged(nameof(HasErrors));
             """);
 
         // The setter itself already raises notifications for its own dependents.
@@ -216,6 +222,8 @@ public sealed partial class WpfComponentGenerator
         foreach (var cmd in dependentCommands["HasErrors"])
             NotifyOnce(dependentCommands.Where(pair => pair.Value.Contains(cmd)).Select(pair => pair.Key),
                 $"__cmd_{cmd.PropertyName}?.RaiseCanExecuteChanged();");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch { if (created) __stateErrors = null; throw; }");
         sb.AppendLine("    }");
 
         void NotifyOnce(IEnumerable<string> members, string call)

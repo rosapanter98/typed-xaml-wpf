@@ -117,7 +117,7 @@ internal static class NativeProjectResourceCatalog
             // decompiled markup. Scope follows the assembly and its actual pack key.
             var content = Encoding.UTF8.GetBytes(catalog);
             var item = new TaskItem(assemblyFile);
-            item.SetMetadata("TargetPath", Path.ChangeExtension(key, ".xaml").Replace('\\', '/'));
+            item.SetMetadata("TargetPath", Uri.UnescapeDataString(Path.ChangeExtension(key, ".xaml")).Replace('\\', '/').Replace("%", "%25"));
             item.SetMetadata("AssemblyName", assemblyName);
             item.SetMetadata("AssemblyIdentity", assemblyIdentity);
             item.SetMetadata("CatalogDigest", Convert.ToBase64String(hash.ComputeHash(content)));

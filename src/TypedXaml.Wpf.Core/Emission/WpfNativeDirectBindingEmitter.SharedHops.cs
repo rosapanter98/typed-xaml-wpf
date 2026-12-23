@@ -54,21 +54,27 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("{");
             sb.Append(indent).AppendLine("    var old = slot;");
             sb.Append(indent).AppendLine("    if (ReferenceEquals(old?.Source, next)) return;");
+            sb.Append(indent).AppendLine("    try");
+            sb.Append(indent).AppendLine("    {");
             // Publish the new slot before either event accessor can reenter the path.
-            sb.Append(indent).AppendLine("    if (next is null) slot = null;");
+            sb.Append(indent).AppendLine("        if (next is null) slot = null;");
             foreach (var hop in group)
             {
                 setters.Add(hop.FieldName, setter);
-                sb.Append(indent).Append("    else if (ReferenceEquals(next, ").Append(hop.FieldName)
+                sb.Append(indent).Append("        else if (ReferenceEquals(next, ").Append(hop.FieldName)
                     .Append("?.Source)) slot = ").Append(hop.FieldName).AppendLine(";");
             }
-            sb.Append(indent).Append("    else { slot = new(view, next, ").Append(handler);
+            sb.Append(indent).Append("        else { slot = new(view, next, ").Append(handler);
             AppendWorkerFilter(sb, group.Select(hop => hop.NextProperty).Distinct(StringComparer.Ordinal));
             sb.AppendLine("); slot.Connect(view); }");
-            sb.Append(indent).Append("    if (old != null");
+            sb.Append(indent).AppendLine("    }");
+            sb.Append(indent).AppendLine("    finally");
+            sb.Append(indent).AppendLine("    {");
+            sb.Append(indent).Append("        if (old != null");
             foreach (var hop in group)
                 sb.Append(" && !ReferenceEquals(old, ").Append(hop.FieldName).Append(')');
             sb.AppendLine(") old.Detach();");
+            sb.Append(indent).AppendLine("    }");
             sb.Append(indent).AppendLine("}");
             sb.Append(indent).Append("private void ").Append(handler)
                 .AppendLine("(object? registration, global::System.ComponentModel.PropertyChangedEventArgs e)");

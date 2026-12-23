@@ -948,22 +948,51 @@ internal sealed partial class WpfNativeResourceLookup
             if (!IsBefore(entry, before)) continue;
             if (key.StyleTarget is { } target)
             {
+                var namespaces = entry.XmlNamespaces;
+                if (assemblyName is not null && namespaces is not null)
+                {
+                    var qualified = namespaces.ToBuilder();
+                    foreach (var pair in namespaces)
+                        if (pair.Value.StartsWith("clr-namespace:", StringComparison.Ordinal) &&
+                            pair.Value.IndexOf(";assembly=", StringComparison.Ordinal) < 0)
+                            qualified[pair.Key] = pair.Value + ";assembly=" + assemblyName;
+                    namespaces = qualified.ToImmutable();
+                }
+                var entryContext = context.WithXmlNamespaces(namespaces);
+                INamedTypeSymbol? explicitKeyType = null;
                 if (entry.Key is not null)
                 {
-                    if (!entry.Key.StartsWith("{", StringComparison.Ordinal) ||
-                        !parser.TryParseMarkupExtension(entry.Key, out var keyMarkup) ||
-                        WpfMarkupExtensionSemantics.Classify(keyMarkup.Name, context.WithXmlNamespaces(entry.XmlNamespaces)) != XamlMarkupExtensionKind.Type)
+                    var trimmedKey = entry.Key.Trim();
+                    if (!trimmedKey.StartsWith("{", StringComparison.Ordinal))
                         continue;
+                    if (!parser.TryParseMarkupExtension(trimmedKey, out var keyMarkup) ||
+                        WpfMarkupExtensionSemantics.Classify(keyMarkup.Name, entryContext) != XamlMarkupExtensionKind.Type)
+                    {
+                        unknownKey = true;
+                        continue;
+                    }
+                    var typeArg = keyMarkup.Arguments.FirstOrDefault(a => !a.IsNamed || a.Name == "TypeName").Value;
+                    if (string.IsNullOrWhiteSpace(typeArg))
+                    {
+                        unknownKey = true;
+                        continue;
+                    }
+                    explicitKeyType = TypeResolver.ResolveTypeToken(XamlQuotedValueSemantics.TrimAndUnquote(typeArg), entryContext) as INamedTypeSymbol;
+                    if (explicitKeyType is null)
+                    {
+                        unknownKey = true;
+                        continue;
+                    }
                 }
                 var style = WpfNativeCompactStyles.NormalizeOwner(entry, CompactStyles?.ImplicitProperties == true);
                 var styleType = ResolveType(style, assemblyName);
                 if (styleType is null || !IsWpfType(styleType, "Style")) continue;
-                var required = assemblyName is null
+                var required = explicitKeyType ?? (assemblyName is null
                     ? WpfNativeMarkupRewriter.ResolveTargetType(style, styleType,
                         context.WithXmlNamespaces(style.XmlNamespaces), "System.Windows", "Style")
-                    : ResolveReferencedTargetType(style);
+                    : ResolveReferencedTargetType(style));
                 if (SymbolEqualityComparer.Default.Equals(required, target))
-                    return new Lookup(LookupState.Found, entry, assemblyName);
+                    return entry.Condition is not null ? Lookup.Unknown : new Lookup(LookupState.Found, entry, assemblyName);
                 continue;
             }
             if (entry.Key is not { } raw) continue;

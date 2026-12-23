@@ -124,12 +124,15 @@ public sealed partial class DirectBindingTests
     [InlineData("""<ListBox SelectedItem="{Bind Pick}" ItemsSource="{Bind Rows}" />""")]
     [InlineData("""<ListBox SelectedItem="{Bind Required}" ItemsSource="{Bind Numbers}" />""")]
     [InlineData("""<ListBox SelectedItem="{Bind Pick}" ItemsSource="{Bind Numbers}" SelectionMode="Multiple" />""")]
+    [InlineData("""<ListBox SelectedItem="{Bind Pick}" ItemsSource="{Bind Numbers}" ListBox.SelectionMode="Multiple" />""")]
     [InlineData("""<ComboBox SelectedItem="{Bind Pick}" ItemsSource="{Bind Numbers}" IsEditable="True" />""")]
+    [InlineData("""<ComboBox SelectedItem="{Bind Pick}" ItemsSource="{Bind Numbers}" ComboBox.IsEditable="True" />""")]
     [InlineData("""<ListBox SelectedItem="{Bind Pick}" ItemsSource="{Bind Numbers}"><ListBox.SelectionMode>Multiple</ListBox.SelectionMode></ListBox>""")]
     [InlineData("""<Grid><Grid.Resources><Style TargetType="ListBox"><Setter Property="SelectionMode" Value="Multiple"/></Style></Grid.Resources><ListBox SelectedItem="{Bind Pick}" ItemsSource="{Bind Numbers}" /></Grid>""")]
     [InlineData("""<ComboBox SelectedValue="{Bind Pick}" ItemsSource="{Bind Rows}" SelectedValuePath="Caption" />""")]
     [InlineData("""<ComboBox SelectedValue="{Bind Pick}" ItemsSource="{Bind Rows}" SelectedValuePath="Mutable" />""")]
     [InlineData("""<ComboBox SelectedValue="{Bind Pick}" ItemsSource="{Bind Rows}" SelectedValuePath="Id" IsSynchronizedWithCurrentItem="True" />""")]
+    [InlineData("""<ComboBox SelectedValue="{Bind Pick}" ItemsSource="{Bind Rows}" SelectedValuePath="Id" Selector.IsSynchronizedWithCurrentItem="True" />""")]
     [InlineData("""<ComboBox SelectedValue="{Bind Pick, UpdateSourceTrigger=Explicit}" ItemsSource="{Bind Rows}" SelectedValuePath="Id" />""")]
     public void NullableSelection_keeps_incompatible_pairs_on_WPF(string body, bool twoWay = true)
     {

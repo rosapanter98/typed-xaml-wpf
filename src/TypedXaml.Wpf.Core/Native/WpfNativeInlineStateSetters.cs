@@ -102,11 +102,7 @@ internal sealed class WpfNativeInlineStateSetters
                     ? prefix + ":" + element.Name.LocalName
                     : "{" + xamlPrefix + ":Type " + prefix + ":" + element.Name.LocalName + "}";
 
-            var existingStyle = element.Attributes()
-                .FirstOrDefault(a => a.Name.Namespace == XNamespace.None &&
-                    (a.Name.LocalName == "Style" ||
-                     a.Name.LocalName == "FrameworkElement.Style" ||
-                     a.Name.LocalName == element.Name.LocalName + ".Style"));
+            var existingStyle = FindBase(element, "Style");
             if (existingStyle is not null && !IsValidBasedOnStyle(existingStyle.Value, context))
             {
                 Report(existingStyle, "Inline state setters can only extend a StaticResource or x:Null Style; move DynamicResource or bound styles into an explicit Style.");
@@ -136,10 +132,15 @@ internal sealed class WpfNativeInlineStateSetters
         {
             if (element.Elements().FirstOrDefault(child => IsBaseProperty(child.Name.LocalName, name, element)) is { } value)
                 return (value, $"Set {name} as an attribute when it also has an inline state setter. A property element would override the state.");
-            if (FindBase(element, name) is { } attribute && attribute.Value.TrimStart().StartsWith("{", StringComparison.Ordinal) &&
-                MarkupParser.TryParseMarkupExtension(attribute.Value.Trim(), out var markup) &&
-                markup.Name.Substring(markup.Name.IndexOf(':') + 1) is "TemplateBinding" or "TemplateBindingExtension")
-                return (attribute, $"TemplateBinding cannot be the base value of {name} beside an inline state setter. Use a ControlTemplate trigger instead.");
+            if (FindBase(element, name) is { } attribute)
+            {
+                if (IsTypedMarkupValue(element, attribute.Value))
+                    return (attribute, $"Typed bindings and expressions cannot be the base value of {name} beside an inline state setter. Move the trigger into an explicit Style.");
+                if (attribute.Value.TrimStart().StartsWith("{", StringComparison.Ordinal) &&
+                    MarkupParser.TryParseMarkupExtension(attribute.Value.Trim(), out var markup) &&
+                    markup.Name.Substring(markup.Name.IndexOf(':') + 1) is "TemplateBinding" or "TemplateBindingExtension")
+                    return (attribute, $"TemplateBinding cannot be the base value of {name} beside an inline state setter. Use a ControlTemplate trigger instead.");
+            }
         }
         return null;
     }
@@ -153,11 +154,14 @@ internal sealed class WpfNativeInlineStateSetters
         if (!name.EndsWith("." + property, StringComparison.Ordinal)) return false;
         var owner = name.Substring(0, name.Length - property.Length - 1);
         if (owner == element.Name.LocalName) return true;
-        // Control.Background on a CheckBox sets the same property. The text properties also share theirs with TextElement.
-        if (owner == "TextElement" && property is ("Foreground" or "FontFamily" or "FontSize" or "FontStretch" or "FontStyle" or "FontWeight"))
+        // Control.Background on a CheckBox sets the same property. The text properties also share theirs with TextElement/TextBlock.
+        if (owner is "TextElement" or "TextBlock" && property is ("Foreground" or "FontFamily" or "FontSize" or "FontStretch" or "FontStyle" or "FontWeight"))
             return true;
+        var defaultNs = element.GetDefaultNamespace().NamespaceName;
         return TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, element.Name.LocalName, ImmutableArray<string>.Empty, context) is { } type &&
-            TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, owner, ImmutableArray<string>.Empty, context) is { } declaring &&
+            (TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, owner, ImmutableArray<string>.Empty, context) ??
+             (defaultNs == WpfXmlNamespaces.Presentation
+                ? TypeResolver.ResolveTypeSymbol(WpfXmlNamespaces.Presentation, owner, ImmutableArray<string>.Empty, context) : null)) is { } declaring &&
             TypeMemberFinder.IsSameOrDerivedFrom(type, declaring);
     }
 
@@ -191,7 +195,7 @@ internal sealed class WpfNativeInlineStateSetters
         var i = 1;
         while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
         var start = i;
-        while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i]) && trimmed[i] != '}') i++;
+        while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i]) && trimmed[i] != '}' && trimmed[i] != ',') i++;
         if (i <= start) return false;
         var head = trimmed.Substring(start, i - start);
         if (head.StartsWith("=", StringComparison.Ordinal))
@@ -204,6 +208,8 @@ internal sealed class WpfNativeInlineStateSetters
                 ? WpfXmlNamespaces.IsTypedXaml(ns.NamespaceName)
                 : nsPrefix is "tx" or "wx";
         }
+        if (head.EndsWith("Extension", StringComparison.Ordinal))
+            head = head.Substring(0, head.Length - "Extension".Length);
         return head is "Bind" or "Expression" or "Visible" or "Not" or "Call" or "Format" or "Async" or "Resource" or "TemplateBind" or "Control" or "Error";
     }
 

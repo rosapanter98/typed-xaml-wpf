@@ -67,7 +67,7 @@ public static class WpfBindingReferenceService
         void RecordPath(XamlPropertyAssignment assignment, int index, int count, IPropertySymbol property)
         {
             if ((!directOnly || count == 1) && authored.TryGetVerifiedPathMember(assignment.Line, assignment.Column,
-                    assignment.Value, index, property.Name, out var span, out _, out var token))
+                    assignment.Value, index, property.Name, out var span, out _, out var token, allowAsync: !directOnly))
                 Record(span, property, token.Text.StartsWith("@", StringComparison.Ordinal));
         }
 

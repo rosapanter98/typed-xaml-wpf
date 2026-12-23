@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Threading;
 using TypedXaml.Wpf.Controls;
 
@@ -16,7 +17,8 @@ internal static class ExtrasChecks
 
         var skeleton = new Skeleton { Width = 180, Height = 20, IsCircular = true };
         var drawer = new Drawer { Header = "Inspector", IsOpen = true, PaneWidth = 280, Content = new TextBlock { Text = "Details" } };
-        var tagInput = new TagInput { Tags = tags, MaxTags = 3 };
+        var tagInput = new TagInput { MaxTags = 3 };
+        tagInput.SetBinding(TagInput.TagsProperty, new Binding("Tags") { Source = new { Tags = tags } });
         tagInput.TagAdded += (_, value) => added.Add(value);
         tagInput.TagRemoved += (_, value) => removed.Add(value);
 
@@ -48,6 +50,11 @@ internal static class ExtrasChecks
         Require(!tagInput.TryAddTag("overflow"), "TagInput respects MaxTags");
         Require(tags.SequenceEqual(["wpf", "xaml", "mvvm"]) && added.SequenceEqual(["xaml", "mvvm"]), "TagInput collection and TagAdded event");
         Require(tagInput.RemoveTag("xaml") && tags.SequenceEqual(["wpf", "mvvm"]) && removed.SequenceEqual(["xaml"]), "TagInput removes tag and raises TagRemoved");
+
+        var source = new TagInput();
+        var bound = new TagInput();
+        bound.SetBinding(TagInput.TagsProperty, new Binding(nameof(TagInput.Tags)) { Source = source, Mode = BindingMode.TwoWay });
+        Require(bound.TryAddTag("first") && source.Tags is ["first"], "Two-way Tags writes the first collection back to a null source");
 
         var ring = new ProgressRing { IsActive = true, Width = 24, Height = 24 };
         var copy = new CopyButton { Value = "Server=localhost;Database=dodbms", ResetDelayMilliseconds = 50 };

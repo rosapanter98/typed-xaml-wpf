@@ -72,6 +72,11 @@ public sealed partial class AutoCompleteBox : Control
 
     private void InputBlur(object sender, KeyboardFocusChangedEventArgs args) => Dismiss();
 
+    partial void OnIsDropDownOpenChanged(bool value)
+    {
+        if (!value) Dismiss();
+    }
+
     partial void OnTextChanged(string value)
     {
         if (Input != null && Input.Text != value) Input.SetCurrentValue(TextBox.TextProperty, value ?? "");

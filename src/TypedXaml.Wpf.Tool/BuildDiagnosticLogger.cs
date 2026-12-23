@@ -39,7 +39,7 @@ public sealed class BuildDiagnosticLogger : ILogger
         int line, int column, int endLine, int endColumn)
     {
         if (!string.IsNullOrEmpty(file) && !string.IsNullOrEmpty(project) && Path.IsPathFullyQualified(project) &&
-            !Path.IsPathRooted(file) && file.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase))
+            !Path.IsPathFullyQualified(file) && file.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase))
             file = Path.GetFullPath(file, Path.GetDirectoryName(project)!);
         lock (diagnostics)
             diagnostics.Add(new BuildDiagnostic(severity, id, message, project, file, line, column, endLine, endColumn));
@@ -52,7 +52,8 @@ public sealed class BuildDiagnosticLogger : ILogger
         source.WarningRaised -= Warning;
         source = null;
         // MSBuild can reuse this logger across restore and build submissions.
+        if (string.IsNullOrWhiteSpace(Parameters)) return;
         lock (diagnostics)
-            File.WriteAllText(Parameters!, JsonSerializer.Serialize(diagnostics));
+            File.WriteAllText(Parameters, JsonSerializer.Serialize(diagnostics));
     }
 }

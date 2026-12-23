@@ -131,7 +131,8 @@ public sealed partial class WpfComponentGenerator
             var curOwnsInpc = def.GetMembers("PropertyChanged").Length > 0;
             if (curEmitsInpc)
                 baseWillEmitInpc = true;
-            if (!cur.IsSealed && (curEmitsInpc || curOwnsInpc) && !HasAccessibleOnPropertyChanged(def, compilation))
+            if (!cur.IsSealed && (curEmitsInpc || curOwnsInpc || HasAccessibleOnPropertyChangedArgs(def, compilation)) &&
+                !HasAccessibleOnPropertyChanged(def, compilation))
                 baseWillEmitOnPropertyChanged = true;
         }
         var implementsInpc = baseWillEmitInpc || inpcSymbol is not null && (
@@ -140,10 +141,11 @@ public sealed partial class WpfComponentGenerator
         var hasPropertyChangedEvent = baseWillEmitInpc || HasMemberInHierarchy(owner, "PropertyChanged");
         var hasOwnPropertyChangedEvent = owner.GetMembers("PropertyChanged").Length > 0;
         var hasOnPropertyChanged = baseWillEmitOnPropertyChanged || HasAccessibleOnPropertyChanged(owner, compilation);
-        if (hasPropertyChangedEvent && !hasOwnPropertyChangedEvent && !hasOnPropertyChanged)
+        var hasOnPropertyChangedArgs = !hasOnPropertyChanged && HasAccessibleOnPropertyChangedArgs(owner, compilation);
+        if (hasPropertyChangedEvent && !hasOwnPropertyChangedEvent && !hasOnPropertyChanged && !hasOnPropertyChangedArgs)
         {
             output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
-                $"Base type of '{owner.Name}' declares 'PropertyChanged' without an accessible 'OnPropertyChanged(string?)' method."));
+                $"Base type of '{owner.Name}' declares 'PropertyChanged' without an accessible 'OnPropertyChanged(string?)' or 'OnPropertyChanged(PropertyChangedEventArgs)' method."));
             return;
         }
 
@@ -243,8 +245,7 @@ public sealed partial class WpfComponentGenerator
                 $"A base class of '{owner.Name}' already generates validation. Move the validated state to one class or implement INotifyDataErrorInfo."));
             return;
         }
-        var hasValidation = validated.Count > 0 && !owner.AllInterfaces.Any(i =>
-            i.ToDisplayString() == "System.ComponentModel.INotifyDataErrorInfo");
+        var hasValidation = validated.Count > 0 && !ImplementsDataErrorInfo(owner);
         if (hasValidation)
         {
             foreach (var name in new[] { "HasErrors", "GetErrors", "ErrorsChanged", "ValidateAllProperties" })
@@ -386,7 +387,8 @@ public sealed partial class WpfComponentGenerator
                 if (guard is null)
                 {
                     var ceProp = GetAccessibleHierarchyMembers(owner, canExecuteName!, compilation).OfType<IPropertySymbol>()
-                        .FirstOrDefault(p => !p.IsStatic && p.GetMethod is not null && p.Type.SpecialType == SpecialType.System_Boolean);
+                        .FirstOrDefault(p => !p.IsStatic && p.GetMethod is { } get &&
+                            compilation.IsSymbolAccessibleWithin(get, owner) && p.Type.SpecialType == SpecialType.System_Boolean);
                     var ceGenerated = hasValidation && canExecuteName == "HasErrors" || stateFields.Any(s => s.PropertyName == canExecuteName && s.Field.Type.SpecialType == SpecialType.System_Boolean) ||
                         canExecuteName == "HasErrors" && inherited.HasGeneratedValidation ||
                         HasInheritedReactiveBoolProperty(owner, canExecuteName!, reactiveOwners);
@@ -405,12 +407,19 @@ public sealed partial class WpfComponentGenerator
         }
 
         var roots = stateFields.ToDictionary(s => s.PropertyName, s => s.Field.Type, StringComparer.Ordinal);
-        foreach (var (property, _) in propSymbols) roots.Add(property.Name, property.Type);
+        foreach (var (property, _) in propSymbols)
+        {
+            if (!roots.ContainsKey(property.Name)) roots.Add(property.Name, property.Type);
+            else output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, property.Locations.FirstOrDefault() ?? Location.None,
+                $"Property '{property.Name}' cannot be declared as both [State]/[Observable] and [Prop]."));
+        }
         if (hasValidation) roots.Add("HasErrors", compilation.GetSpecialType(SpecialType.System_Boolean));
         inherited.Names.ExceptWith(roots.Keys);
+        var notifyCollectionSymbol = compilation.GetTypeByMetadataName("System.Collections.Specialized.INotifyCollectionChanged");
         var nested = new NestedDependencies(owner, inherited, roots,
             stateFields.ToDictionary(s => s.Field.Name, s => s.PropertyName, StringComparer.Ordinal),
-            reactiveOwners, new HashSet<string>(commands.Select(c => c.PropertyName), StringComparer.Ordinal), inpcSymbol, compilation.GetTypeByMetadataName("System.Collections.Specialized.INotifyCollectionChanged"));
+            reactiveOwners, new HashSet<string>(commands.Select(c => c.PropertyName), StringComparer.Ordinal),
+            inpcSymbol, notifyCollectionSymbol, validationAttribute, compilation.GetSpecialType(SpecialType.System_Boolean));
         var nestedRoots = nested.RootNames;
 
         var computedDeps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
@@ -525,7 +534,6 @@ public sealed partial class WpfComponentGenerator
                 $"'{owner.Name}' cannot follow {string.Join(", ", unheard)} because its base class has no OnPropertyChanged method that it can override."));
 
         var enumerableSymbol = compilation.GetTypeByMetadataName("System.Collections.IEnumerable");
-        var notifyCollectionSymbol = compilation.GetTypeByMetadataName("System.Collections.Specialized.INotifyCollectionChanged");
         bool MayNotifyCollection(ITypeSymbol t) =>
             !t.IsValueType && t is not IArrayTypeSymbol && enumerableSymbol is not null &&
             (!t.IsSealed || t.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, notifyCollectionSymbol))) &&
@@ -561,7 +569,8 @@ public sealed partial class WpfComponentGenerator
         // A custom event has no delegate that the class itself could read or invoke.
         var readsEvent = fieldReads.Count != 0 && owner.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token).DescendantNodes()
             .OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == "PropertyChanged" &&
-                id.Parent is not (AssignmentExpressionSyntax or MemberAccessExpressionSyntax { Parent: AssignmentExpressionSyntax })));
+                !(id.Parent is AssignmentExpressionSyntax assign1 && assign1.Left == id) &&
+                !(id.Parent is MemberAccessExpressionSyntax ma && ma.Parent is AssignmentExpressionSyntax assign2 && assign2.Left == ma)));
         if (fieldReads.Count != 0)
         {
             sb.AppendLine("    private void __TrackFieldReads()");
@@ -586,7 +595,7 @@ public sealed partial class WpfComponentGenerator
                 """);
         else if (!hasPropertyChangedEvent)
             sb.AppendLine("    public event global::System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;");
-        if (hasOnPropertyChanged) inherited.Emit(sb, dependents, dependentCommands);
+        if (hasOnPropertyChanged || hasOnPropertyChangedArgs) inherited.Emit(sb, dependents, dependentCommands);
         if (!hasOnPropertyChanged)
         {
             // Cache immutable args for the finite set of generated notifications.
@@ -598,7 +607,7 @@ public sealed partial class WpfComponentGenerator
                 sb.Append("    private static readonly ").Append(argsType).Append(" __txChanged").Append(index)
                     .Append(" = new ").Append(argsType).Append("(\"").Append(notifications[index]).AppendLine("\");");
             sb.Append(owner.IsSealed ? "    private" : "    protected virtual").AppendLine(" void OnPropertyChanged(string? propertyName) =>");
-            sb.Append("        ").Append(changedEvent).AppendLine("?.Invoke(this, propertyName switch");
+            sb.Append("        ").Append(hasOnPropertyChangedArgs ? "OnPropertyChanged(" : changedEvent + "?.Invoke(this, ").AppendLine("propertyName switch");
             sb.AppendLine("        {");
             for (var index = 0; index < notifications.Length; index++)
                 sb.Append("            \"").Append(notifications[index]).Append("\" => __txChanged").Append(index).AppendLine(",");
@@ -944,18 +953,28 @@ public sealed partial class WpfComponentGenerator
         return false;
     }
 
-    private static bool HasAccessibleOnPropertyChanged(INamedTypeSymbol type, Compilation compilation)
+    private static bool HasAccessibleOnPropertyChanged(INamedTypeSymbol type, Compilation compilation) =>
+        HasAccessibleOnPropertyChanged(type, compilation, argsOverload: false);
+
+    private static bool HasAccessibleOnPropertyChangedArgs(INamedTypeSymbol type, Compilation compilation) =>
+        HasAccessibleOnPropertyChanged(type, compilation, argsOverload: true);
+
+    private static bool HasAccessibleOnPropertyChanged(INamedTypeSymbol type, Compilation compilation, bool argsOverload)
     {
         for (var cur = type; cur is not null; cur = cur.BaseType)
         {
             var isSelf = SymbolEqualityComparer.Default.Equals(cur, type);
-            var sameAssembly = SymbolEqualityComparer.Default.Equals(cur.ContainingAssembly, compilation.Assembly);
+            var sameAssembly = SymbolEqualityComparer.Default.Equals(cur.ContainingAssembly, compilation.Assembly) ||
+                cur.ContainingAssembly.GivesAccessTo(compilation.Assembly);
             foreach (var m in cur.GetMembers("OnPropertyChanged").OfType<IMethodSymbol>())
             {
                 if (m.IsStatic || m.MethodKind != MethodKind.Ordinary || m.IsGenericMethod ||
-                    m.Parameters.Length != 1 || m.Parameters[0].RefKind != RefKind.None ||
-                    m.Parameters[0].Type.SpecialType != SpecialType.System_String)
+                    m.Parameters.Length != 1 || m.Parameters[0].RefKind != RefKind.None)
                     continue;
+                var matches = argsOverload
+                    ? m.Parameters[0].Type.ToDisplayString().TrimEnd('?') == "System.ComponentModel.PropertyChangedEventArgs"
+                    : m.Parameters[0].Type.SpecialType == SpecialType.System_String;
+                if (!matches) continue;
                 if (isSelf) return true;
                 if (m.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal)
                     return true;
@@ -971,7 +990,8 @@ public sealed partial class WpfComponentGenerator
         for (var cur = type; cur is not null; cur = cur.BaseType)
         {
             var isSelf = SymbolEqualityComparer.Default.Equals(cur, type);
-            var sameAssembly = SymbolEqualityComparer.Default.Equals(cur.ContainingAssembly, compilation.Assembly);
+            var sameAssembly = SymbolEqualityComparer.Default.Equals(cur.ContainingAssembly, compilation.Assembly) ||
+                cur.ContainingAssembly.GivesAccessTo(compilation.Assembly);
             foreach (var member in cur.GetMembers(name))
             {
                 if (isSelf ||

@@ -40,8 +40,13 @@ internal sealed class WpfBindingMigrationEdits
             if (source[offset] is '\r' or '\n') lineStarts.Add(offset + 1);
         }
 
-        attributes = root.DescendantsAndSelf().Attributes().Where(attribute => !attribute.IsNamespaceDeclaration)
-            .ToDictionary(attribute => Position(attribute));
+        attributes = new Dictionary<(int, int), XAttribute>();
+        foreach (var attribute in root.DescendantsAndSelf().Attributes())
+        {
+            if (attribute.IsNamespaceDeclaration || attribute is not IXmlLineInfo info || !info.HasLineInfo()) continue;
+            var pos = (info.LineNumber, info.LinePosition);
+            if (!attributes.ContainsKey(pos)) attributes.Add(pos, attribute);
+        }
         var declaredPrefixes = root.DescendantsAndSelf().Attributes()
             .Where(attribute => attribute.IsNamespaceDeclaration)
             .Select(attribute => attribute.Name.LocalName)
@@ -108,7 +113,7 @@ internal sealed class WpfBindingMigrationEdits
                 string.CompareOrdinal(source, start, "tx:", 0, 3) == 0;
             if (!typedName && !(value.StartsWith("{tx:", StringComparison.Ordinal) &&
                 value.Substring(4).Split(' ', '\t', '\r', '\n', '}', ',')[0] is
-                    "Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or "Error" or "Async" or "TemplateBind"))
+                    "Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or "Error" or "Async" or "TemplateBind" or "Control"))
                 return null;
             var insertion = xml.NameEnd(xml.Root);
             if (insertion < 0) return null;
@@ -255,7 +260,8 @@ internal sealed class WpfBindingMigrationEdits
     }
 
     internal bool TryGetVerifiedPathMember(int line, int column, string originalValue, int segmentIndex, string member,
-        out TextSpan authoredMember, out TextSpan attributeSpan, out SyntaxToken token, bool ordinaryBinding = false)
+        out TextSpan authoredMember, out TextSpan attributeSpan, out SyntaxToken token, bool ordinaryBinding = false,
+        bool allowAsync = false)
     {
         authoredMember = default;
         attributeSpan = default;
@@ -264,7 +270,7 @@ internal sealed class WpfBindingMigrationEdits
             !TryGetValueSpan(attribute, out var valueStart, out var valueEnd) || attribute.Parent is not { } target ||
             target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility) ||
             !TryGetPathMember(originalValue, segmentIndex, ordinaryBinding,
-                ordinaryBinding ? attribute.Name == "Path" : IsColumnPath(attribute), out var valueMember) ||
+                ordinaryBinding ? attribute.Name == "Path" : IsColumnPath(attribute), allowAsync, out var valueMember) ||
             !TryMapXmlValueSpan(valueStart, valueEnd, originalValue, valueMember, out authoredMember))
             return false;
 
@@ -277,11 +283,12 @@ internal sealed class WpfBindingMigrationEdits
         return true;
     }
 
-    private static bool TryGetPathMember(string decodedValue, int segmentIndex, bool ordinaryBinding, bool pathAttribute, out TextSpan member)
+    private static bool TryGetPathMember(string decodedValue, int segmentIndex, bool ordinaryBinding, bool pathAttribute,
+        bool allowAsync, out TextSpan member)
     {
         member = default;
         if (segmentIndex < 0) return false;
-        if (!TryReadBindingHead(decodedValue, out var arguments, out var argumentsStart, ordinaryBinding))
+        if (!TryReadBindingHead(decodedValue, out var arguments, out var argumentsStart, ordinaryBinding, allowAsync))
             return pathAttribute && TryGetSegmentSpan(decodedValue, 0, segmentIndex, out member);
 
         var foundPath = false;
@@ -322,7 +329,7 @@ internal sealed class WpfBindingMigrationEdits
     }
 
     private static bool TryReadBindingHead(string decodedValue, out string arguments, out int argumentsStart,
-        bool ordinaryBinding = false)
+        bool ordinaryBinding = false, bool allowAsync = false)
     {
         arguments = string.Empty;
         argumentsStart = 0;
@@ -336,7 +343,8 @@ internal sealed class WpfBindingMigrationEdits
             if (local is not ("Binding" or "BindingExtension") && !name.EndsWith(":Self", StringComparison.Ordinal)) return false;
         }
         // Span lookup uses the original spelling after the compiler has classified the binding.
-        else if (name != "Bind" && !name.EndsWith(":Bind", StringComparison.Ordinal)) return false;
+        else if (name != "Bind" && !name.EndsWith(":Bind", StringComparison.Ordinal) &&
+                 !(allowAsync && (name == "Async" || name.EndsWith(":Async", StringComparison.Ordinal)))) return false;
 
         var innerStart = decodedValue.IndexOf(inner, decodedValue.IndexOf('{') + 1, StringComparison.Ordinal);
         if (innerStart < 0) return false;

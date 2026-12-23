@@ -140,7 +140,7 @@
   </Target>
   <Target Name="_WxsgRetireDisabledNativePublication"
           DependsOnTargets="_TypedXamlAcquireIntermediateLease" BeforeTargets="BeforeBuild;BuildOnlySettings;GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1;CoreCompile"
-          Condition="'$(TypedXamlEnabled)' != 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
+          Condition="'$(TypedXamlEnabled)' != 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(IsCrossTargetingBuild)' != 'true' and ('$(UseWPF)' == 'true' or '$(_PresentationBuildTasksAssembly)' != '') and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <TypedXaml.Wpf.Build.Tasks.WxsgRetireNativePublication
         ProjectDirectory="$(MSBuildProjectDirectory)" ProjectName="$(MSBuildProjectName)"
         AssemblyName="$(AssemblyName)" IntermediateDirectory="$(IntermediateOutputPath)" />
@@ -148,7 +148,7 @@
 
   <Target Name="_WxsgRetireNativePublicationOnClean"
           DependsOnTargets="_TypedXamlAcquireIntermediateLease" BeforeTargets="CoreClean"
-          Condition="'$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
+          Condition="'$(WpfXsgCSharpMode)' == 'true' and '$(IsCrossTargetingBuild)' != 'true' and ('$(UseWPF)' == 'true' or '$(_PresentationBuildTasksAssembly)' != '') and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <TypedXaml.Wpf.Build.Tasks.WxsgRetireNativePublication
         ProjectDirectory="$(MSBuildProjectDirectory)" ProjectName="$(MSBuildProjectName)"
         AssemblyName="$(AssemblyName)" IntermediateDirectory="$(IntermediateOutputPath)" />

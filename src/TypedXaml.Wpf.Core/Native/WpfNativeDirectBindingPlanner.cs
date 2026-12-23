@@ -205,7 +205,9 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             if (dataTemplateRoot is not null || inOtherDeferredScope ||
                 FindNamedTextBox(element, namedSource, context) is not { } editor)
                 return Reject("element-name-scope", "Direct named text requires sibling controls in a panel in the same page namescope.");
-            if (editor.Attributes().Any(attr => AfterDot(attr.Name.LocalName) == "TextChanged"))
+            if (editor.Attributes().Any(attr => AfterDot(attr.Name.LocalName) == "TextChanged") ||
+                element.Document!.Descendants(Presentation + "EventSetter").Any(es =>
+                    es.Attribute("Event") is { } ev && AfterDot(ev.Value.Trim()) == "TextChanged"))
                 return Reject("change-handler", "The named TextBox has a TextChanged handler. WPF preserves the order of binding updates and handler calls.");
 
             return RegisterEntry(new DirectEntry(element, attribute, EnsureElementName(element), targetOwner,
@@ -221,8 +223,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         if (targetProp.Name == "ItemsSource")
             foreach (var name in SelectionProperties)
             {
-                if (element.Attribute(name) is null) continue;
-                var selection = node.PropertyAssignments.FirstOrDefault(a => a.PropertyName == name && a.XmlNamespace.Length == 0);
+                if (FindPropertyAttribute(element, name) is null) continue;
+                var selection = node.PropertyAssignments.FirstOrDefault(a => AfterDot(a.PropertyName) == name && a.XmlNamespace.Length == 0);
                 if (selection is null || !TryPlanBinding(node, targetOwner, selection, context, inControlTemplate, inOtherDeferredScope, probeSelection: true))
                 {
                     // Selection itself may report only that ItemsSource fell back. Keep the cause here.
@@ -236,7 +238,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         // A WPF ItemsSource can be applied after the direct binder or refreshed
         // independently. Keep selection on the same engine as the collection.
         if (!probeSelection && targetProp.Name is ("SelectedItem" or "SelectedValue" or "SelectedIndex") &&
-            (element.Attribute("ItemsSource") is { } items && !registeredAttributes.Contains(items) ||
+            (FindPropertyAttribute(element, "ItemsSource") is { } items && !registeredAttributes.Contains(items) ||
              element.Elements().Any(child => child.Name.LocalName.EndsWith(".ItemsSource", StringComparison.Ordinal))))
             return Reject("selection-items-source", "The list's ItemsSource uses WPF.");
         if (stringFormat is not null && targetProp.Type.SpecialType != SpecialType.System_String)
@@ -429,7 +431,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
             return false;
         if (targetProp.Name == "ItemsSource" &&
-            (SelectionProperties.Any(name => element.Attribute(name) is not null) || RequiresWpfItemsSource(element, targetOwner, context)))
+            (SelectionProperties.Any(name => FindPropertyAttribute(element, name) is not null) || RequiresWpfItemsSource(element, targetOwner, context)))
             return Reject("list-expression", "A list expression with a selection, search or filter uses WPF.");
 
         if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context,
@@ -474,6 +476,13 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         return templateRoot is not null || rootEntries.Count == 0 ||
             SymbolEqualityComparer.Default.Equals(rootEntries[0].SourceType, sourceType);
     }
+
+    private static XAttribute? FindPropertyAttribute(XElement element, string propertyName) =>
+        element.Attributes().FirstOrDefault(a =>
+            a.Name.NamespaceName is "" or WpfXmlNamespaces.Presentation or
+                "clr-namespace:System.Windows.Controls;assembly=PresentationFramework" or
+                "clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework" &&
+            AfterDot(a.Name.LocalName) == propertyName);
 
     private bool RegisterEntry(DirectEntry entry, XElement? dataTemplateRoot, INamedTypeSymbol sourceType)
     {

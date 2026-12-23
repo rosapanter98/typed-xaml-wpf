@@ -5,7 +5,7 @@ Typed XAML has used Native exclusively since 1.0. Before upgrading, review
 [compact syntax in 2.0](Upgrade2.md) and [Controls defaults in 3.0](Upgrade3.md#4-control-defaults).
 In 3.0 WPF still handles bindings unless you opt into direct bindings.
 
-## What stays compatible in 1.x
+## What stays compatible within a major version
 
 Projects using the supported C# WPF build hosts can rely on the following
 across patch and minor releases. A breaking change to this contract requires

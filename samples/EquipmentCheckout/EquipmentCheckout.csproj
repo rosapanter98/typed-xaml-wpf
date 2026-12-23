@@ -88,6 +88,7 @@
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlDirectTwoWayBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT_TWOWAY</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlDirectTwoWayBindings)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.2.0'))">$(DefineConstants);CHECKOUT_VERIFY_SELECTION32</DefineConstants>
+    <DefineConstants Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.2.0'))">$(DefineConstants);CHECKOUT_VERIFY_NAVIGATION32</DefineConstants>
   </PropertyGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true' and !$([System.String]::Copy('$(CheckoutPackageVersion)').StartsWith('3.0.0-preview'))">
     <CheckoutVerifyReactive>true</CheckoutVerifyReactive>

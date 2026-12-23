@@ -5,7 +5,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0 / 3.1)
+        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0 / 3.1 / 3.2)
 
         This WPF project uses `TypedXaml.Wpf` (compile-time checked XAML bindings, zero runtime DLLs).
 
@@ -14,9 +14,10 @@ internal static class AiRules
         - `{Bind Path}` — compile-time checked binding (`TX0215` catches typos). Supports `Mode=OneWay|TwoWay|OneTime`, `Debounce=250`, `StringFormat`, `FallbackValue`, `TargetNullValue`, `BindBack=ParseMethod`.
         - `{= CSharpExpr}` — inline typed expression (zero converters): `Text='{= Count > 0 ? $"{Count} items" : "Empty"}'`.
         - `{Visible BoolProp}` / `{tx:Not BoolProp}` — Boolean-to-Visibility / negated Boolean without converters.
+        - `{tx:Error Prop}` — binds the first validation error message for `Prop`; pair with `{tx:Not HasError(Prop)}` or `Form.FocusFirstError`.
         - `{Call Method(arg), When='CanRun'}` — typed `ICommand` / event call directly to ViewModel methods (`Parent.Method(Item)` inside templates).
         - `Background="{tx:Resource AccentBrush}"` checks a literal key at build time (`TX0227`). Keep the `tx:` prefix and declare `xmlns:tx="urn:typed-xaml"` on the root.
-        - 3.x uses WPF bindings by default. To opt in to generated direct bindings, set `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj` and use `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` for optional `TX0241` coverage reports. Validation and custom converters can require WPF fallback. Supported cases include `OneWay`, `OneTime`, multi-hop paths, `{= expr}`, `{Visible}`, `{tx:Not}`, and `DataTemplate`s. Edits stay with WPF unless `<TypedXamlDirectTwoWayBindings>true</TypedXamlDirectTwoWayBindings>` is also set, which covers `TwoWay` (`TextBox` + `Debounce`, `CheckBox`/`ToggleButton`, `Slider`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue`, `DatePicker.SelectedDate`, `Expander.IsExpanded`). WPF handles `Popup.IsOpen`.
+        - 3.x uses WPF bindings by default. To opt in to generated direct bindings, set `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj` and use `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` for optional `TX0241` coverage reports. Validation and custom converters can require WPF fallback. Supported cases include `OneWay`, `OneTime`, multi-hop paths (with shared path listeners), `{= expr}`, `{Visible}`, `{tx:Not}`, named `TextBox.Text`/`Text.Length` reads, and `DataTemplate`s. Add `<TypedXamlBatchWorkerText>true</TypedXamlBatchWorkerText>` to coalesce bursty worker-thread `TextBlock.Text` updates. Edits stay with WPF unless `<TypedXamlDirectTwoWayBindings>true</TypedXamlDirectTwoWayBindings>` is also set, which covers `TwoWay` (`TextBox` + `Debounce`, `CheckBox`/`ToggleButton`, `Slider`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue` including nullable selections, `DatePicker.SelectedDate`, `Expander.IsExpanded`). WPF handles `Popup.IsOpen`.
         - In 3.1 with reporting enabled, use `dotnet typed-xaml fix MyApp.csproj --json` to inspect `build.diagnostics` for the source range, `engine`, `reasonCode` and optional `suggestion` of each binding. A WPF decision can preserve selection or validation and requires no repair.
 
         ## Layout, Forms & Inline State Setters
@@ -93,7 +94,8 @@ internal static class AiRules
         try
         {
             var fullPath = Path.GetFullPath(target);
-            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            if (Path.GetDirectoryName(fullPath) is { Length: > 0 } dir)
+                Directory.CreateDirectory(dir);
             using (var stream = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write))
             using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
                 writer.Write(payload);

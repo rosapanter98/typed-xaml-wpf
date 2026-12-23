@@ -649,9 +649,14 @@ internal static class Program
         var reused = new Dictionary<string, WpfNativeBindingSupport>(StringComparer.OrdinalIgnoreCase);
         if (bindingContext is not null && bindingContext == manifest.PreviousBindingContext)
         {
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var duplicatePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var page in manifest.Pages)
-                if (page.SnapshotHash.Length == 64 && Enum.TryParse<WpfNativeBindingSupport>(page.PreviousSupport, out var support))
-                    reused.Add(page.Path, support);
+                if (!seenPaths.Add(page.Path)) duplicatePaths.Add(page.Path);
+            foreach (var page in manifest.Pages)
+                if (!duplicatePaths.Contains(page.Path) && page.SnapshotHash.Length == 64 &&
+                    Enum.TryParse<WpfNativeBindingSupport>(page.PreviousSupport, out var support))
+                    reused[page.Path] = support;
             inputs = inputs.Where(input => !reused.ContainsKey(input.Page.Path)).ToArray();
         }
 

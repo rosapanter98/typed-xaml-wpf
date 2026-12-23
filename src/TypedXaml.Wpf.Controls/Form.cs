@@ -74,49 +74,17 @@ public sealed partial class Form : FrameworkElement
 
     partial void OnAutoGenerateChanged(bool value) => GenerateFields();
 
-    private readonly HashSet<Field> generatedFields = [];
-
     private void GenerateFields()
     {
         if (generated != null)
         {
-            if (generated.Rows is System.Collections.Specialized.INotifyCollectionChanged oldRows)
-                oldRows.CollectionChanged -= OnGeneratedRowsChanged;
             Children.Remove(generated);
-            foreach (var field in generatedFields) field.ClearValue(ScopeProperty);
-            generatedFields.Clear();
             generated = null;
         }
         if (!AutoGenerate || Edit == null) return;
         // Set the layout before supplying the draft. Changing it later rebuilds every editor.
         generated = new PropertyGrid { ShowCategories = true, SelectedObject = Edit };
-        if (generated.Rows is System.Collections.Specialized.INotifyCollectionChanged newRows)
-            newRows.CollectionChanged += OnGeneratedRowsChanged;
-        // PropertyGrid's rows are realized by its template later. Start tracking now.
-        SyncGeneratedFields();
         Children.Insert(0, generated);
-    }
-
-    private void OnGeneratedRowsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
-    {
-        SyncGeneratedFields();
-        RefreshDirty();
-    }
-
-    private void SyncGeneratedFields()
-    {
-        if (generated is null) return;
-        var current = new HashSet<Field>(generated.Fields);
-        foreach (var stale in generatedFields.Where(f => !current.Contains(f)).ToArray())
-        {
-            stale.ClearValue(ScopeProperty);
-            generatedFields.Remove(stale);
-        }
-        foreach (var field in current)
-        {
-            if (generatedFields.Add(field))
-                field.SetValue(ScopeProperty, this);
-        }
     }
 
     private static readonly DependencyProperty ScopeProperty = DependencyProperty.RegisterAttached(
@@ -125,6 +93,12 @@ public sealed partial class Form : FrameworkElement
 
     internal static Form? Owner(DependencyObject element) => (Form?)element.GetValue(ScopeProperty);
 
+    internal static void SetOwner(Field field, Form? form)
+    {
+        if (form == null) field.ClearValue(ScopeProperty);
+        else field.SetValue(ScopeProperty, form);
+    }
+
     private static void ScopeChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
         if (sender is Field field)
@@ -132,6 +106,7 @@ public sealed partial class Form : FrameworkElement
             ((Form?)args.OldValue)?.Detach(field);
             ((Form?)args.NewValue)?.Track(field);
         }
+        if (sender is PropertyGrid grid) grid.ScopeFields((Form?)args.NewValue);
         if (sender is IPendingInputEditor editor)
         {
             ((Form?)args.OldValue)?.Release(editor);
@@ -145,6 +120,16 @@ public sealed partial class Form : FrameworkElement
     internal IEnumerable<Field> Fields => order;
     private readonly List<Field> order = [];
     private readonly List<IPendingInputEditor> editors = [];
+
+    // Regrouped fields keep their tracking, but errors and focus must follow the new layout.
+    internal void Arrange(IEnumerable<Field> arranged)
+    {
+        var next = arranged.Where(order.Contains).ToList();
+        if (next.Count == 0) return;
+        int first = next.Min(order.IndexOf);
+        order.RemoveAll(next.Contains);
+        order.InsertRange(Math.Min(first, order.Count), next);
+    }
 
     // Editors inside a template or directly in the form. A Field reports the editor that it created.
     private IEnumerable<IPendingInputEditor> CustomEditors =>
@@ -181,7 +166,7 @@ public sealed partial class Form : FrameworkElement
         internal void Accept() => baseline = property.GetValue(owner);
         internal void Restore()
         {
-            if (Changed) property.SetValue(owner, baseline);
+            if (Changed) property.SetValue(owner, baseline, BindingFlags.DoNotWrapExceptions, null, null, null);
         }
     }
 
@@ -250,13 +235,34 @@ public sealed partial class Form : FrameworkElement
         Edited();
     }
 
+    // A setter can reject or adjust a value until another property is restored, such as Start and End.
+    private Exception? RestoreFields()
+    {
+        var remaining = fields.Values.OfType<Snapshot>().Distinct().ToArray();
+        while (true)
+        {
+            Exception? failure = null;
+            foreach (var snapshot in remaining)
+            {
+                try { snapshot.Restore(); }
+                catch (Exception error) when (error is not OutOfMemoryException) { failure ??= error; }
+            }
+            var next = remaining.Where(snapshot => snapshot.Changed).ToArray();
+            if (next.Length == 0) return null;
+            if (next.Length >= remaining.Length) return failure;
+            remaining = next;
+        }
+    }
+
+    /// <summary>Restores the draft. If a setter still rejects its original value, restores the rest and then throws its error.</summary>
     public void Cancel()
     {
         VerifyAccess();
+        Exception? failure;
         resetting = true;
         try
         {
-            foreach (var snapshot in fields.Values.ToArray()) snapshot?.Restore();
+            failure = RestoreFields();
             foreach (var field in Fields.ToArray())
             {
                 field.EditBinding?.UpdateTarget();
@@ -272,6 +278,7 @@ public sealed partial class Form : FrameworkElement
             resetting = false;
             Edited();
         }
+        if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     public bool TryDiscard()

@@ -228,6 +228,12 @@ internal static class InputChecks
         Check(selected.Count == 3 && !selected.Any(item => item?.Name == "Lin"), "Returning to a mutable selection enables removal");
         selected.Clear();
         Check(chips.Children.Count == 1 && chips.Children[0] == decoration, "Reset removes only generated chips");
+
+        var numbers = new ObservableCollection<int> { 1, 2 };
+        chips = Part<Panel>(new MultiSelectComboBox { SelectedItems = numbers }, "PART_Chips");
+        first = (Button)chips.Children[0];
+        numbers.Add(3);
+        Check(chips.Children.Count == 3 && chips.Children[0] == first, "Value type selections keep their chips");
     }
 
     private static void ChipRemoval()

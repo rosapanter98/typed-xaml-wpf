@@ -10,7 +10,7 @@ namespace TypedXaml.Wpf.Controls;
 
 /// <summary>Edits a mutable list in place. Provide an editor template and item factory for records.</summary>
 [TemplatedControl]
-public sealed partial class CollectionEditor : Control
+public sealed partial class CollectionEditor : Control, IPendingInputEditor
 {
     [DependencyProperty(Changed = nameof(SourceChanged))]
     public partial IList? ItemsSource { get; set; }
@@ -25,6 +25,7 @@ public sealed partial class CollectionEditor : Control
     private partial ListBox? Items { get; }
 
     [Part]
+    [PartEvent(nameof(TextBox.TextChanged), nameof(TextEdited))]
     [PartEvent(nameof(TextBox.LostKeyboardFocus), nameof(Blur))]
     [PartEvent(nameof(TextBox.PreviewKeyDown), nameof(EditKey))]
     private partial TextBox? Text { get; }
@@ -47,6 +48,20 @@ public sealed partial class CollectionEditor : Control
     private int editingIndex = -1;
     private string? original;
     private bool updating;
+    private bool pending;
+
+    bool IPendingInputEditor.HasPendingInput => pending;
+    // Any text is a valid entry.
+    bool IPendingInputEditor.InvalidInput => false;
+    string IPendingInputEditor.InvalidMessage => "";
+    private event EventHandler? PendingChanged;
+    event EventHandler? IPendingInputEditor.PendingChanged
+    {
+        add => PendingChanged += value;
+        remove => PendingChanged -= value;
+    }
+    void IPendingInputEditor.CommitInput() => Commit();
+    void IPendingInputEditor.DiscardInput() => RestoreText();
 
     static partial void OnStyleInitialized() =>
         FocusableProperty.OverrideMetadata(typeof(CollectionEditor), new FrameworkPropertyMetadata(false));
@@ -171,7 +186,20 @@ public sealed partial class CollectionEditor : Control
             Text.SetCurrentValue(VisibilityProperty, EditorTemplate == null && value != null ? Visibility.Visible : Visibility.Collapsed);
             Text.SetCurrentValue(TextBoxBase.IsReadOnlyProperty, !editable);
         }
+        RefreshPending();
     }
+
+    private void TextEdited(object sender, TextChangedEventArgs e) => RefreshPending();
+
+    private void RefreshPending()
+    {
+        bool value = Text is { IsReadOnly: false } && EditorTemplate == null && original != null && Text.Text != original;
+        if (pending == value) return;
+        pending = value;
+        PendingChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RestoreText() => Text?.SetCurrentValue(TextBox.TextProperty, original ?? "");
 
     private void Blur(object sender, KeyboardFocusChangedEventArgs e) => Commit();
 
@@ -180,7 +208,7 @@ public sealed partial class CollectionEditor : Control
         // Without an edit, the keys belong to the surrounding form or dialog.
         if (Text == null || Text.Text == (original ?? "")) return;
         if (e.Key == Key.Enter) Commit();
-        else if (e.Key == Key.Escape) Text.SetCurrentValue(TextBox.TextProperty, original ?? "");
+        else if (e.Key == Key.Escape) RestoreText();
         else return;
         e.Handled = true;
     }

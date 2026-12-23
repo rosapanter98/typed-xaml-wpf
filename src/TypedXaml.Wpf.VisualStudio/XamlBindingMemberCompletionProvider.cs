@@ -70,7 +70,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (!attributeName && !XamlFormProperties.Supports(project, "Items.LiveSorting") &&
                 caret > 0 && caret <= text.Length)
             {
-                var start = text.LastIndexOf('<', caret - 1, Math.Min(4096, caret));
+                var start = text.LastIndexOf('<', caret - 1, Math.Min(65536, caret));
                 if (start >= 0)
                 {
                     var tag = text.Substring(start + 1, caret - start - 1);
@@ -185,7 +185,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     private static string? TagAt(string text, int caret)
     {
         if (caret <= 0 || caret > text.Length) return null;
-        var start = text.LastIndexOf('<', caret - 1, Math.Min(4096, caret));
+        var start = text.LastIndexOf('<', caret - 1, Math.Min(65536, caret));
         return start < 0 ? null : TagName(text, start + 1, caret);
     }
 

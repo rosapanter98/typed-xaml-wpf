@@ -123,7 +123,7 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
         // Without an edit, the keys belong to the surrounding form or dialog.
         if (!HasPendingInput) return;
         if (e.Key == Key.Enter) Commit();
-        else if (e.Key == Key.Escape) Refresh();
+        else if (e.Key == Key.Escape) DiscardInput();
         else return;
         e.Handled = true;
     }

@@ -147,10 +147,10 @@ public sealed partial class PinCodeBox : Control
 
         buffer[index] = ch;
         SyncCellsFromBuffer();
-        CommitBuffer(notifyCompletion: true);
-
-        if (index + 1 < cells.Count)
-            cells[index + 1].Focus();
+        // Continue from the first empty cell if the view model replaced the code.
+        int next = CommitBuffer(notifyCompletion: true) ? index + 1 : Math.Min(Code?.Length ?? 0, cells.Count - 1);
+        if (next >= 0 && next < cells.Count)
+            cells[next].Focus();
     }
 
     private void OnCellPreviewKeyDown(object sender, KeyEventArgs e)
@@ -252,7 +252,8 @@ public sealed partial class PinCodeBox : Control
         }
     }
 
-    private void CommitBuffer(bool notifyCompletion)
+    /// <returns>False if the view model replaced the entered code.</returns>
+    private bool CommitBuffer(bool notifyCompletion)
     {
         var chars = buffer.Where(c => c != '\0').ToArray();
         var needsCompact = false;
@@ -270,13 +271,22 @@ public sealed partial class PinCodeBox : Control
 
         var joined = new string(chars);
         SetEnteredCode(joined);
+        // A bound setter can clear or normalize the code before this returns.
+        var accepted = Code ?? string.Empty;
+        bool unchanged = accepted == joined;
+        if (!unchanged)
+        {
+            joined = accepted;
+            FillBuffer(joined);
+        }
 
-        if (notifyCompletion && chars.Length == buffer.Length)
+        if (notifyCompletion && joined.Length == buffer.Length)
         {
             Completed?.Invoke(this, joined);
             if (CompletedCommand is { } command && command.CanExecute(joined))
                 command.Execute(joined);
         }
+        return unchanged;
     }
 
     private bool IsAllowedChar(char ch) =>

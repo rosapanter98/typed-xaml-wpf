@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Save text that is still being typed in a `ColorPicker` or `CollectionEditor`
+  inside a Form. An unreadable color now blocks Save.
+- Keep unsaved edits, their original values and typed text when `PropertyGrid`
+  switches categories or its editor settings change.
+- Restore properties that validate against each other, such as Start and End,
+  when a Form cancels.
+- Show the code a view model accepted when its setter clears or changes the
+  text of a `PinCodeBox`. A cleared code no longer raises `Completed`.
+- Open the `FilePathBox` dialog for folders written with forward slashes or
+  as relative paths.
+- Clear a rejected date when Escape is pressed in the `DateTimePicker` time box.
 - Support direct two-way nullable selection on eligible single-select lists
   and explain why paired bindings fall back to WPF.
 - Keep rejected text visible when a live setter raises a change before

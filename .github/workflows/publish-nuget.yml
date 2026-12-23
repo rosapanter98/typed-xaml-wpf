@@ -642,6 +642,7 @@ jobs:
         run: |
           $baselines = @('2.10.2','1.5.0')
           if ($env:VERSION -ceq '3.0.0') { $baselines += '3.0.0-rc.1' }
+          elseif ([version]($env:VERSION.Split('-')[0]) -gt [version]'3.0.0') { $baselines += '3.0.0' }
           foreach ($baseline in $baselines) {
               $output = "$env:VERIFIED_ROOT-upgrade-$baseline"
               & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $env:VERIFIED_ROOT -Baseline $baseline -OutputRoot $output

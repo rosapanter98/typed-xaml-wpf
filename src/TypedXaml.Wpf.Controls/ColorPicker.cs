@@ -8,7 +8,7 @@ namespace TypedXaml.Wpf.Controls;
 
 /// <summary>Select a swatch or enter a hexadecimal RGB or ARGB value.</summary>
 [TemplatedControl]
-public sealed partial class ColorPicker : Control
+public sealed partial class ColorPicker : Control, IPendingInputEditor
 {
     [DependencyProperty(DefaultMember = nameof(DefaultColor), TwoWay = true)]
     public partial Color SelectedColor { get; set; }
@@ -20,6 +20,7 @@ public sealed partial class ColorPicker : Control
     private partial ListBox? Swatches { get; }
 
     [Part]
+    [PartEvent(nameof(TextBox.TextChanged), nameof(HexChanged))]
     [PartEvent(nameof(TextBox.PreviewKeyDown), nameof(HexKey))]
     [PartEvent(nameof(TextBox.LostKeyboardFocus), nameof(HexBlur))]
     private partial TextBox? Hex { get; }
@@ -33,6 +34,20 @@ public sealed partial class ColorPicker : Control
     });
 
     private bool synchronizing;
+    private bool pending;
+    private bool invalid;
+
+    bool IPendingInputEditor.HasPendingInput => pending;
+    bool IPendingInputEditor.InvalidInput => invalid;
+    string IPendingInputEditor.InvalidMessage => "a color such as #2563EB";
+    private event EventHandler? PendingChanged;
+    event EventHandler? IPendingInputEditor.PendingChanged
+    {
+        add => PendingChanged += value;
+        remove => PendingChanged -= value;
+    }
+    void IPendingInputEditor.CommitInput() => Commit();
+    void IPendingInputEditor.DiscardInput() => Refresh();
 
     static partial void OnStyleInitialized() =>
         FocusableProperty.OverrideMetadata(typeof(ColorPicker), new FrameworkPropertyMetadata(false));
@@ -54,6 +69,20 @@ public sealed partial class ColorPicker : Control
             Hex?.SetCurrentValue(TextBox.TextProperty, HexText);
         }
         finally { synchronizing = false; }
+        SetPending(false, invalid: false);
+    }
+
+    private void SetPending(bool value, bool invalid)
+    {
+        if (pending == value && this.invalid == invalid) return;
+        pending = value;
+        this.invalid = invalid;
+        PendingChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void HexChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!synchronizing) SetPending(Hex?.Text != HexText, invalid: false);
     }
 
     private string HexText => SelectedColor is { A: 255 } color
@@ -79,12 +108,18 @@ public sealed partial class ColorPicker : Control
 
     private void Commit()
     {
-        if (Hex == null || synchronizing) return;
+        if (Hex == null || synchronizing || !pending) return;
         var text = Hex.Text.Trim();
         if (text.StartsWith('#')) text = text[1..];
         if (text.Length is 6 or 8 && uint.TryParse(text, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint code))
             SetCurrentValue(SelectedColorProperty, Color.FromArgb(text.Length == 8 ? (byte)(code >> 24) : (byte)255,
                 (byte)(code >> 16), (byte)(code >> 8), (byte)code));
+        else if (Form.Owner(this) != null)
+        {
+            // Keep rejected text across focus loss. Save must never submit the previous color.
+            SetPending(true, invalid: true);
+            return;
+        }
         Refresh();
     }
 }

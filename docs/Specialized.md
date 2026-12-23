@@ -29,7 +29,7 @@ These examples use the compact syntax in a typed view.
 
 `RangeSlider` uses two separately focusable slider thumbs. Tab between them and use arrow keys to adjust the lower or upper endpoint. Dragging either thumb stops at the other. Programmatic updates clamp the visible interval to the bounds. Set the upper endpoint first when moving both endpoints above the current interval.
 
-`ColorPicker` accepts a WPF `Color`. Choose a swatch with the mouse or keyboard or enter a six-digit RGB or eight-digit ARGB value. The leading `#` is optional. Enter and loss of focus commit, while Escape restores the previous color. Provide an `IEnumerable<Color>` as `Palette` to replace the default colors.
+`ColorPicker` accepts a WPF `Color`. Choose a swatch with the mouse or keyboard or enter a six-digit RGB or eight-digit ARGB value. The leading `#` is optional. Enter and loss of focus commit, while Escape restores the previous color. Inside a `Form`, unreadable text stays visible and blocks Save. Provide an `IEnumerable<Color>` as `Palette` to replace the default colors.
 
 ## Edit a list in place
 

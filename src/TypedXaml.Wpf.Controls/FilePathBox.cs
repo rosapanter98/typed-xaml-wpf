@@ -85,6 +85,8 @@ public sealed partial class FilePathBox : Control
         if (string.IsNullOrWhiteSpace(path)) return null;
         try
         {
+            // The Windows dialogs reject relative paths and forward slashes.
+            path = System.IO.Path.GetFullPath(path);
             if (Directory.Exists(path)) return path;
             var dir = System.IO.Path.GetDirectoryName(path);
             return !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? dir : null;

@@ -80,7 +80,7 @@ internal static class XamlTemplateEditor
     private static bool MayBeKey(string text, int position, bool completion)
     {
         if (position <= 0 || position > text.Length) return false;
-        var start = text.LastIndexOf('<', position - 1, Math.Min(4096, position));
+        var start = text.LastIndexOf('<', position - 1, Math.Min(65536, position));
         if (start < 0) return false;
         var tag = text.Substring(start, position - start);
         var brace = tag.LastIndexOf('{');

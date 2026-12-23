@@ -45,7 +45,27 @@ public sealed partial class PropertyGrid : Control
 
     private void Build()
     {
+        // Regrouping the same object must keep each editor, its unsaved text and its Form baseline.
+        var previous = Fields.ToArray();
+        var reusable = previous.Where(field => ReferenceEquals(field.DataContext, SelectedObject))
+            .ToDictionary(field => field.Bind, StringComparer.Ordinal);
+        var scope = Form.Owner(this);
         rows.Clear();
+        AddRows(reusable, scope);
+        var current = Fields.ToHashSet();
+        foreach (var field in previous)
+            if (!current.Contains(field)) Form.SetOwner(field, null);
+        scope?.Arrange(Fields);
+    }
+
+    // Rows join the visual tree at a later layout. Track them with the form from the start.
+    internal void ScopeFields(Form? form)
+    {
+        foreach (var field in Fields.ToArray()) Form.SetOwner(field, form);
+    }
+
+    private void AddRows(Dictionary<string, Field> reusable, Form? scope)
+    {
         if (SelectedObject == null) return;
         // Non-compiled callers can change the collection at runtime. Later overrides win.
         var overrides = new Dictionary<string, Editor>(StringComparer.Ordinal);
@@ -72,18 +92,22 @@ public sealed partial class PropertyGrid : Control
             foreach (var (property, _) in category)
             {
                 var settings = overrides.GetValueOrDefault(property.Name);
-                rows.Add(new Field
+                bool reused = reusable.TryGetValue(property.Name, out var field);
+                field ??= new Field();
+                field.Label = settings?.Label;
+                field.Unit = settings?.Unit;
+                field.Min = settings?.Min;
+                field.Max = settings?.Max;
+                field.Precision = settings?.Precision;
+                field.EditorTemplate = settings?.Template;
+                field.Margin = new Thickness(0, rows.Count == 0 ? 0 : 10, 0, 0);
+                if (!reused)
                 {
-                    Label = settings?.Label,
-                    Unit = settings?.Unit,
-                    Min = settings?.Min,
-                    Max = settings?.Max,
-                    Precision = settings?.Precision,
-                    EditorTemplate = settings?.Template,
-                    DataContext = SelectedObject,
-                    Bind = property.Name,
-                    Margin = new Thickness(0, rows.Count == 0 ? 0 : 10, 0, 0)
-                });
+                    field.DataContext = SelectedObject;
+                    field.Bind = property.Name;
+                    Form.SetOwner(field, scope);
+                }
+                rows.Add(field);
             }
         }
         ApplyFilter();

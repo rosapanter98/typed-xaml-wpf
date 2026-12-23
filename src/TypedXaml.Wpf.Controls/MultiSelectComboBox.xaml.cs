@@ -161,10 +161,14 @@ public sealed partial class MultiSelectComboBox : Control
         {
             var button = _chipButtons[oldIndex];
             var (item, text) = items[newIndex];
-            return button.Parent == panel && ReferenceEquals(button.Tag, item) && button.Content is TextBlock label &&
+            return button.Parent == panel && SameItem(button.Tag, item) && button.Content is TextBlock label &&
                    label.Text == text + "  ×" && button.ReadLocalValue(IsEnabledProperty) is bool enabled && enabled == canEdit;
         }
     }
+
+    // Reading a value type from a list boxes it again.
+    private static bool SameItem(object? tag, object item) =>
+        ReferenceEquals(tag, item) || item is ValueType && item.Equals(tag);
 
     private void RemoveChips(Panel panel, int first, int end)
     {

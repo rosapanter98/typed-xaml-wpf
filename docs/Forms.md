@@ -20,14 +20,14 @@ Declare `xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.C
 
 For a quick editor, replace the section and its fields with `AutoGenerate="True"` on the form. This uses [PropertyGrid](InputControls.md) and its supported properties. For custom buttons, bind to the form's `SubmitCommand` and `DiscardCommand` by element name.
 
-- **Save** or **Ctrl+S** commits pending numbers, checks errors, awaits the validator and invokes the enabled save command. `TrySaveAsync()` returns whether it dispatched the command. After persistence succeeds, replace `Edit` or call `AcceptChanges()`. Keep editing disabled while writing.
+- **Save** or **Ctrl+S** commits text that is still being typed, checks errors, awaits the validator and invokes the enabled save command. `TrySaveAsync()` returns whether it dispatched the command. After persistence succeeds, replace `Edit` or call `AcceptChanges()`. Keep editing disabled while writing.
 - `FocusFirstError()` and the validation summary open the tab that holds the editor. For a form named `Editor`, use `<Button Content="Review errors" FocusFirstError="Editor" />` to call the same method from XAML.
 - **Cancel** or **Escape** requests discard. `TryDiscard()` returns false if the user declines. `Cancel()` restores the tracked field values directly. A child editor can consume Escape first.
 - **Enter** advances from a single-line text box when `EnterMovesNext` is enabled. Multiline editors keep their normal behavior.
 
 `IsDirty` tracks editable Field values and pending input. Snapshots are shallow. Use a separate draft for nested object replacement, mutable collections or edits outside those fields. Use `INotifyPropertyChanged` for changes made in code.
 
-Removing a Field from the form also stops tracking it. Its earlier edits no longer count toward `IsDirty`, and `Cancel()` does not restore them. Hide a Field with `Visibility` to keep it tracked.
+Removing a Field from the form also stops tracking it. Its earlier edits no longer count toward `IsDirty`, and `Cancel()` does not restore them. Hide a Field with `Visibility` to keep it tracked. Fields in a `PropertyGrid` stay tracked when it switches categories.
 
 `ConfirmDiscard` guards the owner window's close and the form's discard action. It does not intercept arbitrary view-model assignments. Before changing selection, call `TryDiscard()` and restore the selected row on refusal. [Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml.cs) uses a one-way selection binding for that reason. Supply `DiscardPrompt` for a custom decision or a headless host.
 

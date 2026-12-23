@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
@@ -23,6 +24,8 @@ internal static class InputChecks
         Check(boxed.Fields.Single() is { Label: "Last", Editor.IsEnabled: false }, "Boxed properties cannot write through");
         await Editors();
         MultipleSelection();
+        SelectionChips();
+        ChipRemoval();
         await Suggestions();
     }
 
@@ -144,9 +147,14 @@ internal static class InputChecks
         var chips = Part<Panel>(box, "PART_Chips");
         Check(Equals(list.SelectedItem, "First"), "Initial selection");
         list.SetBinding(ItemsControl.ItemsSourceProperty, new Binding(nameof(box.ItemsSource)) { Source = box });
+        var first = (Button)chips.Children[0];
         list.SelectedItems.Add("Second");
         Check(BindingOperations.IsDataBound(list, ItemsControl.ItemsSourceProperty), "Selection preserves the list binding");
         Check(selected.Count == 2 && chips.Children.Count == 2, "Selection added");
+        Check(ReferenceEquals(chips.Children[0], first), "Selecting another item preserves the first remove button");
+        var replacement = new string("First".ToCharArray());
+        selected[0] = replacement;
+        Check(ReferenceEquals(((Button)chips.Children[0]).Tag, replacement), "Equal replacement has the current remove target");
         Click((Button)chips.Children[0]);
         Check(selected.Single() == "Second" && list.SelectedItems.Count == 1, "Chip removal");
         var view = new ListCollectionView(new ObservableCollection<string> { "First", "Second" });
@@ -163,6 +171,66 @@ internal static class InputChecks
         box.SelectedItems = new ObservableCollection<string>();
         selected.Add("First");
         Check(chips.Children.Count == 0, "Disconnected old collection");
+    }
+
+    private static void SelectionChips()
+    {
+        var ada = new Draft { Name = "Ada" };
+        var selected = new ObservableCollection<Draft?> { ada, null, new Draft { Name = "Lin" } };
+        var box = new MultiSelectComboBox { SelectedItems = selected, DisplayMemberPath = nameof(Draft.Name) };
+        var chips = Part<Panel>(box, "PART_Chips");
+        var decoration = new Button { Tag = ada };
+        chips.Children.Insert(0, decoration);
+        var first = (Button)chips.Children[1];
+        var last = (Button)chips.Children[2];
+        selected.Insert(1, ada);
+        Check(chips.Children.Count == 4 && chips.Children[0] == decoration && chips.Children[1] == first &&
+              chips.Children[3] == last, "Inserting a duplicate preserves both neighbors and template content");
+        Click(decoration);
+        var duplicate = (Button)chips.Children[2];
+        selected.RemoveAt(1);
+        Click(duplicate);
+        Check(selected.Count == 3 && chips.Children.Count == 3 && chips.Children[2] == last,
+            "Only a current chip removes a selection and null entries stay hidden");
+
+        ada.Name = "Grace";
+        selected.Add(null);
+        var renamed = (Button)chips.Children[1];
+        Check(renamed.Content is TextBlock { Text: "Grace  ×" } && Equals(renamed.ToolTip, "Remove Grace") &&
+              AutomationProperties.GetName(renamed) == "Remove Grace", "Selection edits refresh changed display values");
+        box.IsEnabled = false;
+        box.SelectedItems = selected.ToArray();
+        box.IsEnabled = true;
+        Check(!chips.Children[1].IsEnabled && !chips.Children[2].IsEnabled, "Fixed-size selection disables existing chips");
+        box.SelectedItems = selected;
+        Click((Button)chips.Children[2]);
+        Check(selected.Count == 3 && !selected.Any(item => item?.Name == "Lin"), "Returning to a mutable selection enables removal");
+        selected.Clear();
+        Check(chips.Children.Count == 1 && chips.Children[0] == decoration, "Reset removes only generated chips");
+    }
+
+    private static void ChipRemoval()
+    {
+        var one = new string('x', 1);
+        var two = new string('x', 1);
+        var equal = new ObservableCollection<string?> { one, null, two };
+        var duplicateBox = new MultiSelectComboBox { SelectedItems = equal };
+        var duplicatePanel = Part<Panel>(duplicateBox, "PART_Chips");
+        Click((Button)duplicatePanel.Children[1]);
+        Check(equal.Count == 2 && ReferenceEquals(equal[0], one) && equal[1] == null,
+            "Clicking an equal item removes that occurrence");
+
+        var transient = new MultiSelectComboBox { DataContext = new object() };
+        transient.SelectedItems!.Add("Check");
+        var transientChips = Part<Panel>(transient, "PART_Chips");
+        var child = (Button)transientChips.Children[0];
+        child.DataContextChanged += (_, args) =>
+        {
+            if (args.NewValue is null) transient.Template = null;
+        };
+        transient.SelectedItems.Clear();
+        Check(transient.Template is null && transientChips.Children.Count == 0,
+            "The template can change while a chip is detached");
     }
 
     private static async Task Suggestions()

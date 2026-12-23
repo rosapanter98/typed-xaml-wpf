@@ -160,7 +160,7 @@ internal static class CheckoutInventorySmoke
         }
     }
 
-    private static int CountItems(DependencyObject root)
+    internal static int CountItems(DependencyObject root)
     {
         if (root is ListBoxItem) return 1;
         var count = 0;

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,6 +14,55 @@ namespace EquipmentCheckout.Verification;
 
 internal static class LoanBrowserSmoke
 {
+#if CHECKOUT_VERIFY_COMPONENTS
+    internal static void Measure()
+    {
+        Open(128); // Warm up resources and templates.
+        Open(4096);
+
+        static void Open(int count)
+        {
+            var rows = new ObservableCollection<Checkout>(Enumerable.Range(0, count).Select(i =>
+                new Checkout(i + 1, $"Meter {i:D5}", $"Borrower {i % 64:D2}", 1, true)));
+            var bytes = GC.GetAllocatedBytesForCurrentThread();
+            var start = Stopwatch.GetTimestamp();
+            var view = new LoanBrowser(rows);
+            using var host = new HeadlessWindow(view, 1080, 440);
+            var elapsed = Stopwatch.GetElapsedTime(start);
+            bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+
+            var list = view.Returns;
+            var realized = CheckoutInventorySmoke.CountItems(list);
+            AppSmoke.Require(list.Items.Count == count && list.Items.Groups?.Count == 64 && realized > 0,
+                "All returns should be grouped, with visible rows.");
+            if (count <= 128) return;
+            Console.WriteLine(FormattableString.Invariant(
+                $"Loan browser {count} rows {elapsed.TotalMilliseconds:F2} ms {bytes} B {realized} realized"));
+
+            if (VirtualizingPanel.GetIsVirtualizingWhenGrouping(list))
+                AppSmoke.Require(realized < count / 4, "Opening the grouped list should realize only nearby rows.");
+            var selected = list.Items[count / 2];
+            list.SelectedItem = selected;
+            foreach (var index in new[] { count - 1, 0, count / 2 })
+            {
+                var row = list.Items[index];
+                list.ScrollIntoView(row);
+                list.UpdateLayout();
+                HeadlessWindow.Pump();
+                AppSmoke.Require(list.ItemContainerGenerator.ContainerFromItem(row) is ListBoxItem item &&
+                    ReferenceEquals(item.DataContext, row) && item.IsSelected == ReferenceEquals(row, selected),
+                    $"Incorrect return after scrolling to {index}.");
+                if (VirtualizingPanel.GetIsVirtualizingWhenGrouping(list))
+                    AppSmoke.Require(CheckoutInventorySmoke.CountItems(list) < count / 4,
+                        "Jumping between groups must not realize the entire list.");
+            }
+            AppSmoke.SetText(view.Query, "Meter 00001");
+            AppSmoke.Require(view.Loans.Items.Count == 1 && list.Items.Count == count &&
+                ReferenceEquals(list.SelectedItem, selected), "Search should preserve the grouped selection.");
+        }
+    }
+#endif
+
     internal static void Verify(IEnumerable<Checkout> records, string output)
     {
         var rows = new ObservableCollection<Checkout>(records);

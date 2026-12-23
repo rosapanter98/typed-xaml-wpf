@@ -39,6 +39,7 @@ public sealed partial class MultiSelectComboBox : Control
     [Part, PartEvent(nameof(Popup.Opened), nameof(Opened))]
     private partial Popup? DropDown { get; }
 
+    private readonly List<Button> _chipButtons = [];
     private bool _syncing;
     private bool CanEdit => SelectedItems is { IsReadOnly: false, IsFixedSize: false };
 
@@ -51,7 +52,9 @@ public sealed partial class MultiSelectComboBox : Control
     partial void OnPartsDetaching()
     {
         if (Options != null) CollectionChangedEventManager.RemoveHandler(Options.Items, ItemsChanged);
-        Chips?.RemoveHandler(ButtonBase.ClickEvent, new RoutedEventHandler(RemoveChip));
+        if (Chips == null) return;
+        Chips.RemoveHandler(ButtonBase.ClickEvent, new RoutedEventHandler(RemoveChip));
+        RemoveChips(Chips, 0, _chipButtons.Count);
     }
 
     partial void OnPartsApplied()
@@ -96,7 +99,7 @@ public sealed partial class MultiSelectComboBox : Control
             if (SelectedItems?.Contains(item) != true) Options.SelectedItems.Remove(item);
         if (SelectedItems == null) return;
         foreach (var item in SelectedItems)
-            if (item != null && Options.Items.Contains(item) && !Options.SelectedItems.Contains(item))
+            if (item != null && !Options.SelectedItems.Contains(item) && Options.Items.Contains(item))
                 Options.SelectedItems.Add(item);
     }
 
@@ -114,25 +117,65 @@ public sealed partial class MultiSelectComboBox : Control
                 Options.SetCurrentValue(IsEnabledProperty, CanEdit);
                 ProjectSelection();
             }
-            if (Chips == null) return;
-            Chips.Children.Clear();
-            if (SelectedItems == null) return;
-            foreach (var item in SelectedItems)
-            {
-                if (item is null) continue;
-                var text = ItemText.Get(item, DisplayMemberPath);
-                var remove = new Button
-                {
-                    Content = new TextBlock { Text = text + "  ×", TextTrimming = TextTrimming.CharacterEllipsis },
-                    Margin = new Thickness(2), Padding = new Thickness(6, 2, 6, 2),
-                    ToolTip = "Remove " + text, IsEnabled = CanEdit, Tag = item
-                };
-                remove.SetResourceReference(StyleProperty, Theme.Key("Button"));
-                AutomationProperties.SetName(remove, "Remove " + text);
-                Chips.Children.Add(remove);
-            }
+            if (Chips != null) SynchronizeChips(Chips);
         }
         finally { _syncing = false; }
+    }
+
+    private void SynchronizeChips(Panel panel)
+    {
+        bool canEdit = CanEdit;
+        var items = new List<(object Item, string Text)>(SelectedItems?.Count ?? 0);
+        if (SelectedItems != null)
+            foreach (var item in SelectedItems)
+                if (item != null) items.Add((item, ItemText.Get(item, DisplayMemberPath)));
+
+        // Keep both sides of an insertion or removal. Equal items can have different remove targets.
+        int first = 0, oldEnd = _chipButtons.Count, newEnd = items.Count;
+        while (first < oldEnd && first < newEnd && Matches(first, first)) first++;
+        while (first < oldEnd && first < newEnd && Matches(oldEnd - 1, newEnd - 1))
+        {
+            oldEnd--;
+            newEnd--;
+        }
+        RemoveChips(panel, first, oldEnd);
+        if (Chips != panel || first == newEnd) return;
+        int position = first < _chipButtons.Count ? panel.Children.IndexOf(_chipButtons[first]) : panel.Children.Count;
+        for (int i = first; i < newEnd; i++)
+        {
+            var (item, text) = items[i];
+            var remove = new Button
+            {
+                Content = new TextBlock { Text = text + "  ×", TextTrimming = TextTrimming.CharacterEllipsis },
+                Margin = new Thickness(2), Padding = new Thickness(6, 2, 6, 2),
+                ToolTip = "Remove " + text, IsEnabled = canEdit, Tag = item
+            };
+            remove.SetResourceReference(StyleProperty, Theme.Key("Button"));
+            AutomationProperties.SetName(remove, "Remove " + text);
+            _chipButtons.Insert(i, remove);
+            panel.Children.Insert(position++, remove);
+            if (Chips != panel) return;
+        }
+
+        bool Matches(int oldIndex, int newIndex)
+        {
+            var button = _chipButtons[oldIndex];
+            var (item, text) = items[newIndex];
+            return button.Parent == panel && ReferenceEquals(button.Tag, item) && button.Content is TextBlock label &&
+                   label.Text == text + "  ×" && button.ReadLocalValue(IsEnabledProperty) is bool enabled && enabled == canEdit;
+        }
+    }
+
+    private void RemoveChips(Panel panel, int first, int end)
+    {
+        // Detachment can synchronously change the template through inherited properties.
+        for (int i = end - 1; i >= first; i--)
+        {
+            var button = _chipButtons[i];
+            _chipButtons.RemoveAt(i);
+            panel.Children.Remove(button);
+            if (Chips != panel) return;
+        }
     }
 
     private void SelectionChanged(object sender, SelectionChangedEventArgs args)
@@ -152,11 +195,18 @@ public sealed partial class MultiSelectComboBox : Control
 
     private void RemoveChip(object sender, RoutedEventArgs args)
     {
-        if (!CanEdit || args.Source is not Button { Tag: { } item }) return;
+        if (!CanEdit || args.Source is not Button { Tag: { } item } button) return;
+        int ordinal = _chipButtons.IndexOf(button);
+        if (ordinal < 0) return;
         args.Handled = true;
         bool restoreFocus = Chips?.IsKeyboardFocusWithin == true;
-        SelectedItems!.Remove(item);
-        if (SelectedItems is not INotifyCollectionChanged) Synchronize();
+        var selected = SelectedItems!;
+        // Null entries have no chip. Remove this occurrence, even when other entries compare equal.
+        int index = 0;
+        while (index < selected.Count && (selected[index] is null || ordinal-- > 0)) index++;
+        if (index < selected.Count && Equals(selected[index], item)) selected.RemoveAt(index);
+        else selected.Remove(item); // A non-notifying list may have changed since the last refresh.
+        if (selected is not INotifyCollectionChanged) Synchronize();
         if (restoreFocus) Arrow?.Focus();
     }
 

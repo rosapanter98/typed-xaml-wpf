@@ -26,7 +26,7 @@
           <Grid Rows="Auto,*" Spacing="12">
             <TextBlock Text="Returned" Style="{StaticResource SectionTitle}" />
             <ListBox x:Name="Returns" Row="1" ItemsSource="{Bind Records}" Filter="Returned"
-                     GroupBy="Borrower" SortBy="Equipment" DisplayMemberPath="Equipment"
+                     GroupBy="Borrower" SortBy="Equipment" DisplayMemberPath="Equipment" Virtualize="True"
                      AutomationProperties.Name="All returns by borrower" EmptyText="No returns" BorderThickness="0">
               <ListBox.GroupStyle>
                 <GroupStyle>

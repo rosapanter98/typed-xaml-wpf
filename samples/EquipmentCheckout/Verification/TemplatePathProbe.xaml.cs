@@ -43,7 +43,7 @@ public partial class TemplatePathProbe : StackPanel
         var resources = new TemplatePathProbe().Resources;
         for (int pass = 0; pass <= 5; pass++)
         {
-            foreach (string scenario in new[] { "same-row", "same-contact", "independent" })
+            foreach (string scenario in new[] { "same-row", "same-contact", "independent", "replace-contact" })
             {
                 foreach (string key in pass % 2 == 0 ? new[] { "Stock", "Typed" } : new[] { "Typed", "Stock" })
                     Measure((DataTemplate)resources[key], key, scenario, pass);
@@ -53,7 +53,9 @@ public partial class TemplatePathProbe : StackPanel
 
     private static void Measure(DataTemplate template, string key, string scenario, int pass)
     {
-        var contacts = Enumerable.Range(0, scenario == "independent" ? Count : 1)
+        var alternatives = scenario == "replace-contact"
+            ? Enumerable.Range(0, Count).Select(i => new TemplateContact($"Alternate {i}")).ToArray() : null;
+        var contacts = Enumerable.Range(0, scenario == "independent" || alternatives != null ? Count : 1)
             .Select(i => new TemplateContact($"Initial {i}")).ToArray();
         var rows = Enumerable.Range(0, scenario == "same-row" ? 1 : Count)
             .Select(i => new TemplateLoan(contacts[i % contacts.Length])).ToArray();
@@ -88,11 +90,23 @@ public partial class TemplatePathProbe : StackPanel
         bytes = GC.GetAllocatedBytesForCurrentThread();
         start = Stopwatch.GetTimestamp();
         for (int round = 0; round < Rounds; round++)
-            foreach (var c in contacts)
-                c.Name = (round & 1) == 0 ? "Alice" : "Bob";
+        {
+            if (alternatives == null)
+            {
+                foreach (var c in contacts)
+                    c.Name = (round & 1) == 0 ? "Alice" : "Bob";
+            }
+            else
+            {
+                var next = (round & 1) == 0 ? alternatives : contacts;
+                for (int i = 0; i < Count; i++) rows[i].Contact = next[i];
+            }
+        }
         double updateMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         long updateBytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
-        int reads = contacts.Sum(c => c.Reads);
+        int reads = contacts.Sum(c => c.Reads) + (alternatives?.Sum(c => c.Reads) ?? 0);
+        if (alternatives != null && (reads != Count * Rounds || direct && alternatives.Any(c => c.Listeners != 0)))
+            throw new InvalidOperationException("A contact replacement missed a read or retained a listener.");
         Check();
 
         // Recycle alternate instances while the others still need the old sources.

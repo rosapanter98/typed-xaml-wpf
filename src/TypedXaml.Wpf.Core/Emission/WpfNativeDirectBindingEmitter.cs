@@ -998,6 +998,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         {
             if (sharedHops?.ContainsKey(hop.FieldName) == true) continue;
             var nextProp = hop.NextProperty;
+            sb.Append(indent).Append("        private global::System.ComponentModel.PropertyChangedEventHandler? _notify").Append(hop.FieldName).AppendLine(";");
             sb.Append(indent).Append("        private void OnHop_").Append(hop.EntryIndex).Append('_').Append(hop.HopIndex)
                 .AppendLine("(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)");
             sb.Append(indent).AppendLine("        {");
@@ -1350,7 +1351,8 @@ internal static partial class WpfNativeDirectBindingEmitter
                     sb.Append(indent).AppendLine("{");
                     sb.Append(indent).Append("    ").Append(observation).Append(".Disconnect(ref ").Append(field).AppendLine(");");
                     CheckCurrentRead("    ");
-                    sb.Append(indent).Append("    ").Append(field).Append(" = __n").Append(h).Append(" is null ? null : new(view, __n").Append(h).Append(", ").Append(handler)
+                    sb.Append(indent).Append("    ").Append(field).Append(" = __n").Append(h).Append(" is null ? null : new(view, __n").Append(h)
+                        .Append(", _notify").Append(field).Append(" ??= ").Append(handler)
                         .Append(", static name => name is ").Append(SymbolDisplay.FormatLiteral(entry.Steps[h + 1].PropertyName, true)).AppendLine(");");
                     sb.Append(indent).Append("    ").Append(field).AppendLine("?.Connect(view);");
                     sb.Append(indent).AppendLine("}");

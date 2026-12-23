@@ -73,6 +73,27 @@ internal static class Program
             return 0;
         }
 #endif
+#if CHECKOUT_CONTROLS_25
+        if (args is ["--benchmark-controls"])
+        {
+            CreateApplication();
+            ControlWorkProbe.Run();
+            return 0;
+        }
+#endif
+#if CHECKOUT_COLLECTIONS_24
+        if (args is ["--benchmark-browser"])
+        {
+            CreateApplication();
+            LoanBrowserSmoke.Measure();
+            return 0;
+        }
+#endif
+        if (args is ["--benchmark-virtualization"] or ["--benchmark-virtualization", "scroll"])
+        {
+            VirtualizationProbe.Run(scrollOnly: args.Length == 2);
+            return 0;
+        }
         if (args is ["--benchmark-selection"])
         {
             Selection32Probe.Measure();

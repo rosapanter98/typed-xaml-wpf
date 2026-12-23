@@ -103,8 +103,8 @@
   <ItemGroup Condition="'$(CheckoutVerifyComponents)' != 'true'">
     <Page Remove="Verification\Selection32Probe.xaml;Verification\Validation32Probe.xaml" />
     <Compile Remove="Verification\Selection32Probe.xaml.cs;Verification\Validation32Probe.xaml.cs" />
-    <Page Remove="Verification\LayoutProbe.xaml" />
-    <Compile Remove="Verification\LayoutProbe.xaml.cs" />
+    <Page Remove="Verification\LayoutProbe.xaml;Verification\VirtualizationProbe.xaml" />
+    <Compile Remove="Verification\LayoutProbe.xaml.cs;Verification\VirtualizationProbe.cs" />
     <Page Remove="Verification\SharedPathProbe.xaml" />
     <Compile Remove="Verification\SharedPathProbe.xaml.cs" />
     <Page Remove="Verification\TemplatePathProbe.xaml" />

@@ -707,6 +707,44 @@ For 128 independent templates pointing at one contact, a scratch
 from 88,608 to 220,848 bytes and updates went from 4.75 to 8.69 ms.
 Keep subscriptions local to each instance.
 
+### Controls, virtualization and nested updates
+
+Four alternating pairs of .NET 11 Release processes ran the
+[Checkout probes](../samples/EquipmentCheckout/README.md#measure-controls-and-virtualization)
+on a private desktop. Each number is the median of the four process medians.
+The table reports UI-thread allocations in decimal MB.
+
+| Workload | Before (`b143617`) | After |
+| --- | ---: | ---: |
+| Open the loan browser with 4,096 returns | 1,550 ms / 135.95 MB | 64 ms / 10.16 MB |
+| 40 multiselect edits with 12 items kept | 276.76 ms / 17.10 MB | 18.85 ms / 0.99 MB |
+| Replace 16,384 contacts in direct templates | 10.58 ms / 3.02 MB | 10.45 ms / 2.10 MB |
+| 192 list resizes, passes 6–10 | 385.49 ms / 76.15 MB | 350.71 ms / 64.94 MB |
+
+The browser opts its grouped returns list into WPF recycling with
+`Virtualize="True"`. The initial layout realized 20 of 4,096 containers.
+The multiselect kept the same 12 buttons through all 40 edits. Timings
+exclude the checks after each edit.
+
+Stock WPF templates took 55.05 ms and 18.49 MB in the same run as the
+updated direct templates. Both paths read all 16,384 names. Direct bindings
+now reuse the callback for a nested path within its session. Each source
+still has a distinct subscription to reject late notifications.
+
+The tooltip cache keeps one text width per loaded label. In the first five
+passes resize time rose from 633 to 670 ms. Sustained resizing allocated 15%
+fewer bytes. In a separate fixed-width test, 256 jumps
+went from 569 to 508 ms in passes 1–5 and 383 to 391 ms in passes 6–10.
+Scrolling alone showed no consistent speedup.
+
+The 250,000-row grid still realized at most 30 rows. For bursts of 256
+worker changes, the editable template grid took 5.04 ms with stock WPF
+and 6.73 ms with ordered direct bindings (previously 7.50 ms). The
+on-demand editors took 4.27 ms with stock text columns and 4.06 ms with
+Typed XAML (previously 4.35 ms). Grid times varied across runs. Ordered
+delivery still posted 256 normal-priority operations and allocated
+104,352 worker bytes per burst.
+
 ### Remaining performance work
 
 - Profile the cost of grid editing, redundant generated code in large forms

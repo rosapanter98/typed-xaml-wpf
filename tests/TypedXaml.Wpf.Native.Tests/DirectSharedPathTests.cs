@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using System.Windows.Controls;
 using Xunit;
@@ -37,6 +38,47 @@ public sealed partial class DirectBindingTests
             Assert.Equal(0, (int)customer.SubscriberCount);
             Assert.All(labels, label => Assert.Empty(label.Text));
         });
+    }
+
+    [Fact]
+    public void A_live_view_releases_the_replaced_customer_for_shared_readers_and_an_editor()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock x:Name="First" Text="{Bind CurrentOrder.Customer.Name}" />
+                <TextBlock x:Name="Last" Text="{Bind CurrentOrder.Customer.Name}" />
+                <TextBox x:Name="Edit" Text="{Bind CurrentOrder.Customer.Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            using var host = new System.Windows.Interop.HwndSource(
+                new System.Windows.Interop.HwndSourceParameters("Replace customer") { WindowStyle = 0 });
+            host.RootVisual = view;
+            view.DataContext = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            dynamic next = Activator.CreateInstance(asm.GetType("NativePrepareFixture.Customer", true)!)!;
+            var retired = ReplaceCustomer(view.DataContext, (object)next);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.False(retired.IsAlive, "The mounted view retained its previous customer.");
+            next.Name = "Current";
+            Assert.Equal("Current", ((TextBlock)view.FindName("First")).Text);
+            Assert.Equal("Current", ((TextBlock)view.FindName("Last")).Text);
+            Assert.Equal("Current", ((TextBox)view.FindName("Edit")).Text);
+        });
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference ReplaceCustomer(dynamic model, dynamic next)
+        {
+            dynamic old = model.CurrentOrder.Customer;
+            Assert.Equal(2, (int)old.SubscriberCount);
+            model.CurrentOrder.Customer = next;
+            Assert.Equal(0, (int)old.SubscriberCount);
+            return new WeakReference((object)old);
+        }
     }
 
     [Fact]

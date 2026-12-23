@@ -147,9 +147,42 @@ dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-template-
 ```
 
 The verification build loads 128 instances sharing a row, sharing only a
-contact or using independent sources. Compare attachment bytes, listener
-counts, getter reads and update costs over 128 rounds. It also recycles
-alternate instances and checks that detached direct listeners are removed.
+contact or using independent sources. The `replace-contact` case alternates
+two prebuilt contacts per row for 128 rounds. It checks all 16,384 reads
+and verifies that direct listeners leave the previous contact. Each case
+compares stock and typed templates, recycles alternate instances and
+checks that detached direct listeners are removed.
+
+### Measure controls and virtualization
+
+Use the same Release verification build as the template comparison.
+Enable `CheckoutIncludeControls=true` for the multiselect. The probes use
+hidden windows and in-memory data.
+
+```powershell
+$app = './bin/Release/net11.0-windows/EquipmentCheckout.dll'
+dotnet $app --benchmark-browser
+dotnet $app --benchmark-controls
+dotnet $app --benchmark-virtualization
+```
+
+- **Browser** opens the [loan browser](Views/LoanBrowser.xaml) with 4,096 returns
+  in 64 groups after a smaller warmup. Timing stops at first layout. The probe
+  then scrolls between groups and checks that a search preserves the selection.
+  The grouped list uses `Virtualize="True"` to recycle WPF containers.
+- **Controls** keeps 12 items selected through 40 additions and removals.
+  It alternates list selection and insertion through the bound collection,
+  removes items through their chips and checks order, labels and bindings.
+  Each pass checks button reuse 480 times.
+- **Virtualization** jumps 24 times in a recycling list of 4,096 loans.
+  Each jump includes eight separately timed resizes. An unconstrained WPF
+  `TextBlock` supplies the reference width outside the timer. Compare passes
+  1–5 and 6–10 separately to see how warmup affects layout. Append `scroll`
+  to the command to run 256 jumps at a fixed width instead.
+
+For a before-and-after comparison, use the same probes with both packages,
+keep the binding settings identical and alternate which build runs first.
+The byte counts cover allocations on the UI thread.
 
 ### Stress the editor on a private desktop
 

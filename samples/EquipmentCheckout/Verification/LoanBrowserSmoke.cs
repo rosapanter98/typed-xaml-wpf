@@ -4,9 +4,11 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Threading;
 using EquipmentCheckout.Data;
 using EquipmentCheckout.Views;
 
@@ -22,8 +24,7 @@ internal static class LoanBrowserSmoke
 
         static void Open(int count)
         {
-            var rows = new ObservableCollection<Checkout>(Enumerable.Range(0, count).Select(i =>
-                new Checkout(i + 1, $"Meter {i:D5}", $"Borrower {i % 64:D2}", 1, true)));
+            var rows = CreateRows(count);
             var bytes = GC.GetAllocatedBytesForCurrentThread();
             var start = Stopwatch.GetTimestamp();
             var view = new LoanBrowser(rows);
@@ -61,6 +62,88 @@ internal static class LoanBrowserSmoke
                 ReferenceEquals(list.SelectedItem, selected), "Search should preserve the grouped selection.");
         }
     }
+
+    internal static void MeasureScrolling()
+    {
+        var rows = CreateRows(4096);
+        var browser = new LoanBrowser(rows);
+        using (new HeadlessWindow(browser, 1080, 440))
+            Scroll("browser", browser.Loans);
+#if CHECKOUT_CONTROLS_27
+        var model = new CheckoutViewModel(new CheckoutRepository(new()));
+        model.ApplyRows(rows.ToList());
+        var workspace = new LoanWorkspace(model);
+        using (new HeadlessWindow(workspace, 1080, 540))
+            Scroll("workspace", workspace.Loans);
+#endif
+
+        static void Scroll(string name, DataGrid grid)
+        {
+            var panel = BindingSmoke.FindChild<DataGridRowsPresenter>(grid)
+                ?? throw new InvalidOperationException("Missing loan rows.");
+            var selected = grid.Items[16];
+            grid.SelectedIndex = 16;
+            HeadlessWindow.Pump();
+            for (int pass = 0; pass <= 5; pass++)
+            {
+                foreach (bool jump in new[] { false, true })
+                {
+                    // A return from the last distant jump does not belong in the one-row timings.
+                    MoveTo(0);
+                    CheckRow(0);
+                    long bytes = 0;
+                    var elapsed = TimeSpan.Zero;
+                    int peak = 0;
+                    for (int i = 1; i <= 64; i++)
+                    {
+                        int index = jump ? i * 137 % (grid.Items.Count - 32) : Math.Min(i, 64 - i);
+                        long before = GC.GetAllocatedBytesForCurrentThread();
+                        long start = Stopwatch.GetTimestamp();
+                        MoveTo(index);
+                        elapsed += Stopwatch.GetElapsedTime(start);
+                        bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+
+                        peak = Math.Max(peak, VisualTreeHelper.GetChildrenCount(panel));
+                        AppSmoke.Require(panel.VerticalOffset == index, $"Wrong {name} offset for row {index}.");
+                        CheckRow(index);
+                    }
+                    if (pass > 0)
+                        Console.WriteLine(FormattableString.Invariant(
+                            $"Scroll view={name} pass={pass} jump={jump} peak={peak} ms={elapsed.TotalMilliseconds:F3} bytes={bytes}"));
+                }
+            }
+
+            // Exercise both boundaries and bring the original selection back into view.
+            foreach (int index in new[] { grid.Items.Count - 1, 0, 16 })
+            {
+                grid.ScrollIntoView(grid.Items[index]);
+                grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+                CheckRow(index);
+            }
+
+            void MoveTo(int index)
+            {
+                panel.SetVerticalOffset(index);
+                grid.UpdateLayout();
+                // Include WPF's background work for rows just outside the viewport.
+                grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            }
+
+            void CheckRow(int index)
+            {
+                var loan = (Checkout)grid.Items[index];
+                AppSmoke.Require(grid.ItemContainerGenerator.ContainerFromIndex(index) is DataGridRow row &&
+                    ReferenceEquals(row.Item, loan) && ReferenceEquals(grid.SelectedItem, selected) &&
+                    row.IsSelected == ReferenceEquals(loan, selected) &&
+                    grid.Columns[0].GetCellContent(row) is TextBlock cell && cell.Text == loan.Equipment,
+                    $"Wrong {name} loan or selection after scrolling to {index}.");
+            }
+        }
+    }
+
+    private static ObservableCollection<Checkout> CreateRows(int count) =>
+        new(Enumerable.Range(0, count).Select(i =>
+            new Checkout(i + 1, $"Meter {i:D5}", $"Borrower {i % 64:D2}", 1, true)));
 #endif
 
     internal static void Verify(IEnumerable<Checkout> records, string output)

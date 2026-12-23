@@ -81,6 +81,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             if (FollowsLanguage(entry)) support |= WpfNativeBindingSupport.DirectLanguage;
             if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None)
                 support |= WpfNativeBindingSupport.DirectWrite;
+            if (UsesEditorText(entry)) support |= WpfNativeBindingSupport.DirectEditorTransfer;
             if (entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged)
                 support |= WpfNativeBindingSupport.DirectEditor;
             if (entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex)
@@ -258,6 +259,45 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        internal static void ReportFailedRead(global::System.Exception error, string property) => global::System.Diagnostics.PresentationTraceSources.DataBindingSource.TraceEvent(global::System.Diagnostics.TraceEventType.Error, 17, \"Direct binding could not read \" + property + \" (\" + error.GetType().Name + \").\");");
         sb.Append(indent).AppendLine("        internal static bool CanRecover(global::System.Exception error) => error is not (global::System.OutOfMemoryException or global::System.StackOverflowException or global::System.AccessViolationException or global::System.OperationCanceledException);");
         sb.Append(indent).AppendLine("        internal static void RestoreDefault(global::System.Windows.DependencyObject target, global::System.Windows.DependencyProperty property) => target.SetValue(property, property.GetMetadata(target).DefaultValue);");
+        if ((support & WpfNativeBindingSupport.DirectEditorTransfer) != 0)
+        {
+            // TextBox clears its undo history only for an expression-driven transfer.
+            // Use the already-read string, never the model. Detach synchronously unless
+            // an event handler has replaced the transfer. Toggling IsUndoEnabled can
+            // write through a binding or throw inside a WPF text change block.
+            sb.AppendLine("""
+                    internal static void TransferEditorText(global::System.Windows.Controls.TextBox editor, string text, ref global::System.Windows.PropertyPath? path)
+                    {
+                        if (!editor.IsUndoEnabled || editor.UndoLimit == 0)
+                        {
+                            editor.Text = text;
+                            return;
+                        }
+
+                        // The source is already text. Reuse the empty path within this session
+                        // and avoid subscribing to Language for a conversion we never perform.
+                        if (path is not { Path: "", PathParameters.Count: 0 })
+                            path = new global::System.Windows.PropertyPath(string.Empty);
+                        var property = global::System.Windows.Controls.TextBox.TextProperty;
+                        var transfer = new global::System.Windows.Data.Binding
+                        {
+                            Source = text,
+                            Path = path,
+                            ConverterCulture = global::System.Globalization.CultureInfo.InvariantCulture,
+                            Mode = global::System.Windows.Data.BindingMode.OneTime,
+                            UpdateSourceTrigger = global::System.Windows.Data.UpdateSourceTrigger.Explicit,
+                            ValidatesOnNotifyDataErrors = false
+                        };
+                        try { editor.SetBinding(property, transfer); }
+                        finally
+                        {
+                            // Replace only our expression with the effective local value.
+                            if (ReferenceEquals(global::System.Windows.Data.BindingOperations.GetBinding(editor, property), transfer))
+                                editor.SetValue(property, editor.Text);
+                        }
+                    }
+                """);
+        }
         if ((support & WpfNativeBindingSupport.DirectEditor) != 0)
         {
             // TextChanged includes IME preedit. WPF can consume the final TextInput itself,
@@ -627,6 +667,13 @@ internal static partial class WpfNativeDirectBindingEmitter
         entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged &&
         entry.DebounceMilliseconds == 0 && entry.Steps.Length == 1 && entry.Steps[0].Notifies;
 
+    private static bool IsTwoWayText(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
+        entry.TwoWay is WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged or WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus;
+
+    // Derived editors can hide Text or coerce it. Keep their resolved CLR setter.
+    private static bool UsesEditorText(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
+        IsTwoWayText(entry) && entry.TargetOwnerType.ToDisplayString() == "System.Windows.Controls.TextBox";
+
     private static bool CanResumeEdit(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
         entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus && entry.Steps.Length == 1;
 
@@ -717,6 +764,8 @@ internal static partial class WpfNativeDirectBindingEmitter
         foreach (var kv in elementFields)
             sb.Append(indent).Append("        private ").Append(kv.Value.TypeName).Append("? ").Append(kv.Value.FieldName).AppendLine(";");
         sb.Append(indent).Append("        private ").Append(sourceTypeName).AppendLine("? source;");
+        if (entries.Any(UsesEditorText))
+            sb.Append(indent).AppendLine("        private global::System.Windows.PropertyPath? editorTextPath;");
         var hasSnapshot = entries.Any(e => e.OneTime || CanResumeEdit(e));
         if (hasSnapshot)
             sb.Append(indent).AppendLine("        private global::System.WeakReference<object>? snapshotSource;");
@@ -1503,12 +1552,11 @@ internal static partial class WpfNativeDirectBindingEmitter
             }
             else if (leafType.SpecialType == SpecialType.System_String)
             {
-                if (entry.TwoWay is WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged or WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus)
+                if (IsTwoWayText(entry))
                 {
                     sb.Append(indent).Append("var __nextText = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
-                    sb.Append(indent).Append("if (!string.Equals(__target.").Append(Id(entry.TargetPropertyName))
-                        .Append(", __nextText, global::System.StringComparison.Ordinal)) __target.")
-                        .Append(Id(entry.TargetPropertyName)).AppendLine(" = __nextText;");
+                    sb.Append(indent).Append("if (!string.Equals(__target.Text, __nextText, global::System.StringComparison.Ordinal)) ")
+                        .AppendLine(UsesEditorText(entry) ? "TransferEditorText(__target, __nextText, ref editorTextPath);" : "__target.Text = __nextText;");
                 }
                 else
                 {
@@ -1563,6 +1611,13 @@ internal static partial class WpfNativeDirectBindingEmitter
 
     private static void EmitMissingSource(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry)
     {
+        if (UsesEditorText(entry))
+        {
+            // Two-way fallbacks stay with WPF. A missing source still owns a local empty string.
+            sb.Append(indent).AppendLine("if (__target.Text.Length == 0) __target.Text = string.Empty;");
+            sb.Append(indent).AppendLine("else TransferEditorText(__target, string.Empty, ref editorTextPath);");
+            return;
+        }
         if (entry.FallbackValue is null && DependencyProperty(entry) is { } dp)
         {
             // A failed path still occupies the binding's local value slot.

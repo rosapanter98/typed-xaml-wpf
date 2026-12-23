@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$AfterDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateSet('compiled','stock','light','native')][string]$Variant = 'compiled',
-    [ValidateRange(1,100)][int]$Pairs = 4
+    [ValidateRange(1,100)][int]$Pairs = 4,
+    [switch]$IncludeStock
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,27 +15,43 @@ $apps = @{
     After = (Resolve-Path -LiteralPath $AfterDll).Path
 }
 if ($apps.Before -eq $apps.After) { throw 'Supply separate build outputs.' }
+$gridNames = @{ compiled = 'GridStressTyped'; stock = 'GridStressStock'; light = 'GridStressLight'; native = 'GridStressNative' }
+if ($IncludeStock) {
+    if ($Variant -notin 'compiled','light') { throw 'Use -IncludeStock with compiled or light.' }
+    if (!$PSBoundParameters.ContainsKey('Pairs')) { $Pairs = 6 }
+    $apps.Stock = $apps.After
+    $stockVariant = if ($Variant -eq 'light') { 'native' } else { 'stock' }
+}
 $folder = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
 $previous = $env:CHECKOUT_GRID_VARIANT
 $reference = $null
 $referenceBurst = $null
 try {
-    $env:CHECKOUT_GRID_VARIANT = $Variant
     for ($pair = 1; $pair -le $Pairs; $pair++) {
         $order = if ($pair % 2) { 'Before','After' } else { 'After','Before' }
+        if ($IncludeStock) {
+            # Six rounds cover every launch order, balancing the middle slot too.
+            $order = [System.Collections.Generic.List[string]]$order
+            $order.Insert(($pair - 1) % 3, 'Stock')
+        }
         foreach ($side in $order) {
+            $env:CHECKOUT_GRID_VARIANT = if ($side -eq 'Stock') { $stockVariant } else { $Variant }
             $out = Join-Path $folder "$pair-$side"
             $lines = & "$PSScriptRoot/Test-CheckoutPopups.ps1" -AppDll $apps[$side] -Probe Stress -StressCase grid-live -OutputDirectory $out
             $results = @($lines | Where-Object { $_ -like 'GRID *' })
             if ($results.Count -ne 1) { throw "Expected one grid measurement in $out." }
             $run = $results[0].Substring(5) | ConvertFrom-Json
             if (!$reference) { $reference = $run }
-            foreach ($key in 'Grid','Rows','Steps','Seed') {
+            if ($run.Grid -ne $gridNames[$env:CHECKOUT_GRID_VARIANT]) { throw "Unexpected grid $($run.Grid) in $out." }
+            foreach ($key in 'Rows','Steps','Seed') {
                 if ($null -eq $run.$key -or $reference.$key -ne $run.$key) { throw "Inconsistent $key in $out." }
             }
             $measurements = [ordered]@{
                 Pair = $pair
                 Build = $side
+                Grid = $run.Grid
+                WeakEventMemory = $run.WeakEventMemory
+                CleanupScheduling = $run.CleanupScheduling
                 SetterMs = $run.Setters.MedianMs
                 PumpMs = $run.UpdatePump.MedianMs
                 UpdateMs = $run.Updates.MedianMs
@@ -57,17 +74,31 @@ try {
                 $measurements.LayoutBytes = $layout.Layout.UiBytesPerBatch
                 $measurements.AfterLayoutBytes = $layout.AfterLayout.UiBytesPerBatch
             }
-            if ($env:CHECKOUT_GRID_WORKER -eq '1') {
+            if ($env:CHECKOUT_GRID_WORKER -cin '1','live','sustained') {
                 $bursts = @($lines | Where-Object { $_ -like 'GRID-WORKER *' })
                 if ($bursts.Count -ne 1) { throw "Expected one worker measurement in $out." }
                 $burst = $bursts[0].Substring('GRID-WORKER '.Length) | ConvertFrom-Json
                 if ($burst.Grid -ne $run.Grid -or !$burst.Changes -or !$burst.Updates.Count) {
                     throw "Unexpected worker workload in $out."
                 }
+                # Legacy probes only supported the backlog workload with 16 warmup bursts.
+                $mode = $burst.Mode ?? 'backlog'
+                $warmup = $burst.Warmup ?? 16
+                $expectedMode = if ($env:CHECKOUT_GRID_WORKER -ceq '1') { 'backlog' } else { $env:CHECKOUT_GRID_WORKER }
+                if ($mode -cne $expectedMode) {
+                    throw "Unexpected worker mode in $out."
+                }
                 if (!$referenceBurst) { $referenceBurst = $burst }
-                if ($burst.Changes -ne $referenceBurst.Changes -or $burst.Updates.Count -ne $referenceBurst.Updates.Count) {
+                if ($burst.Changes -ne $referenceBurst.Changes -or $burst.Updates.Count -ne $referenceBurst.Updates.Count -or
+                    $warmup -ne ($referenceBurst.Warmup ?? 16)) {
                     throw "Inconsistent worker workload in $out."
                 }
+                $measurements.WorkerMode = $mode
+                $measurements.WorkerWarmup = $warmup
+                $measurements.WorkerBursts = $burst.Updates.Count
+                $measurements.WorkerLayoutUpdates = $burst.LayoutUpdates
+                $measurements.WorkerNormalPosts = $burst.ProducerPosts.Normal
+                $measurements.WorkerIdlePosts = $burst.ProducerPosts.ContextIdle
                 $measurements.WorkerSetterMs = $burst.Setters.MedianMs
                 $measurements.WorkerPumpMs = $burst.Pump.MedianMs
                 $measurements.WorkerTotalMs = $burst.Updates.MedianMs

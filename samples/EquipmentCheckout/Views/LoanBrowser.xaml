@@ -12,7 +12,8 @@
                       Search="{Bind Search}" SearchMembers="Equipment, Borrower" SortBy="Equipment"
                       Loading="{Bind IsLoading}" LoadingText="Loading checkouts…" EmptyText="No matching checkouts"
                       AutomationProperties.Name="Checkout log" CanUserAddRows="False" IsReadOnly="True"
-                      HeadersVisibility="Column" Virtualize="True" RowHeight="40" ColumnHeaderHeight="36"
+                      HeadersVisibility="Column" Virtualize="True" VirtualizingPanel.CacheLength="0"
+                      RowHeight="40" ColumnHeaderHeight="36"
                       GridLinesVisibility="None" AlternatingRowBackground="{StaticResource CanvasBrush}"
                       Background="White" BorderBrush="{StaticResource LineBrush}">
               <Column Bind="Equipment" Width="2*" />

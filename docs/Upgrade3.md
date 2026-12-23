@@ -33,7 +33,7 @@ see which properties use WPF, add this to your `.csproj`.
 ```xml
 <PropertyGroup>
   <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
-  <!-- Experimental: also write edits without a WPF binding -->
+  <!-- Experimental. Send edits to the model through generated setters. -->
   <TypedXamlDirectTwoWayBindings>false</TypedXamlDirectTwoWayBindings>
   <!-- Optional: emit TX0241 coverage per view and a reason for each binding -->
   <TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>
@@ -52,7 +52,7 @@ use it. Keep direct bindings off and exercise an existing edit, validation
 error, save and cancel. Then enable direct bindings and the report above,
 rebuild and compare the same actions. Check the output for `TX0241`.
 
-A direct target has no WPF binding expression for that property. Keep ordinary
+A direct target keeps no persistent WPF binding expression for that property. Keep ordinary
 `{Binding}` on properties where application or control code calls
 `GetBindingExpression`, `UpdateSource` or `UpdateTarget`. WPF owns two-way
 edits on notifying paths inside a declared `BindingGroup` or `ItemBindingGroup`
@@ -87,6 +87,18 @@ when rolling back. Restore the previous CLI version if you updated it.
 - Automatic `PresentationSource` detach and reattach. Clearing the data context restores the dependency property default or applies `FallbackValue`. Reattaching to the same model preserves `OneTime` snapshots and pending single-property `LostFocus` edits when the underlying text has not changed.
 
 An edit that waits for `Debounce` is written to its own model if the view closes or its data context changes first.
+
+In 3.3, a direct two-way `TextBox` uses a temporary WPF `OneTime` binding
+when incoming text changes and undo is enabled. Its source is the string
+already read by the generated code. This clears the previous edit history
+without changing `IsUndoEnabled` or `UndoLimit`. A synchronous `TextChanged`
+handler can see the temporary binding. Generated code removes it before
+returning unless the handler replaced it. Custom subclasses keep their own setter.
+
+A model echo of the same text preserves Undo and Redo. Like WPF, reusing an
+editor across two rows with **identical text** can also retain history.
+Use [editors created on demand](SimpleXaml.md#edit-compact-columns) when
+each row needs a fresh edit session.
 
 ### Batch worker text updates in 3.2 (experimental)
 

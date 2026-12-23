@@ -78,14 +78,16 @@ internal static class Program
         {
             CreateApplication();
             ControlWorkProbe.Run();
+            ControlWorkProbe.MeasureFiltering();
             return 0;
         }
 #endif
 #if CHECKOUT_COLLECTIONS_24
-        if (args is ["--benchmark-browser"])
+        if (args is ["--benchmark-browser"] or ["--benchmark-browser", "scroll"])
         {
             CreateApplication();
-            LoanBrowserSmoke.Measure();
+            if (args.Length == 2) LoanBrowserSmoke.MeasureScrolling();
+            else LoanBrowserSmoke.Measure();
             return 0;
         }
 #endif

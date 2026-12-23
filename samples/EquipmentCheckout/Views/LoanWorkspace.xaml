@@ -52,7 +52,8 @@
                               Search="{Bind LoanSearch}" SearchMembers="Equipment, Borrower" EmptyText="No matching loans"
                               Background="{DynamicResource Tx.Surface}" Foreground="{DynamicResource Tx.Text}"
                               RowBackground="{DynamicResource Tx.Surface}" AlternatingRowBackground="{DynamicResource Tx.Background}"
-                              SortBy="Equipment, Borrower" IsReadOnly="True" SelectionMode="Single"
+                              SortBy="Equipment, Borrower" IsReadOnly="True" VirtualizingPanel.CacheLength="0"
+                              SelectionMode="Single" IsSynchronizedWithCurrentItem="False"
                               HeadersVisibility="Column" CanUserAddRows="False" RowHeight="44" ColumnHeaderHeight="40"
                               AutomationProperties.Name="Loans" GridLinesVisibility="None" BorderThickness="0">
                         <Column Bind="Equipment" Width="2*"/>

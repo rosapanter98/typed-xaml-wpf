@@ -74,19 +74,23 @@ internal static partial class GridStress
         using var host = new HeadlessWindow(grid, 640, 800);
         // Keep sort, filter, validation, and forced collections out of the timing samples.
         var result = Replay(grid, rows, steps, seed);
-        if (Environment.GetEnvironmentVariable("CHECKOUT_GRID_WORKER") == "1")
-            MeasureWorker(grid, rows);
+        var workerMode = Environment.GetEnvironmentVariable("CHECKOUT_GRID_WORKER");
+        if (workerMode is "1" or "live" or "sustained")
+            await MeasureWorkerAsync(grid, rows, workerMode);
         await RaceRecyclingAsync(grid, rows);
         ExerciseLiveEdits(grid, rows);
         await ExerciseLiveLifetimeAsync(grid, rows);
         Console.WriteLine("GRID " + JsonSerializer.Serialize(result));
     }
 
-    // Keep the dispatcher busy until the producer finishes a burst. This separates
-    // notification posting from draining the queue and updating visible controls.
-    private static void MeasureWorker(DataGrid grid, ObservableCollection<CheckoutDraft> rows)
+    // The backlog separates posting from draining. Live mode lets the UI run
+    // while the producer publishes the same burst, so those phases can overlap.
+    private static async Task MeasureWorkerAsync(DataGrid grid, ObservableCollection<CheckoutDraft> rows, string mode)
     {
         const int ticks = 8;
+        bool live = mode == "live";
+        int warmup = mode == "sustained" ? 1024 : Warmup;
+        int bursts = mode == "sustained" ? 256 : 64;
         var scroll = BindingSmoke.FindChild<DataGridRowsPresenter>(grid)!;
         scroll.SetVerticalOffset(0);
         grid.UpdateLayout();
@@ -97,17 +101,17 @@ internal static partial class GridStress
         var total = new Samples();
         var equipment = new string[ticks * HotRows];
         var names = new string[ticks * HotRows];
-        const int bursts = 64;
-        for (int batch = -Warmup; batch < bursts; batch++)
+        for (int batch = -warmup; batch < bursts; batch++)
         {
             PrepareBurst(batch);
             var start = Sample.Start();
-            var worker = Task.Run(() =>
+            var producer = Task.Run(() =>
             {
                 var begin = Sample.Start();
                 Publish();
                 return (begin, end: Sample.Start());
-            }).GetAwaiter().GetResult();
+            });
+            var worker = live ? await producer : producer.GetAwaiter().GetResult();
             var written = Sample.Start();
             // WPF can split worker notifications across several ContextIdle callbacks.
             // Wait below that priority so all three routes include the final UI transfer.
@@ -119,10 +123,9 @@ internal static partial class GridStress
                 pump.Add(written, done);
                 total.Add(start, done);
             }
-            for (int j = 0; j < HotRows; j++)
-                CheckLiveRow(grid, Realized(grid, j), visible[j]);
+            VerifyBurst();
         }
-        // Count one extra burst after timing. Installing a dispatcher hook changes
+        // Use the same blocked reference burst in both modes. A dispatcher hook changes
         // the cost of every post, even when the handler just increments a counter.
         PrepareBurst(bursts);
         var hooks = grid.Dispatcher.Hooks;
@@ -146,15 +149,34 @@ internal static partial class GridStress
             finally { hooks.OperationPosted -= Posted; }
             return new { Normal = normal, ContextIdle = contextIdle, Other = other };
         }).GetAwaiter().GetResult();
-        grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
-        for (int j = 0; j < HotRows; j++)
-            CheckLiveRow(grid, Realized(grid, j), visible[j]);
-
+        // LayoutUpdated is dispatcher-wide. Observe only this untimed drain,
+        // without forcing layout or changing the priority of either transfer.
+        int layoutUpdates = 0;
+        void CountLayout(object? sender, EventArgs e) => layoutUpdates++;
+        grid.LayoutUpdated += CountLayout;
+        try { grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle); }
+        finally { grid.LayoutUpdated -= CountLayout; }
+        VerifyBurst();
+        CheckWorkerOrder(grid, visible);
         Console.WriteLine("GRID-WORKER " + JsonSerializer.Serialize(new
         {
-            Grid = GridName(grid), Changes = ticks * HotRows * 2, ProducerPosts = posts,
+            Grid = GridName(grid), Mode = mode == "1" ? "backlog" : mode, Warmup = warmup,
+            Changes = ticks * HotRows * 2, ProducerPosts = posts, LayoutUpdates = layoutUpdates,
             Setters = setters.Summary(worker: true), Pump = pump.Summary(), Updates = total.Summary()
         }));
+
+        void VerifyBurst()
+        {
+            for (int j = 0; j < HotRows; j++)
+            {
+                // A stale editor can overwrite the model and still match the cell.
+                int final = (ticks - 1) * HotRows + j;
+                var item = visible[j];
+                Require(item.Equipment == equipment[final] && item.Borrower == names[final],
+                    "A worker update was lost or overwritten.");
+                CheckLiveRow(grid, Realized(grid, j), item);
+            }
+        }
 
         void PrepareBurst(int batch)
         {
@@ -173,6 +195,68 @@ internal static partial class GridStress
                 visible[i % HotRows].Borrower = names[i];
             }
         }
+    }
+
+    private static void CheckWorkerOrder(DataGrid grid, CheckoutDraft[] visible)
+    {
+        if (grid.Columns[1] is DataGridTextColumn) return;
+        var dispatcher = grid.Dispatcher;
+        var cells = Enumerable.Range(0, 2).Select(i =>
+        {
+            var row = Realized(grid, i);
+            return (Label: TemplateChild<TextBlock>(grid.Columns[1], row), Editor: TemplateChild<TextBox>(grid.Columns[2], row));
+        }).ToArray();
+        (string Borrower, string Equipment)[] Read() => cells.Select(c => (c.Label.Text, c.Editor.Text)).ToArray();
+        var rename = cells[0].Editor;
+        void Edit(CheckoutDraft item, string text)
+        {
+            rename.SelectAll();
+            rename.SelectedText = text;
+            Require(item.Equipment == text && rename.CanUndo, "A rename must update the current row and support undo.");
+        }
+
+        Edit(visible[0], "Before worker refresh");
+        var before = Read();
+        var (between, after) = Task.Run(() =>
+        {
+            visible[0].Borrower = "First borrower";
+            visible[0].Equipment = "First tool";
+            var first = dispatcher.InvokeAsync(Read, DispatcherPriority.Normal);
+            visible[1].Borrower = "Second borrower";
+            visible[1].Equipment = "Second tool";
+            return (first, dispatcher.InvokeAsync(Read, DispatcherPriority.Normal));
+        }).GetAwaiter().GetResult();
+        dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+
+        // WPF transfers at ContextIdle. Direct templates, including batched labels,
+        // must update at Normal without pulling the second row across the first callback.
+        for (int i = 0; i < cells.Length; i++)
+        {
+            var (label, editor) = cells[i];
+            var expected = (
+                BindingOperations.IsDataBound(label, TextBlock.TextProperty) ? before[i].Borrower : visible[i].Borrower,
+                BindingOperations.IsDataBound(editor, TextBox.TextProperty) ? before[i].Equipment : visible[i].Equipment);
+            Require(between.Result[i] == (i == 0 ? expected : before[i]) && after.Result[i] == expected,
+                $"{GridName(grid)} delivered worker changes out of order at row {i}.");
+            CheckLiveRow(grid, Realized(grid, i), visible[i]);
+        }
+        Require(!rename.CanUndo && !rename.CanRedo, "A worker refresh must clear the previous edit history.");
+
+        // Reuse this exact template editor without depending on the grid's recycling order.
+        Edit(visible[0], "First rename");
+        var original = visible[1].Equipment;
+        rename.DataContext = visible[1];
+        HeadlessWindow.Pump();
+        Require(!rename.Undo() && !rename.Redo() && rename.Text == original && visible[1].Equipment == original,
+            "A reused editor must not undo into another row.");
+        Edit(visible[1], "Second rename");
+        Require(rename.Undo() && rename.Text == original && visible[1].Equipment == original &&
+            rename.Redo() && rename.Text == "Second rename" && visible[1].Equipment == "Second rename" &&
+            visible[0].Equipment == "First rename", "Undo and redo must update only the current row.");
+        rename.ClearValue(TextBox.DataContextProperty);
+        HeadlessWindow.Pump();
+        CheckLiveRow(grid, Realized(grid, 0), visible[0]);
+        CheckLiveRow(grid, Realized(grid, 1), visible[1]);
     }
 
     private static TextBox BorrowerEditor(DataGridColumn column, DataGridRow row) =>

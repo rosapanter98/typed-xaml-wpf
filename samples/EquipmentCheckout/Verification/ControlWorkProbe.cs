@@ -10,6 +10,47 @@ namespace EquipmentCheckout.Verification;
 
 internal static class ControlWorkProbe
 {
+    internal static void MeasureFiltering()
+    {
+        var grid = new PropertyGrid { ShowCategories = true, SelectedObject = new CheckoutDraft { Equipment = "Lens" } };
+        using var host = new HeadlessWindow(grid, 600, 480);
+        var header = grid.Rows.OfType<TextBlock>().Single();
+        var field = grid.Fields.Single(f => f.Bind == nameof(CheckoutDraft.Equipment));
+        var editor = field.Editor;
+        // Each prefix matches the same field. A stable result shouldn't require another layout.
+        string[] filters = ["eq", "equ", "equi", "equip", "equipm", "equipme", "equipmen", "equipment"];
+        grid.Filter = filters[^1];
+        grid.UpdateLayout();
+        HeadlessWindow.Pump();
+        int layouts = 0;
+        void CountLayout(object? sender, EventArgs e) => layouts++;
+        grid.LayoutUpdated += CountLayout;
+        try
+        {
+            for (int pass = 0; pass <= 5; pass++)
+            {
+                layouts = 0;
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                long start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < 256; i++)
+                {
+                    grid.Filter = filters[i % filters.Length];
+                    grid.UpdateLayout();
+                    HeadlessWindow.Pump();
+                }
+                var elapsed = Stopwatch.GetElapsedTime(start);
+                long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                AppSmoke.Require(header.Visibility == Visibility.Visible && ReferenceEquals(field.Editor, editor) &&
+                    grid.Fields.Single(f => f.Visibility == Visibility.Visible) == field,
+                    "Filtering should preserve the matching loan field, editor and category.");
+                if (pass > 0)
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"Filter pass={pass} layouts={layouts} ms={elapsed.TotalMilliseconds:F3} bytes={bytes}"));
+            }
+        }
+        finally { grid.LayoutUpdated -= CountLayout; }
+    }
+
     internal static void Run()
     {
         const int kept = 12, edits = 40;

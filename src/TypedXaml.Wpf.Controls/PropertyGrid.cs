@@ -93,21 +93,33 @@ public sealed partial class PropertyGrid : Control
     {
         string filter = Filter?.Trim() ?? "";
         bool Matches(string? value) => value?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == true;
+        // Decide once per category. Hiding and re-showing a matching header
+        // invalidates layout even when typing leaves every match unchanged.
         TextBlock? category = null;
+        bool categoryMatches = false, hasVisibleField = false;
+        void FinishCategory()
+        {
+            if (category != null)
+                category.Visibility = hasVisibleField ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         foreach (var row in rows)
         {
             if (row is TextBlock header)
             {
+                FinishCategory();
                 category = header;
-                header.Visibility = Visibility.Collapsed;
+                categoryMatches = Matches(header.Text);
+                hasVisibleField = false;
             }
             else if (row is Field field)
             {
-                bool show = Matches(field.Bind) || Matches(field.Caption) || Matches(category?.Text);
+                bool show = categoryMatches || Matches(field.Bind) || Matches(field.Caption);
                 row.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                if (show && category != null) category.Visibility = Visibility.Visible;
+                hasVisibleField |= show;
             }
         }
+        FinishCategory();
     }
 
     private static IEnumerable<PropertyInfo> EnumerateMostDerivedProperties(Type type)

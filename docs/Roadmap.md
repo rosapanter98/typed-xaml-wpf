@@ -745,6 +745,96 @@ Typed XAML (previously 4.35 ms). Grid times varied across runs. Ordered
 delivery still posted 256 normal-priority operations and allocated
 104,352 worker bytes per burst.
 
+### Layout work in Checkout
+
+The [Checkout scrolling and filtering probes](../samples/EquipmentCheckout/README.md#measure-controls-and-virtualization)
+ran on a private desktop with .NET 11 Release and direct bindings. Each
+table entry is the median of six process medians with alternating launch order.
+Both builds include the worker and Undo changes described below. Allocation
+figures are decimal MB on the UI thread.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Browser, 64 nearby scrolls | 121.97 ms / 5.61 MB | 55.89 ms / 2.40 MB |
+| Browser, 64 jumps | 334.29 ms / 21.09 MB | 162.98 ms / 11.19 MB |
+| Workspace, 64 nearby scrolls | 98.26 ms / 6.16 MB | 47.73 ms / 2.31 MB |
+| Workspace, 64 jumps | 223.95 ms / 19.92 MB | 113.09 ms / 8.91 MB |
+| PropertyGrid, 256 filter refinements with the same match | 34.82 ms / 2.21 MB | 3.98 ms / 0.34 MB |
+
+Both scroll probes used 4,096 loans. The browser and workspace set
+`VirtualizingPanel.CacheLength="0"` on their fixed-height, read-only grids.
+The browser's peak row count fell from eight to six. The workspace went
+from seven to five. Scrolling includes WPF work through `ApplicationIdle`.
+Viewport resets and correctness checks run outside the timer. Library
+defaults are unchanged.
+
+`PropertyGrid` now sets category visibility after checking its fields.
+With the same matching field, the number of `LayoutUpdated` events went
+from 256 to zero. Filters that change the results still update the rows.
+
+The 250,000-row worker replay already used zero cache and updates visible
+rows. Ordered direct bindings showed no clear improvement (7.15 to 7.27 ms
+per burst). In a separate comparison of the final build, stock WPF took
+5.36 ms, default Typed XAML 5.44 ms and ordered direct bindings 7.33 ms.
+With editors on demand the matched times were 3.47 ms for native columns
+and 3.48 ms for Typed XAML.
+
+Separate probes measured three other changes.
+
+- In six paired runs, 128 width changes in the three-field editor allocated
+  13.20 MB before and 11.76 MB after reusing grid definitions. The 30-field
+  version used 31.67 MB and 28.12 MB for 48 changes. Short-run timings varied.
+- Across four paired runs, switching automatic forms between 24 drafts
+  allocated 2.68 MB during assignment before and 1.85 MB after setting up
+  categories first. Including layout, the totals were 13.72 MB and 12.90 MB.
+- Across four paired runs with an error overlay and 24 children, 2,048
+  unrelated layout passes allocated 1.17 MB before and 0.83 MB after
+  removing the per-pass queries. The same workload used 0.82 MB without
+  the overlay.
+
+### Ordered worker updates in editable grids
+
+The [Checkout comparison](../samples/EquipmentCheckout/README.md#replay-a-live-virtualized-datagrid)
+used .NET 11 Release, 250,000 rows, 128 replay steps and seed 72931.
+Each value is the median of six process medians, one per launch order.
+Each burst changed two fields on 16 visible rows eight times. Short runs
+used 16 warmup bursts and 64 measured bursts. Sustained runs used 1,024
+and 256. Timings include delivery through `ApplicationIdle`.
+
+| Milliseconds per burst | Stock WPF | Typed at `10ce4c8` | Typed after Undo fix |
+| --- | ---: | ---: | ---: |
+| Always-visible editors, ordered direct | 4.95 | 6.24 | 6.32 |
+| Same editors with UI and producer running together | 4.99 | 6.52 | 6.66 |
+| Always-visible editors, default WPF-backed bindings | 4.95 | 4.94 | 4.90 |
+| Editors on demand, native text columns | 3.57 | 3.60 | 3.53 |
+| Sustained, default WPF-backed bindings | 1.90 | 1.89 | 1.85 |
+| Sustained, ordered direct | 1.87 | 2.79 | 2.82 |
+
+Except for the concurrent run, the UI waited for the producer to finish.
+The default and on-demand times were close to their matched stock
+layouts. Ordered direct delivery still cost more. The backlog run allocated
+about 104 KB per burst on the worker versus 15 KB for stock.
+
+In six separate paired runs, adding 256 empty `Normal` callbacks to the
+warmed stock grid added 0.77 ms and 92,160 worker bytes per burst (median
+paired difference). This isolates scheduling with the same stock bindings.
+The direct grid raised two dispatcher-wide `LayoutUpdated` events per
+reference burst versus one for stock.
+
+Keep the separate posts. Each can be aborted independently and carries
+its own execution context. In an untimed check, an `Input` callback saw
+all 16 updated direct editors and labels while the WPF display column
+still showed the previous values. This ordering does not give a row an
+atomic snapshot. Start with the default bindings for frequent worker
+updates or use editors on demand when the interaction allows it.
+
+The [Undo fix](Upgrade3.md#eligible-bindings) clears the editor's history
+when a worker supplies different text. In a separate four-run probe, 120
+refreshes with long strings across 16 editors grew the managed heap
+after collection by 2.31 MB before the fix, 0.58 MB after it and 0.65 MB
+with stock WPF. All 16 editors previously offered Undo after the refresh.
+None did with the fix or stock WPF.
+
 ### Remaining performance work
 
 - Profile the cost of grid editing, redundant generated code in large forms

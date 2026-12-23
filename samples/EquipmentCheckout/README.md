@@ -156,12 +156,13 @@ checks that detached direct listeners are removed.
 ### Measure controls and virtualization
 
 Use the same Release verification build as the template comparison.
-Enable `CheckoutIncludeControls=true` for the multiselect. The probes use
-hidden windows and in-memory data.
+Enable `CheckoutIncludeControls=true` for the controls and loan workspace.
+The probes use hidden windows and in-memory data.
 
 ```powershell
 $app = './bin/Release/net11.0-windows/EquipmentCheckout.dll'
 dotnet $app --benchmark-browser
+dotnet $app --benchmark-browser scroll
 dotnet $app --benchmark-controls
 dotnet $app --benchmark-virtualization
 ```
@@ -170,10 +171,18 @@ dotnet $app --benchmark-virtualization
   in 64 groups after a smaller warmup. Timing stops at first layout. The probe
   then scrolls between groups and checks that a search preserves the selection.
   The grouped list uses `Virtualize="True"` to recycle WPF containers.
+- **Browser scroll** measures 64 small steps with a direction change, then
+  64 distant jumps in the browser and, with controls enabled, the workspace.
+  Each step includes layout and the dispatcher drain through ApplicationIdle.
+  The probe checks the visible loan and selection outside the timer, then
+  visits both ends of the collection and returns to the selected row. The
+  output includes the peak row count and UI-thread allocations in bytes.
 - **Controls** keeps 12 items selected through 40 additions and removals.
   It alternates list selection and insertion through the bound collection,
   removes items through their chips and checks order, labels and bindings.
-  Each pass checks button reuse 480 times.
+  Each pass checks button reuse 480 times. The next probe refines a
+  `PropertyGrid` filter 256 times, always matching the equipment field.
+  It counts dispatcher-wide layout events with only that grid mounted.
 - **Virtualization** jumps 24 times in a recycling list of 4,096 loans.
   Each jump includes eight separately timed resizes. An unconstrained WPF
   `TextBlock` supplies the reference width outside the timer. Compare passes
@@ -243,15 +252,36 @@ and seed, and keeps a log per process. Times are per-run medians in milliseconds
 ./eng/Compare-CheckoutGrid.ps1 -BeforeDll $before -AfterDll $after -Variant compiled -Pairs 4 -OutputDirectory ./artifacts/paired
 ```
 
+Add `-IncludeStock` to compare both builds with plain WPF from the after
+build. The default becomes six rounds so each launch order runs once.
+`-Variant compiled` uses stock cell templates as the reference.
+`-Variant light` uses native WPF text columns instead. Keep those two
+comparisons separate because the latter creates editors only on demand.
+
 For updates posted from another thread, set `$env:CHECKOUT_GRID_WORKER = '1'`
 before the comparison. Build both packages against the same version of the
 probe. After the normal replay, the producer changes two properties on 16
 visible rows eight times per batch. The extra 64 batches report posting time,
 dispatcher time and end-to-end latency. Worker and UI allocations are separate.
-The UI waits for each burst before draining the queue, so this measures a backlog.
-A separate untimed burst counts dispatcher posts from the producer thread.
-`WorkerPosts` gives the total. The `GRID-WORKER` log splits `ProducerPosts` by
-priority. To test direct labels with WPF editors, build with
+With `'1'` the UI waits for the producer, measuring a backlog. Set
+`$env:CHECKOUT_GRID_WORKER = 'live'` to let the dispatcher process updates
+while the producer runs. In this mode `WorkerPumpMs` measures only the time
+after the UI continuation resumes. Use `WorkerTotalMs` to compare builds
+in the same mode.
+
+Use `$env:CHECKOUT_GRID_WORKER = 'sustained'` for a long-running backlog.
+It warms up with 1,024 bursts and measures 256. The shorter backlog and
+live runs warm up with 16 bursts and measure 64. After every timed burst,
+the probe checks the final producer values against both the model and the cells.
+
+All modes use a separate untimed backlog burst to count producer posts.
+`WorkerPosts` gives the total. `WorkerNormalPosts` and `WorkerIdlePosts`
+separate direct delivery from WPF's `ContextIdle` work. `WorkerLayoutUpdates`
+counts dispatcher-wide `LayoutUpdated` notifications while draining that
+burst. Older builds leave that field blank. The template probes also
+check the text seen by intervening dispatcher callbacks and verify that
+Undo cannot restore different text from a worker refresh or a previous row.
+These checks run after timing. To test direct labels with WPF editors, build with
 `-p:TypedXamlDirectBindings=true -p:TypedXamlDirectTwoWayBindings=false`.
 Set `$env:CHECKOUT_GRID_WORKER = $null` to return to the normal replay.
 

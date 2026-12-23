@@ -17,6 +17,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
             }
             if (args.NewValue is not string raw || raw.Length == 0) return;
 
+            // The compiler emits one Auto row per child. A new setting can change every gap.
+            var columns = existing == null ? 1 : 0;
             global::System.Windows.SizeChangedEventHandler sizeChanged = null;
             void Setup()
             {
@@ -27,32 +29,41 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 var minimum = double.Parse(settings[0], culture);
                 var rowGap = double.Parse(settings[1], culture);
                 var columnGap = double.Parse(settings[2], culture);
-                // The compiler initially emits one Auto row per child.
-                var columns = 1;
+                if (columns == 0)
+                {
+                    grid.ColumnDefinitions.Clear();
+                    grid.RowDefinitions.Clear();
+                }
                 void Resize()
                 {
                     var fit = (grid.ActualWidth + columnGap) / (minimum + columnGap);
                     var next = (int)global::System.Math.Max(1, global::System.Math.Min(grid.Children.Count, fit));
                     if (next == columns) return;
                     columns = next;
-                    grid.ColumnDefinitions.Clear();
-                    grid.RowDefinitions.Clear();
-                    for (var column = 0; column < columns; column++)
+                    // Reuse the leading Auto/star tracks and their spacers across breakpoints.
+                    var columnStep = columnGap > 0 ? 2 : 1;
+                    var rowStep = rowGap > 0 ? 2 : 1;
+                    var columnCount = 1 + (columns - 1) * columnStep;
+                    var rowCount = grid.Children.Count == 0 ? 0 : 1 + (grid.Children.Count - 1) / columns * rowStep;
+                    var widths = grid.ColumnDefinitions;
+                    var heights = grid.RowDefinitions;
+                    if (widths.Count > columnCount) widths.RemoveRange(columnCount, widths.Count - columnCount);
+                    if (heights.Count > rowCount) heights.RemoveRange(rowCount, heights.Count - rowCount);
+                    while (widths.Count < columnCount)
                     {
-                        if (column > 0 && columnGap > 0)
-                            grid.ColumnDefinitions.Add(new global::System.Windows.Controls.ColumnDefinition { Width = new global::System.Windows.GridLength(columnGap) });
-                        grid.ColumnDefinitions.Add(new global::System.Windows.Controls.ColumnDefinition());
+                        var column = new global::System.Windows.Controls.ColumnDefinition();
+                        if (widths.Count % columnStep != 0) column.Width = new global::System.Windows.GridLength(columnGap);
+                        widths.Add(column);
                     }
+                    while (heights.Count < rowCount)
+                        heights.Add(new global::System.Windows.Controls.RowDefinition
+                        {
+                            Height = heights.Count % rowStep == 0 ? global::System.Windows.GridLength.Auto : new global::System.Windows.GridLength(rowGap)
+                        });
                     for (var i = 0; i < grid.Children.Count; i++)
                     {
-                        if (i % columns == 0)
-                        {
-                            if (i > 0 && rowGap > 0)
-                                grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = new global::System.Windows.GridLength(rowGap) });
-                            grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = global::System.Windows.GridLength.Auto });
-                        }
-                        global::System.Windows.Controls.Grid.SetRow(grid.Children[i], grid.RowDefinitions.Count - 1);
-                        global::System.Windows.Controls.Grid.SetColumn(grid.Children[i], i % columns * (columnGap > 0 ? 2 : 1));
+                        global::System.Windows.Controls.Grid.SetRow(grid.Children[i], i / columns * rowStep);
+                        global::System.Windows.Controls.Grid.SetColumn(grid.Children[i], i % columns * columnStep);
                     }
                 }
                 sizeChanged = (s, e) => { if (e.WidthChanged) Resize(); };

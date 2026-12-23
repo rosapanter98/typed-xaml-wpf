@@ -126,6 +126,27 @@ internal static class InputChecks
         grid.Editors.Add(new Editor { For = "Id", Template = custom });
         grid.SelectedObject = schedule;
         var scheduleFields = grid.Fields.ToDictionary(f => f.Bind);
+        var heading = grid.Rows.OfType<TextBlock>().Single(h => h.Text == "Timing");
+        var visibility = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(UIElement.VisibilityProperty, typeof(TextBlock));
+        int transitions = 0;
+        void Changed(object? sender, EventArgs args) => transitions++;
+        visibility.AddValueChanged(heading, Changed);
+        try
+        {
+            grid.Filter = "sta";
+            grid.Filter = "start";
+            Check(transitions == 0 && scheduleFields["Start"].Visibility == Visibility.Visible &&
+                scheduleFields["Duration"].Visibility == Visibility.Collapsed,
+                "Refining the filter keeps a matching category visible without transient changes");
+            grid.Filter = "id";
+            Check(heading.Visibility == Visibility.Collapsed && transitions == 1, "Hide an empty category once");
+            grid.Filter = "timing";
+            Check(heading.Visibility == Visibility.Visible && transitions == 2 &&
+                scheduleFields["Start"].Visibility == Visibility.Visible && scheduleFields["Duration"].Visibility == Visibility.Visible &&
+                scheduleFields["Id"].Visibility == Visibility.Collapsed, "Category search restores the complete group");
+        }
+        finally { visibility.RemoveValueChanged(heading, Changed); }
+        grid.Filter = "";
         Check(scheduleFields["Id"].Editor is ContentControl customHost &&
             ReferenceEquals(customHost.Content, schedule) && ReferenceEquals(customHost.ContentTemplate, custom),
             "Custom template receives the selected object even for unsupported property types");

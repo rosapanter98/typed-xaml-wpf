@@ -88,7 +88,8 @@ public sealed partial class Form : FrameworkElement
             generated = null;
         }
         if (!AutoGenerate || Edit == null) return;
-        generated = new PropertyGrid { SelectedObject = Edit, ShowCategories = true };
+        // Set the layout before supplying the draft. Changing it later rebuilds every editor.
+        generated = new PropertyGrid { ShowCategories = true, SelectedObject = Edit };
         if (generated.Rows is System.Collections.Specialized.INotifyCollectionChanged newRows)
             newRows.CollectionChanged += OnGeneratedRowsChanged;
         // PropertyGrid's rows are realized by its template later. Start tracking now.

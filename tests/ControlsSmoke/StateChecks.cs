@@ -58,9 +58,20 @@ internal static class StateChecks
             Program.Render(host, "state-loading");
             Check(outside.IsKeyboardFocused && !button.IsVisible &&
                 AutomationProperties.GetName(overlay) == "Reading loans", "Busy overrides the previous error without taking focus");
+            // A replacement can leave the child count unchanged between layout passes.
+            var replacement = new TextBox();
+            host.Children.Remove(item);
+            host.Children.Insert(1, replacement);
+            await Pump();
+            Check(!replacement.IsEnabled, "Busy shields the replacement editor");
+            host.Children.Remove(replacement);
+            host.Children.Insert(1, item);
+            await Pump();
+            Check(!another.IsEnabled, "Busy shields the restored editor");
             State.SetError(host, null);
             State.SetLoading(host, false);
             await WaitForDismissal();
+            Check(replacement.IsEnabled, "Dismissal releases a detached editor");
             Program.Render(host, "state-ready");
             Check(host.Children.Count == 2 && editor.Focus(), "Editor available again");
 

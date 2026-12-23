@@ -19,10 +19,13 @@ public sealed class NativeAdaptiveLayoutTests
     private static readonly XNamespace Wpf = NativeTestSchema.Presentation;
 
     [Theory]
-    [InlineData("MinColumnWidth", "Spacing='10'", 10)]
-    [InlineData("wx:Grid.MinColumnWidth", "RowSpacing='6' ColumnSpacing='10' AutoRows='Auto'", 6)]
+    [InlineData("MinColumnWidth", "", 0, 0)]
+    [InlineData("MinColumnWidth", "ColumnSpacing='10'", 0, 10)]
+    [InlineData("MinColumnWidth", "RowSpacing='6'", 6, 0)]
+    [InlineData("MinColumnWidth", "Spacing='10'", 10, 10)]
+    [InlineData("wx:Grid.MinColumnWidth", "RowSpacing='6' ColumnSpacing='10' AutoRows='Auto'", 6, 10)]
     public void Auto_fit_changes_tracks_at_gap_inclusive_thresholds_without_replacing_children(
-        string width, string spacing, int rowGap)
+        string width, string spacing, int rowGap, int columnGap)
     {
         var fixture = NativeTestSchema.Prepare($$"""
             <Grid {{width}}="100" {{spacing}}>
@@ -55,26 +58,42 @@ public sealed class NativeAdaptiveLayoutTests
                 grid.Arrange(new Rect(0, 0, available, 200));
                 grid.UpdateLayout();
             }
-            Resize(209);
+            Resize(199 + columnGap);
             grid.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-            Assert.Equal(4, Grid.GetRow(grid.Children[2]));
-            Resize(210);
-            Assert.Equal(3, grid.ColumnDefinitions.Count);
-            Assert.Equal(10d, grid.ColumnDefinitions[1].Width.Value);
-            Assert.Equal((double)rowGap, grid.RowDefinitions[1].Height.Value);
-            Assert.Equal(2, Grid.GetColumn(grid.Children[1]));
-            Assert.Equal(2, Grid.GetRow(grid.Children[2]));
+            Assert.Equal(rowGap == 0 ? 2 : 4, Grid.GetRow(grid.Children[2]));
+            Resize(200 + columnGap);
+            Assert.Equal(columnGap == 0 ? 2 : 3, grid.ColumnDefinitions.Count);
+            if (columnGap > 0) Assert.Equal((double)columnGap, grid.ColumnDefinitions[1].Width.Value);
+            if (rowGap > 0) Assert.Equal((double)rowGap, grid.RowDefinitions[1].Height.Value);
+            Assert.Equal(columnGap == 0 ? 1 : 2, Grid.GetColumn(grid.Children[1]));
+            Assert.Equal(rowGap == 0 ? 1 : 2, Grid.GetRow(grid.Children[2]));
             var track = grid.ColumnDefinitions[0];
-            Resize(319);
+            var row = grid.RowDefinitions[0];
+            Resize(299 + 2 * columnGap);
             Assert.Same(track, grid.ColumnDefinitions[0]);
-            Resize(320);
-            Assert.Equal(4, Grid.GetColumn(grid.Children[2]));
+            Resize(300 + 2 * columnGap);
+            Assert.Same(track, grid.ColumnDefinitions[0]);
+            Assert.Same(row, Assert.Single(grid.RowDefinitions));
+            Assert.Equal(columnGap == 0 ? 2 : 4, Grid.GetColumn(grid.Children[2]));
             Assert.Equal(0, Grid.GetRow(grid.Children[2]));
             Resize(1000);
-            Assert.Equal(5, grid.ColumnDefinitions.Count);
+            Assert.Equal(columnGap == 0 ? 3 : 5, grid.ColumnDefinitions.Count);
             Resize(90);
-            Assert.Equal(4, Grid.GetRow(grid.Children[2]));
+            Assert.Same(track, Assert.Single(grid.ColumnDefinitions));
+            Assert.Same(row, grid.RowDefinitions[0]);
+            Assert.Equal(rowGap == 0 ? 3 : 5, grid.RowDefinitions.Count);
+            if (rowGap > 0) Assert.Equal((double)rowGap, grid.RowDefinitions[3].Height.Value);
+            Assert.True(grid.RowDefinitions[^1].Height.IsAuto);
+            Assert.Equal(rowGap == 0 ? 2 : 4, Grid.GetRow(grid.Children[2]));
             Assert.Equal(0, Grid.GetColumn(grid.Children[2]));
+
+            // A new setting can change the spacer widths as well as the number of tracks.
+            owner.GetMethod("SetMinColumnWidth")!.Invoke(null, [grid, "100;4;8"]);
+            grid.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            Resize(208);
+            Assert.Equal(4d, grid.RowDefinitions[1].Height.Value);
+            Assert.Equal(8d, grid.ColumnDefinitions[1].Width.Value);
+            Assert.Equal(2, Grid.GetRow(grid.Children[2]));
             Assert.Same(first, grid.Children[0]);
             Assert.Equal("Uncommitted", first.Text);
         });

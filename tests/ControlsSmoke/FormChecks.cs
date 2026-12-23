@@ -92,7 +92,8 @@ internal static class FormChecks
             form.AutoGenerate = true;
             await Settle();
             var grid = form.Children.OfType<PropertyGrid>().Single();
-            Check(grid.Fields.Count() == 2, "Automatic fields respect Browsable");
+            Check(grid.Rows[0] is TextBlock && grid.Fields.Count() == 2,
+                "Automatic fields include a category and respect Browsable");
             ((TextBox)grid.Fields.Single(f => f.Bind == "Borrower").Editor!).Text = "Lee";
             Check(form.IsDirty && replacement.Borrower == "Lee", "Generated fields participate in editing");
             form.Cancel();

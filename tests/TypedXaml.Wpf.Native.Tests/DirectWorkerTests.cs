@@ -95,6 +95,54 @@ public sealed partial class DirectBindingTests
     }
 
     [Fact]
+    public void Worker_reads_keep_their_own_context_and_queue_position_when_one_post_is_aborted()
+    {
+        var fixture = PrepareWorkerText(batch: false);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.TransferVm", true)!)!;
+            view.DataContext = vm;
+            var dispatcher = view.Dispatcher;
+            var context = new System.Threading.AsyncLocal<string>();
+            string trace = "";
+            vm.OnRead = new Action(() => trace += context.Value ?? "?");
+
+            DispatcherOperation? middle = null;
+            void Posted(object? sender, DispatcherHookEventArgs e)
+            {
+                if (context.Value == "B" && e.Operation.Priority == DispatcherPriority.Normal)
+                    middle = e.Operation;
+            }
+            void Post(string value)
+            {
+                context.Value = value;
+                vm.Send("Title");
+            }
+
+            dispatcher.Hooks.OperationPosted += Posted;
+            try
+            {
+                Task.Run(() =>
+                {
+                    Post("A");
+                    Post("B");
+                    Post("C");
+                    dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => trace += "|"));
+                    Post("D");
+                }).GetAwaiter().GetResult();
+            }
+            finally { dispatcher.Hooks.OperationPosted -= Posted; }
+
+            Assert.Empty(trace);
+            Assert.NotNull(middle);
+            Assert.True(middle.Abort());
+            dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert.Equal("AC|D", trace);
+        });
+    }
+
+    [Fact]
     public void Queued_properties_keep_their_own_args_across_reentrant_ui_changes()
     {
         var fixture = PrepareParity("""

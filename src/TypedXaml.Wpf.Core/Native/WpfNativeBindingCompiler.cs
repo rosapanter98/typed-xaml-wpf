@@ -2230,7 +2230,8 @@ internal enum WpfNativeBindingSupport
     DirectWrite = 512,
     DirectEditor = 1024,
     DirectIndex = 2048,
-    DirectRange = 4096
+    DirectRange = 4096,
+    DirectEditorTransfer = 8192
 }
 
 /// <summary>The fail-closed output of native XAML binding preparation.</summary>

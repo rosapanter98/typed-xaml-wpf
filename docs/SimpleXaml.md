@@ -1350,10 +1350,23 @@ emits native properties without adding event handlers or runtime code.
 ~~~
 
 Give the control a bounded viewport. An outer scroll viewer or an
-unconstrained stack can make every row visible to layout. Keep explicit
-virtualization settings and custom items panels on the native WPF path.
-Setting the shortcut to `False` leaves WPF defaults in place. This optimizes
+unconstrained stack can make every row visible to layout. Setting the
+shortcut to `False` leaves WPF defaults in place. Virtualization limits
 UI containers. The full collection still lives in memory.
+
+For a read-only grid with fixed-height rows, you can combine the shortcut
+with WPF's cache setting. The [Checkout loan browser](../samples/EquipmentCheckout/Views/LoanBrowser.xaml)
+uses this combination to avoid preparing extra rows outside the viewport.
+
+~~~xml
+<DataGrid ItemsSource="{tx:Bind Checkouts}" IsReadOnly="True" RowHeight="40"
+          tx:Items.Virtualize="True" VirtualizingPanel.CacheLength="0" />
+~~~
+
+A smaller cache can mean more work when scrolling back to a recent row.
+Measure with your own templates before changing it. Use native WPF settings
+alone if you need a custom items panel or want to override the recycling
+and scrolling settings above.
 
 ### Infer a row type from ItemsSource
 

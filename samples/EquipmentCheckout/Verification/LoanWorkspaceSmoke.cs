@@ -17,6 +17,18 @@ internal static class LoanWorkspaceSmoke
 #if CHECKOUT_CONTROLS_27
         var view = await LoanWorkspace.OpenAsync(repository);
         var model = (CheckoutViewModel)view.DataContext;
+        // The sorted collection's current item must not take over a restored loan.
+        var restored = new CheckoutViewModel(repository);
+        var requested = model.Checkouts[1];
+        restored.ApplyRows(model.Checkouts.ToList(), requested.Id);
+        var reopened = new LoanWorkspace(restored);
+        using (new HeadlessWindow(reopened, 1080, 540))
+        {
+            if (!ReferenceEquals(requested, reopened.Loans.SelectedItem) ||
+                !ReferenceEquals(requested, restored.Selection) || !ReferenceEquals(requested, reopened.Details.Content) ||
+                restored.Draft.Equipment != requested.Equipment)
+                throw new InvalidOperationException("Opening a sorted grid replaced the restored loan or draft.");
+        }
 #else
         await repository.InitializeAsync();
         var model = new CheckoutViewModel(repository);

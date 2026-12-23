@@ -10,7 +10,7 @@ namespace TypedXaml.Wpf.Controls;
 
 internal partial class StateOverlay : UserControl
 {
-    private readonly Dictionary<UIElement, AnimationClock> blocked = new();
+    private readonly Dictionary<UIElement, AnimationClock> blocked = new(ReferenceEqualityComparer.Instance);
     private WeakReference<UIElement>? previous;
     private bool active;
 
@@ -65,31 +65,37 @@ internal partial class StateOverlay : UserControl
 
     private void UpdateChildren(Grid host)
     {
-        int nonOverlayCount = 0;
-        foreach (UIElement child in host.Children)
-            if (child is not StateOverlay) nonOverlayCount++;
-        if (blocked.Count != nonOverlayCount || blocked.Keys.Any(child => VisualTreeHelper.GetParent(child) != host))
+        // LayoutUpdated is dispatcher-wide. A matching count alone misses replacements,
+        // so verify the existing children and allocate only when a child leaves.
+        List<UIElement>? detached = null;
+        foreach (var child in blocked.Keys)
+            if (VisualTreeHelper.GetParent(child) != host)
+                (detached ??= []).Add(child);
+        if (detached != null)
         {
-            foreach (var child in blocked.Keys.Where(child => VisualTreeHelper.GetParent(child) != host).ToArray())
+            foreach (var child in detached)
             {
                 blocked[child].Controller!.Remove();
                 blocked.Remove(child);
             }
+        }
 
-            // Compose a temporary value over IsEnabled. A binding or command may
-            // change underneath it while loading. Never overwrite the source.
-            foreach (UIElement child in host.Children)
+        // The overlay itself is the only other child in the steady state.
+        if (host.Children.Count == blocked.Count + 1) return;
+
+        // Compose a temporary value over IsEnabled. A binding or command may
+        // change underneath it while loading. Never overwrite the source.
+        foreach (UIElement child in host.Children)
+        {
+            if (child is StateOverlay || blocked.ContainsKey(child)) continue;
+            var animation = new BooleanAnimationUsingKeyFrames
             {
-                if (child == this || child is StateOverlay || blocked.ContainsKey(child)) continue;
-                var animation = new BooleanAnimationUsingKeyFrames
-                {
-                    KeyFrames = { new DiscreteBooleanKeyFrame(false, KeyTime.FromTimeSpan(TimeSpan.Zero)) }
-                };
-                var clock = animation.CreateClock();
-                blocked.Add(child, clock);
-                child.ApplyAnimationClock(IsEnabledProperty, clock, HandoffBehavior.Compose);
-                clock.Controller!.SeekAlignedToLastTick(TimeSpan.Zero, TimeSeekOrigin.BeginTime);
-            }
+                KeyFrames = { new DiscreteBooleanKeyFrame(false, KeyTime.FromTimeSpan(TimeSpan.Zero)) }
+            };
+            var clock = animation.CreateClock();
+            blocked.Add(child, clock);
+            child.ApplyAnimationClock(IsEnabledProperty, clock, HandoffBehavior.Compose);
+            clock.Controller!.SeekAlignedToLastTick(TimeSpan.Zero, TimeSeekOrigin.BeginTime);
         }
     }
 

@@ -612,6 +612,43 @@ per subscription on x64. A producer publishing only the final name took
 The compiler keeps each matching event in order. A getter or intervening
 dispatcher callback can observe the difference.
 
+### Third 3.2 pass — layout and opt-in text batching
+
+The [Checkout layout probe](../samples/EquipmentCheckout/README.md#measure-layout-and-worker-text)
+compared `64717fd` against the revised local .NET 11 Release builds. Six
+processes per build ran five measured passes each, with every launch order
+represented. In 128 unchanged refreshes, redundant `Visibility` and `Width`
+assignments fell from 256 to zero. WPF already avoided layout in this case.
+All 4,096 actual changes still triggered measure and arrange.
+
+With normal .NET tiering, 4,096 unchanged refreshes fell from 0.79 to
+0.60 ms and from 98,304 to zero measured UI bytes. Alternating values
+cost 21.57 → 22.18 ms. Without tiering those timings were 0.68 → 0.44 ms
+and 21.86 → 25.07 ms respectively. The checks add work for changing
+values. They don't reduce the cost of a required layout.
+
+For a single label with a backlog of 1,024 notifications,
+[worker text batching](Upgrade3.md#batch-worker-text-updates-in-32-experimental)
+reduced 1,024 reads to one (4.67 → 0.39 ms with normal tiering).
+With two producers and the dispatcher running,
+8,193 notifications took 12–66 reads in four trials. Every trial displayed
+the final value. Intermediate reads and ordering relative to unrelated
+dispatcher callbacks can change. Batching remains off by default.
+
+The same 250,000-row replay used four balanced launch orders, 256 steps,
+64 edits and 64 worker bursts per process. All configurations peaked at
+30 realized rows. Only the borrower display qualified for batching.
+
+| Grid median | Stock WPF | `64717fd` | Revised | With batching |
+| --- | ---: | ---: | ---: | ---: |
+| Worker burst through UI completion | 4.73 ms | 6.06 ms | 6.15 ms | 5.73 ms |
+| Worker bytes per burst | 27,552 | 116,640 | 116,641 | 76,320 |
+| UI update | 5.45 ms | 5.34 ms | 5.25 ms | 5.32 ms |
+| Edit | 4.30 ms | 4.18 ms | 4.11 ms | 4.31 ms |
+
+Batching improved worker time in all four comparisons. Stock WPF remained
+faster. Synchronous updates and edits show no consistent improvement.
+
 ### Remaining 3.2 investigations
 
 - Investigate `RelativeSource` for self and ancestors, including reparenting,
@@ -628,9 +665,9 @@ dispatcher callback can observe the difference.
 - Measure sharing across independent template instances before expanding it
   beyond adjacent readers. Reduce per-edit allocations and redundant generated
   code in large forms and grids.
-- Experiment with opt-in batching for repeated updates. Preserve ordering,
-  reentrancy, validation and immediate reads. Cancel retired callbacks and
-  retain weak lifetimes. Keep synchronous behavior when batching is unsafe.
+- Evaluate the 3.2 worker text experiment with sustained feeds. Keep ordered
+  delivery as the default. Profile the extra cost of checking layout values
+  that change on every refresh before covering more target properties.
 - Compare UI-thread allocations, input and frame latency, startup, code size
   and build time on both the stress suite and a real application. Include
   never-mounted, loaded, detached and recycled views.

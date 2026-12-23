@@ -1,0 +1,13 @@
+<StackPanel x:Class="EquipmentCheckout.Verification.LayoutProbe"
+            xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+            xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+            xmlns:tx="urn:typed-xaml" x:DataType="local:LayoutDraft">
+    <StackPanel.Resources>
+        <DataTemplate x:Key="Worker" DataType="{x:Type local:LayoutDraft}">
+            <TextBlock Text="{tx:Bind Borrower}" />
+        </DataTemplate>
+    </StackPanel.Resources>
+    <Border x:Name="Hint" Height="20" Visibility="{tx:Visible CanEdit}" />
+    <Border x:Name="Bar" Height="8" Width="{tx:Bind BarWidth}" />
+</StackPanel>

@@ -345,6 +345,14 @@ internal static partial class WpfNativeDirectBindingEmitter
             .Append(string.Join(" or ", properties.Select(property => SymbolDisplay.FormatLiteral(property, true))));
     }
 
+    private const string BatchWorkerTextSymbol = "TYPEDXAML_WPF_BATCH_WORKER_TEXT";
+
+    private static bool CanBatchWorkerText(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
+        entry.OneTime || (!entry.IsExpression && !entry.ReadLength && entry.Steps.Length == 1 &&
+            entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.None &&
+            entry.TargetPropertyName == "Text" &&
+            entry.TargetOwnerType.ToDisplayString() == "System.Windows.Controls.TextBlock");
+
     private static void EmitObservation(StringBuilder sb, string name)
     {
         // A view can be constructed, bound and discarded without ever receiving Unloaded.
@@ -360,6 +368,51 @@ internal static partial class WpfNativeDirectBindingEmitter
                 private global::System.ComponentModel.PropertyChangedEventHandler? changed;
                 private Pending? pending;
                 private volatile global::System.Windows.Threading.DispatcherOperationCallback? deliver;
+
+            #if {{BatchWorkerTextSymbol}}
+                internal bool BatchWorkerText { get; set; }
+                private TextRefresh? refresh;
+
+                // Every eligible notification has the same immutable name. A UI change,
+                // wildcard or custom event starts a new run, independent of earlier posts.
+                private sealed class TextRefresh
+                {
+                    internal readonly global::System.ComponentModel.PropertyChangedEventArgs Args;
+                    internal int Queued;
+                    internal readonly global::System.EventHandler Aborted;
+                    internal TextRefresh({{name}} owner, global::System.ComponentModel.PropertyChangedEventArgs args)
+                    {
+                        Args = args;
+                        Aborted = (_, _) => global::System.Threading.Interlocked.CompareExchange(ref owner.refresh, null, this);
+                    }
+                }
+
+                private void QueueText(global::System.ComponentModel.PropertyChangedEventArgs args)
+                {
+                    var current = global::System.Threading.Volatile.Read(ref refresh);
+                    if (current is null)
+                    {
+                        var next = new TextRefresh(this, args);
+                        current = global::System.Threading.Interlocked.CompareExchange(ref refresh, next, null) ?? next;
+                    }
+                    if (global::System.Threading.Interlocked.Exchange(ref current.Queued, 1) != 0) return;
+                    // A dispatcher hook can abort the operation before BeginInvoke returns.
+                    // Retire only this run, even if both checks observe the cancellation.
+                    global::System.Windows.Threading.DispatcherOperation operation;
+                    try
+                    {
+                        operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= Deliver, current);
+                    }
+                    catch
+                    {
+                        global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
+                        throw;
+                    }
+                    operation.Aborted += current.Aborted;
+                    if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                        global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
+                }
+            #endif
 
                 // Every registration has a single recipient. Keep WPF's weak listener
                 // cleanup, but skip its per-notification listener list and lookup.
@@ -470,13 +523,27 @@ internal static partial class WpfNativeDirectBindingEmitter
                 {
                     if (!ReferenceEquals(sender, Source)) return;
                     // Handlers use the registration identity to reject retired deliveries.
-                    if (dispatcher.CheckAccess()) notify?.Invoke(this, e);
+                    if (dispatcher.CheckAccess())
+                    {
+            #if {{BatchWorkerTextSymbol}}
+                        if (BatchWorkerText) global::System.Threading.Interlocked.Exchange(ref refresh, null);
+            #endif
+                        notify?.Invoke(this, e);
+                    }
                     else
                     {
                         // Only the standard event args have a known, immutable name.
                         // An override of PropertyName must still run on the UI thread.
-                        if (observes != null && e.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs)
-                            && !string.IsNullOrEmpty(e.PropertyName) && !observes(e.PropertyName)) return;
+                        var property = observes != null && e.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs)
+                            ? e.PropertyName : null;
+                        if (!string.IsNullOrEmpty(property) && !observes!(property)) return;
+            #if {{BatchWorkerTextSymbol}}
+                        if (BatchWorkerText)
+                        {
+                            if (!string.IsNullOrEmpty(property)) { QueueText(e); return; }
+                            global::System.Threading.Interlocked.Exchange(ref refresh, null);
+                        }
+            #endif
                         // Cache only the callback. Concurrent first posts can create equivalent
                         // delegates, but each operation carries its own event args.
                         dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= Deliver, e);
@@ -486,6 +553,14 @@ internal static partial class WpfNativeDirectBindingEmitter
                 // Read notify on delivery so Detach retires queued work even on A -> B -> A.
                 private object Deliver(object state)
                 {
+            #if {{BatchWorkerTextSymbol}}
+                    if (state is TextRefresh text)
+                    {
+                        // A worker racing the getter must be able to schedule the next read.
+                        global::System.Threading.Interlocked.Exchange(ref text.Queued, 0);
+                        state = text.Args;
+                    }
+            #endif
                     notify?.Invoke(this, (global::System.ComponentModel.PropertyChangedEventArgs)state);
                     return null!;
                 }
@@ -668,6 +743,14 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.AppendLine();
         sb.Append(indent).Append("        internal Session(").Append(hostTypeName).AppendLine(" view) : base(view) => Start();");
         sb.AppendLine();
+        if (entries.Any(IsLayoutScalar))
+        {
+            sb.Append(indent).AppendLine("        private static bool IsPlainLocalValue(global::System.Windows.DependencyObject target, global::System.Windows.DependencyProperty property) =>");
+            sb.Append(indent).AppendLine("            global::System.Windows.DependencyPropertyHelper.GetValueSource(target, property) is");
+            sb.Append(indent).AppendLine("                { BaseValueSource: global::System.Windows.BaseValueSource.Local, IsExpression: false, IsAnimated: false, IsCoerced: false, IsCurrent: false } &&");
+            sb.Append(indent).AppendLine("            property.GetMetadata(target).CoerceValueCallback is null;");
+            sb.AppendLine();
+        }
         sb.Append(indent).AppendLine("        protected override void ResolveTargets()");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            if (resolved) return;");
@@ -755,6 +838,12 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("                var registration = inpc = new(view, notifier, sourceChanged ??= OnSourcePropertyChanged");
             AppendWorkerFilter(sb, observed.Select(group => group.Key));
             sb.AppendLine(");");
+            if (observed.Length == 1 && entries.All(CanBatchWorkerText))
+            {
+                sb.AppendLine("#if " + BatchWorkerTextSymbol);
+                sb.Append(indent).AppendLine("                registration.BatchWorkerText = true;");
+                sb.AppendLine("#endif");
+            }
             sb.Append(indent).AppendLine("                registration.Connect(view);");
             sb.Append(indent).AppendLine("                if (!ReferenceEquals(inpc, registration)) return;");
             sb.Append(indent).AppendLine("            }");
@@ -1112,6 +1201,34 @@ internal static partial class WpfNativeDirectBindingEmitter
         }
     }
 
+    // Equal effective values alone are insufficient. A write can establish local
+    // precedence, replace a binding, update an animation base, or run coercion.
+    // Limit this to WPF scalar setters, never text, editable or object targets.
+    private static bool IsLayoutScalar(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
+        !entry.OneTime && entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.None &&
+        entry.TargetOwnerType.ContainingAssembly.Name is "PresentationFramework" or "PresentationCore" &&
+        entry.TargetPropertyName is "Visibility" or "Width" or "Height" &&
+        TypeMemberFinder.FindProperty(entry.TargetOwnerType, entry.TargetPropertyName)?.ContainingType.ToDisplayString()
+            is "System.Windows.UIElement" or "System.Windows.FrameworkElement";
+
+    private static void EmitLayoutGuard(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry,
+        string dp, string value)
+    {
+        if (!IsLayoutScalar(entry)) return;
+        if (entry.TargetPropertyName == "Visibility")
+        {
+            // WPF caches Visibility, so changed values avoid a property-store lookup.
+            sb.Append(indent).Append("if (__target.Visibility == ").Append(value)
+                .Append(" && IsPlainLocalValue(__target, ").Append(dp).AppendLine(")) return;");
+            return;
+        }
+
+        // Preserve signed zero and NaN payloads, including when Width/Height is Auto.
+        sb.Append(indent).Append("if (IsPlainLocalValue(__target, ").Append(dp).AppendLine(") &&");
+        sb.Append(indent).Append("    global::System.BitConverter.DoubleToInt64Bits(__target.").Append(entry.TargetPropertyName)
+            .Append(") == global::System.BitConverter.DoubleToInt64Bits(").Append(value).AppendLine(")) return;");
+    }
+
     // WPF converts a binding result with the target's Language, not the thread culture.
     private const string TargetCulture = "((global::System.Windows.Markup.XmlLanguage)__target.GetValue(global::System.Windows.FrameworkElement.LanguageProperty)).GetSpecificCulture()";
     private const string TransferFailure = "catch (global::System.Exception error) when (CanRecover(error))";
@@ -1163,6 +1280,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             CheckCurrentRead("");
             if (entry.TargetPropertyType.SpecialType != SpecialType.System_String && DependencyProperty(entry) is { } exprDp)
             {
+                EmitLayoutGuard(sb, indent, entry, exprDp, "__exprValue");
                 sb.Append(indent).AppendLine("try");
                 sb.Append(indent).AppendLine("{");
                 sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).AppendLine(entry.TargetPropertyType.IsValueType ? " = __exprValue;" : " = __exprValue!;");
@@ -1250,6 +1368,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append(targetTypeName).Append(entry.TargetPropertyType.IsValueType ? "" : "?").Append(" __assigned = (__value) ?? ").Append(tnvLiteral).AppendLine(";");
                 valueExpr = "__assigned";
             }
+            EmitLayoutGuard(sb, indent, entry, dp, valueExpr);
             sb.Append(indent).AppendLine("try");
             sb.Append(indent).AppendLine("{");
             sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(valueExpr).AppendLine(entry.TargetPropertyType.IsValueType ? ";" : "!;");

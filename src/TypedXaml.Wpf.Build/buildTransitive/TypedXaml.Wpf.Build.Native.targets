@@ -219,6 +219,12 @@
       <TypedXamlReuseCompilerProcess Condition="'$(TypedXamlReuseCompilerProcess)' == ''">false</TypedXamlReuseCompilerProcess>
       <TypedXamlReadyToRun Condition="'$(TypedXamlReadyToRun)' == ''">true</TypedXamlReadyToRun>
     </PropertyGroup>
+    <!-- Resolve opt-in after Directory.Build.targets. WPF temporary projects inherit parent defines. -->
+    <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlBatchWorkerText)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_BATCH_WORKER_TEXT($|[;,\s])'))">
+      <DefineConstants>$(DefineConstants);TYPEDXAML_WPF_BATCH_WORKER_TEXT</DefineConstants>
+    </PropertyGroup>
+    <Error Code="TX0304" Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlBatchWorkerText)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_BATCH_WORKER_TEXT($|[;,\s])'))"
+           Text="TypedXamlBatchWorkerText could not set its compiler symbol. Set DefineConstants in the project instead of locking it on the command line." />
   </Target>
 
   <Target Name="_TypedXamlValidateOptions" BeforeTargets="PrepareForBuild;_WxsgSelectNativeXaml;_WxsgSelectNativeDesignTimeXaml"

@@ -8,7 +8,11 @@
   throwing. Avoid a second read on successful single-property edits.
 - Skip unrelated worker notifications in direct bindings with up to eight
   distinct property names, including shared nested paths. Reuse the dispatcher
-  callback while delivering every matching event in order.
+  callback while delivering every matching event in order by default.
+- Try `TypedXamlBatchWorkerText` to combine pending worker updates for
+  simple one-way direct text displays. This experimental option is off by default.
+- Skip equal local `Visibility`, `Width` and `Height` writes on eligible
+  one-way direct bindings. Preserve WPF animations, coercion and local precedence.
 - Preserve the latest read and pending edit when a getter, fallback, or
   change handler replaces the model during a refresh.
 - Reduce allocations when validation messages refresh.

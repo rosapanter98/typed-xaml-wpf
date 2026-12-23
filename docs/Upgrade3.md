@@ -88,6 +88,35 @@ when rolling back. Restore the previous CLI version if you updated it.
 
 An edit that waits for `Debounce` is written to its own model if the view closes or its data context changes first.
 
+### Batch worker text updates in 3.2 (experimental)
+
+For dashboards where only the latest value matters, opt in per project.
+Leave this off if every read or its order relative to other dispatcher
+callbacks matters.
+
+```xml
+<PropertyGroup>
+  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+  <TypedXamlBatchWorkerText>true</TypedXamlBatchWorkerText>
+</PropertyGroup>
+```
+
+```xml
+<TextBlock Text="{tx:Bind Borrower, Mode=OneWay}" />
+```
+
+While one refresh is queued, further worker notifications for the same
+property share that refresh. The UI thread reads the current value when the
+callback runs. This can skip intermediate getter calls even across unrelated
+dispatcher callbacks. It does not change what other model subscribers receive.
+
+Only direct listeners observing a single property for one-way
+`TextBlock.Text` displays qualify. Nested paths, expressions, editors and
+mixed listeners keep ordinary delivery. UI-thread notifications still run
+immediately. Wildcards and custom event arguments get their own deliveries.
+Remove `TypedXamlBatchWorkerText` or set it to `false` and rebuild to restore
+one callback per matching event.
+
 ### Select by nullable value in 3.2
 
 With both direct binding options enabled, the compiler can handle a

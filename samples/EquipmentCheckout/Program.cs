@@ -83,6 +83,11 @@ internal static class Program
             Validation32Probe.Measure();
             return 0;
         }
+        if (args is ["--benchmark-layout"])
+        {
+            LayoutProbe.Run();
+            return 0;
+        }
         if (args is ["--benchmark-worker-paths"])
         {
             SharedPathProbe.MeasureWorker();

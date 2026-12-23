@@ -84,6 +84,22 @@ per case. Compare the same validation settings. The opt-out editor deliberately
 has no native error display. Both probes use hidden windows, exclude warmup
 and report elapsed milliseconds and bytes allocated on the UI thread.
 
+### Measure layout and worker text
+
+In a 3.2 Release verification build with direct bindings enabled, run
+`dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-layout`.
+Repeat with `-p:TypedXamlBatchWorkerText=true` on the build command to try
+[worker text batching](../../docs/Upgrade3.md#batch-worker-text-updates-in-32-experimental).
+
+The hidden view refreshes unchanged and alternating visibility and width
+values. The probe checks local value replacements separately from timing,
+then counts dirty layouts and actual measure and arrange passes. The text
+test holds the UI thread until a worker finishes 1,024 notifications and
+checks the final label. This measures a backlog. Live producers may see
+several refreshes while the UI drains their updates. A separate untimed
+check lets two producers publish while the UI drains and verifies the
+last value after both finish.
+
 ### Compare worker notifications
 
 Run this in a Release verification build. Compare the same sources with

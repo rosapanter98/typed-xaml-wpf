@@ -24,7 +24,7 @@ internal static class XamlFormProperties
         var capability = property switch
         {
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
-            "Column.Summary" => "_TypedXamlSupportsGrid35",
+            "Column.Summary" or "Form.IsDirty" => "_TypedXamlSupportsGrid35",
             "Column.Sort" or "Column.Searchable" or "Column.Filter" or "Column.ClipboardContentBinding" or "DataGrid.ShowValidation" or "DataGrid.RememberLayout" => "_TypedXamlSupportsGrid34",
             "Column.Editable" => "_TypedXamlSupportsEditableColumns",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
@@ -78,6 +78,7 @@ internal static class XamlFormProperties
         "Column.Filter" => "Bind a value on the grid view model to filter this string, enum, Boolean, scalar, or key-backed lookup column. A row must match every active filter.",
         "Column.ClipboardContentBinding" => "Override the binding used when copying cells from this column to the clipboard. Lookup and Format columns copy displayed or formatted text automatically.",
         "Column.Summary" => "Display a live column aggregate below the header: Count, Sum, Avg, Average, Min, or Max. Formats with Format and cannot be combined with HeaderTemplate.",
+        "Form.IsDirty" => "Automatically track whether any input inside this form differs from its initial snapshot. Bind to a writable Boolean property; setting it back to false resets the baseline.",
         "Column.Editable" when !grid34 => "Set True to edit a writable string, number or Boolean property on the row. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Editable" => "Infer an editor for a writable row path, including enums, dates and times. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Lookup" when !grid34 => "Use a collection from {StaticResource ...} as choices for a WPF combo box column. Editing is enabled by default.",

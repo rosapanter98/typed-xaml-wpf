@@ -144,11 +144,14 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 global::System.Windows.DependencyPropertyChangedEventArgs args)
             {
                 var list = (global::System.Windows.Controls.ItemsControl)target;
-                if (list.GetValue(QueryStateProperty) is QueryState previous) previous.Detach();
+                var hadPrevious = list.GetValue(QueryStateProperty) is QueryState previous;
+                if (hadPrevious) ((QueryState)list.GetValue(QueryStateProperty)).Detach();
                 var plan = GetQueryPlan(list);
                 if (plan < 0)
                 {
                     list.ClearValue(QueryStateProperty);
+                    if (hadPrevious)
+                        list.SetCurrentValue(global::System.Windows.Controls.ItemsControl.ItemsSourceProperty, GetQuerySource(list));
                     return;
                 }
                 var source = GetQuerySource(list);

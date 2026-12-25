@@ -76,6 +76,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     private const string FormTextReadOnly = "Form.IsTextReadOnly";
     private const string FormerFormReadOnly = "Form.IsReadOnly";
+    private const string FormIsDirty = "Form.IsDirty";
 
     internal static bool IsControlBehavior(string xmlNamespace, string name) =>
         WpfXmlNamespaces.IsTypedXaml(xmlNamespace) &&
@@ -83,7 +84,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             or "ComboBox.Label" or "ComboBox.ShowValidation" or "ComboBox.Required"
             or "DatePicker.Label" or "DatePicker.ShowValidation" or "DatePicker.Required"
             or "Button.Shortcut" or "MenuItem.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" or "Form.ValidationSummary"
-            or "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
+            or "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly or FormIsDirty
             or "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.SortBy" or "Items.GroupBy"
             or "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering"
             or "Items.Loading" or "Items.LoadingText" or "Image.Phase"
@@ -130,13 +131,24 @@ internal sealed partial class WpfNativeMarkupRewriter
             return;
         }
         var form = name == FormTextReadOnly;
+        var formDirty = name == FormIsDirty;
         if (!context.Document.IsClassBacked || assignment.Condition is not null || host is null ||
             !(form ? WpfExpressionBinding.IsFormContainer(host, context.Compilation) ||
+                Is("System.Windows.Controls", "UserControl") || Is("System.Windows", "Window") :
+              formDirty ? WpfExpressionBinding.IsFormContainer(host, context.Compilation) ||
+                Is("System.Windows.Controls", "ScrollViewer") ||
                 Is("System.Windows.Controls", "UserControl") || Is("System.Windows", "Window") :
                 control == "DataGrid" ? WpfDataGridRowType.IsGrid(host, context) :
                 Is(control == "Window" ? "System.Windows" : "System.Windows.Controls", control)))
         {
-            Fail("requires a WPF " + (form ? "form container" : control) + " in a class-backed view.");
+            Fail("requires a WPF " + (form || formDirty ? "form container" : control) + " in a class-backed view.");
+            return;
+        }
+
+        if (formDirty && IsDesignerPreview)
+        {
+            if (attributes.TryGetValue((assignment.Line, assignment.Column), out var preview) && preview.Length == 1)
+                preview[0].Remove();
             return;
         }
 
@@ -313,6 +325,60 @@ internal sealed partial class WpfNativeMarkupRewriter
                     return;
                 }
                 behaviors |= WpfControlBehavior.EmptyTemplate;
+                break;
+            case FormIsDirty:
+                if (!parser.TryParseMarkupExtension(value, out var dirtyMarkup) ||
+                    !WpfCompiledBinding.IsDirectMarker(value, context))
+                {
+                    Fail("requires a {Bind <boolProperty>} binding to a writable Boolean property.");
+                    return;
+                }
+                if (dirtyMarkup.NamedArguments.Keys.Any(key => key is not ("Mode" or "Path")))
+                {
+                    Fail("expects a direct property path targeting a writable Boolean property.");
+                    return;
+                }
+                if (dirtyMarkup.NamedArguments.TryGetValue("Mode", out var dirtyMode))
+                {
+                    var mode = XamlQuotedValueSemantics.TrimAndUnquote(dirtyMode).Trim();
+                    if (mode is not ("TwoWay" or "Default"))
+                    {
+                        Fail("requires a TwoWay binding to a writable Boolean property.");
+                        return;
+                    }
+                }
+                var dirtyContext = context.NativeBindingDefaults.Mode == "TwoWay"
+                    ? context
+                    : new BindingContext(
+                        context.Document, context.Compilation, context.XmlnsMap, context.Diagnostics,
+                        context.StrictMode, context.CSharpExpressionsEnabled, context.ImplicitCSharpExpressionsEnabled,
+                        context.DataType, context.MissingTypeReason, context.XmlNamespaces,
+                        context.CompiledBindingsAllowed, context.NativeTemplateFactoryOwner, context.ValidationSession,
+                        context.NativeElementNames, context.NativeBindingArguments, context.NativeStockBindings,
+                        context.NativePathQuery, context.RecordMissingBindingMember, context.SharedDescriptors,
+                        context.RecordAttributeValueSpan, ("TwoWay", context.NativeBindingDefaults.UpdateSourceTrigger),
+                        context.ImplicitExtensions, context.RecordRefresh);
+                var dirtyDiagnosticsBefore = context.Diagnostics.Count;
+                WpfCompiledBinding.BoundValueType? dirtySource = null;
+                WpfCompiledBinding.BindControlTarget(dirtyMarkup, assignment, host, "SelectedItem", dirtyContext,
+                    out var dirtyExpression, out var dirtyBindingKind, result => dirtySource = result);
+                if (dirtySource is not { } boundDirty)
+                {
+                    if (context.Diagnostics.Count == dirtyDiagnosticsBefore)
+                        Fail("requires a writable Boolean property.");
+                    return;
+                }
+                if (boundDirty.Type.SpecialType != SpecialType.System_Boolean)
+                {
+                    Fail("requires a writable Boolean property.");
+                    return;
+                }
+                bindings.Add(new ResolvedPropertyAssignment("IsDirty", dirtyExpression, null, null,
+                    assignment.Line, assignment.Column,
+                    ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
+                    FrameworkPayload: new ResolvedFrameworkPropertyPayload("WPF", null, null,
+                        BindingKind: dirtyBindingKind)));
+                behaviors |= WpfControlBehavior.FormDirty;
                 break;
             case "Items.Loading":
             case FormTextReadOnly:

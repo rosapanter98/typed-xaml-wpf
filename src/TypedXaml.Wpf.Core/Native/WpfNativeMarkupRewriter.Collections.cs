@@ -280,6 +280,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             markup.NamedArguments.Keys.All(k => k is "Path" or "Mode"))
         {
             WpfCompiledBinding.BoundValueType? source = null;
+            var diagnosticsBefore = context.Diagnostics.Count;
             WpfCompiledBinding.BindControlTarget(markup, search, host, "Search", context,
                 out var expression, out var bindingKind, result => source = result);
             if (source is { } bound && AcceptsFilterSourceType(bound, expectedType, context.Compilation))
@@ -294,6 +295,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
                 return true;
             }
+            if (source is null && context.Diagnostics.Count > diagnosticsBefore)
+                return false;
         }
         var expected = expectedType is null || expectedType.SpecialType == SpecialType.System_String
             ? "a string"

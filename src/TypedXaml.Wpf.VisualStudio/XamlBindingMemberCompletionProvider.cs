@@ -203,10 +203,12 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     {
         var end = 0;
         while (end < head.Length && !char.IsWhiteSpace(head[end])) end++;
-        if (end == 0 || end == head.Length) return false;
+        if (end == 0) return false;
+        if (end == head.Length && (typedCharacter || !head.StartsWith("=", StringComparison.Ordinal) || head.Length <= 1)) return false;
         var colon = head.IndexOf(':', 0, end);
         if (colon == 0) return false;
         var kind = head.Substring(colon + 1, end - colon - 1);
+        if (!typedCharacter && colon < 0 && kind.Length > 1 && kind[0] == '=') kind = "=";
         // Explicit List Members only. Native parsing verifies the Image and its phase directive
         // even if Phase appears after the caret.
         if (kind == "Binding" && attribute is not null && !typedCharacter &&

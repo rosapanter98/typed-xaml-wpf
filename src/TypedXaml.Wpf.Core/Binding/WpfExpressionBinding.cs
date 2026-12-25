@@ -54,15 +54,20 @@ internal static class WpfExpressionBinding
         internal string? ExpressionCode { get; set; }
         internal ITypeSymbol? ResultType { get; set; }
         internal ImmutableArray<string> ObservedRootProperties { get; set; } = ImmutableArray<string>.Empty;
+        internal bool UsesCulture { get; set; }
+        internal bool FollowsLanguage { get; set; }
     }
 
     internal static bool TryAnalyzeForDirectBinding(XamlPropertyAssignment assignment, ITypeSymbol targetType,
         BindingContext context, out string expressionCode, out ITypeSymbol? resultType,
-        out ImmutableArray<string> observedRootProperties)
+        out ImmutableArray<string> observedRootProperties,
+        out bool usesCulture, out bool followsLanguage)
     {
         expressionCode = string.Empty;
         resultType = null;
         observedRootProperties = ImmutableArray<string>.Empty;
+        usesCulture = false;
+        followsLanguage = false;
         var savedDiagnostics = context.Diagnostics.Count;
         var capture = new DirectExpressionCapture();
         TryBind(assignment, targetType, context, out _, directCapture: capture);
@@ -77,6 +82,8 @@ internal static class WpfExpressionBinding
         expressionCode = capture.ExpressionCode;
         resultType = capture.ResultType;
         observedRootProperties = capture.ObservedRootProperties;
+        usesCulture = capture.UsesCulture;
+        followsLanguage = capture.FollowsLanguage;
         return true;
     }
 
@@ -463,9 +470,17 @@ internal static class WpfExpressionBinding
             }
             if (rootProps.Count == 0)
                 return false;
-            directCapture.ExpressionCode = rewritten.ToString();
+            var coreExpression = resultSyntax is ParenthesizedExpressionSyntax paren ? paren.Expression : resultSyntax;
+            var interpolationRewriter = new DirectInterpolationRewriter(
+                semanticModel,
+                SupportsZeroBoxingInterpolatedStringCreate(context.Compilation),
+                parseOptions);
+            var directExpression = (ExpressionSyntax)interpolationRewriter.Visit(coreExpression)!;
+            directCapture.ExpressionCode = directExpression.ToString();
             directCapture.ResultType = resultType;
             directCapture.ObservedRootProperties = rootProps.ToImmutable();
+            directCapture.UsesCulture = interpolationRewriter.UsesCulture;
+            directCapture.FollowsLanguage = interpolationRewriter.FollowsLanguage;
             return true;
         }
 
@@ -558,6 +573,95 @@ internal static class WpfExpressionBinding
                 .Append(", ").Append(CodeGenUtilities.EscapeStringLiteral(sourceName))
                 .Append(", ").Append(CodeGenUtilities.EscapeStringLiteral(type))
                 .Append(", ").Append(authored.TraceLiteral).AppendLine(");");
+        }
+    }
+
+    private static bool SupportsZeroBoxingInterpolatedStringCreate(Compilation compilation)
+    {
+        if (compilation.SyntaxTrees.FirstOrDefault()?.Options is CSharpParseOptions { LanguageVersion: var version } &&
+            version != LanguageVersion.Default && version < LanguageVersion.CSharp10)
+            return false;
+        var handlerType = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.DefaultInterpolatedStringHandler");
+        var formatProviderType = compilation.GetTypeByMetadataName("System.IFormatProvider");
+        if (handlerType is null || formatProviderType is null) return false;
+        var stringType = compilation.GetSpecialType(SpecialType.System_String);
+        return stringType.GetMembers("Create").OfType<IMethodSymbol>().Any(m =>
+            m.IsStatic && m.DeclaredAccessibility == Accessibility.Public &&
+            m.Parameters.Length == 2 &&
+            SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, formatProviderType) &&
+            SymbolEqualityComparer.Default.Equals(m.Parameters[1].Type, handlerType));
+    }
+
+    private sealed class DirectInterpolationRewriter(
+        SemanticModel semanticModel,
+        bool useStringCreate,
+        CSharpParseOptions? parseOptions) : CSharpSyntaxRewriter
+    {
+        public bool UsesCulture { get; private set; }
+        public bool FollowsLanguage { get; private set; }
+
+        public override SyntaxNode VisitInterpolatedStringExpression(InterpolatedStringExpressionSyntax node)
+        {
+            var nodeUsesCulture = false;
+            var nodeFollowsLanguage = false;
+            foreach (var interpolation in node.Contents.OfType<InterpolationSyntax>())
+            {
+                var type = semanticModel.GetTypeInfo(interpolation.Expression).Type;
+                var unwrapped = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+                    ? nullable.TypeArguments[0]
+                    : type;
+                var hasFormat = interpolation.FormatClause is not null;
+                if (hasFormat && unwrapped?.SpecialType != SpecialType.System_String)
+                {
+                    nodeUsesCulture = true;
+                    nodeFollowsLanguage = true;
+                }
+                else if (IsLanguageSensitiveType(unwrapped))
+                {
+                    nodeUsesCulture = true;
+                    nodeFollowsLanguage = true;
+                }
+                else if (unwrapped is null ||
+                    unwrapped.SpecialType is not (SpecialType.System_String or SpecialType.System_Char or SpecialType.System_Boolean or
+                        SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64) &&
+                    unwrapped.TypeKind != TypeKind.Enum)
+                {
+                    nodeUsesCulture = true;
+                }
+            }
+
+            var visited = (InterpolatedStringExpressionSyntax)base.VisitInterpolatedStringExpression(node)!;
+            if (!nodeUsesCulture)
+                return visited;
+
+            UsesCulture = true;
+            if (nodeFollowsLanguage)
+                FollowsLanguage = true;
+
+            var core = visited.WithoutTrivia().ToFullString();
+            var wrapped = useStringCreate
+                ? "string.Create(__culture, " + core + ")"
+                : "((global::System.FormattableString)" + core + ").ToString(__culture)";
+            return SyntaxFactory.ParseExpression(wrapped, options: parseOptions).WithTriviaFrom(node);
+        }
+
+        private static bool IsLanguageSensitiveType(ITypeSymbol? type)
+        {
+            if (type is null) return true;
+            if (type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or
+                SpecialType.System_DateTime or SpecialType.System_Object)
+                return true;
+            if (type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true },
+                Name: "DateTimeOffset" or "DateOnly" or "TimeOnly" or "TimeSpan" })
+                return true;
+            if (type.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or
+                SpecialType.System_Int16 or SpecialType.System_UInt16 or
+                SpecialType.System_Int32 or SpecialType.System_UInt32 or
+                SpecialType.System_Int64 or SpecialType.System_UInt64 or
+                SpecialType.System_Boolean or SpecialType.System_String or SpecialType.System_Char ||
+                type.TypeKind == TypeKind.Enum)
+                return false;
+            return type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormattable");
         }
     }
 

@@ -12,7 +12,7 @@ internal enum WpfControlBehavior
     EmptyText = 65536, ShowBusy = 131072, StackBelow = 262144, Shortcut = 524288,
     MinColumnWidth = 1048576, ValidationSummary = 2097152, FocusFirstError = 4194304,
     CollectionQuery = 8388608, Loading = 16777216, LoadingText = 33554432, ImagePhase = 67108864,
-    ControlsFormFocus = 1 << 27, RememberLayout = 1 << 28
+    ControlsFormFocus = 1 << 27, RememberLayout = 1 << 28, FormDirty = 1 << 29
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter
@@ -67,6 +67,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{(emptyTemplate ? Property("EmptyTemplate", "ItemsControl", "global::System.Windows.DataTemplate", "null", "OnOverlayChanged") : "")}}
             {{(selectAllOnFocus ? Property("SelectAllOnFocus", "TextBox", "bool", "false", "OnSelectionChanged") : "")}}
             {{((features & WpfControlBehavior.FormReadOnly) != 0 ? EmitReadOnly(attachedOwner) : "")}}
+            {{((features & WpfControlBehavior.FormDirty) != 0 ? EmitFormDirty(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.Submit) != 0 ? EmitSubmit(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.SelectedItems) != 0 ? EmitSelectedItems(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.ClearButton) != 0 ? EmitClearButton(attachedOwner) : "")}}

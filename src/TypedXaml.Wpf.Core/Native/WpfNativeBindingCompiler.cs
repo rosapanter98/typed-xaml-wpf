@@ -438,7 +438,7 @@ public sealed class WpfNativeBindingCompiler
         if (pathQuery is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (directPlanner is not null && pathQuery.Explanations is { } queryExplanations && !HasErrors(diagnostics))
+            if (directPlanner is not null && pathQuery.Explanations is { } queryExplanations)
                 queryExplanations.AddRange(WpfBindingExplanation.Describe(directPlanner, bindings, input.Text, flow));
             return null;
         }

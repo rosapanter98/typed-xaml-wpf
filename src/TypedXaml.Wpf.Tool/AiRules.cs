@@ -24,7 +24,7 @@ internal static class AiRules
         - `<Grid Rows="Auto,*" Columns="*,Auto" Spacing="10">` and child `Row="1" Column="0" Grid.ColumnSpan="2"`.
         - `<StackPanel Spacing="8">` and `<WrapPanel Spacing="8">`.
         - `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*` + optional `Transition="150ms"` (compiles to native WPF `Style.Triggers` + `CubicEase` animations).
-        - `Shortcut="Ctrl+S"` on `Button` / `MenuItem`; `Placeholder="..."` and `Submit="{Call ...}"` on `TextBox`.
+        - `Shortcut="Ctrl+S"` on `Button` / `MenuItem`; `Placeholder="..."` and `Submit="{Call ...}"` on `TextBox`; `tx:Form.IsDirty="{Bind IsDirty}"` on a form container to automatically track dirty input state and reset the baseline when set back to `false`.
 
         ## DataGrid Columns, Editing, Lookups & Layout (3.4 - 3.5)
         - `<DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False" Virtualize="True" Search="{Bind Search}" RememberLayout="App.Loans" ShowValidation="True">`. With shorthand disabled, use `tx:DataGrid.RememberLayout`, `tx:DataGrid.ShowValidation`, `tx:Items.Search`, `tx:Items.Virtualize`, and `<tx:Column>`.

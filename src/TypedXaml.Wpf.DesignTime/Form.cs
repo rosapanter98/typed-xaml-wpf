@@ -31,4 +31,20 @@ public static class Form
 
     /// <summary>Stores the option for the editor.</summary>
     public static void SetIsTextReadOnly(FrameworkElement element, bool value) => element.SetValue(IsTextReadOnlyProperty, value);
+
+    /// <summary>Identifies the automatic dirty-tracking state for a form container.</summary>
+    public static readonly DependencyProperty IsDirtyProperty =
+        DependencyProperty.RegisterAttached("IsDirty", typeof(bool), typeof(Form));
+
+    /// <summary>Gets whether any tracked editor in the form has been modified.</summary>
+    [AttachedPropertyBrowsableForType(typeof(Panel))]
+    [AttachedPropertyBrowsableForType(typeof(Border))]
+    [AttachedPropertyBrowsableForType(typeof(GroupBox))]
+    [AttachedPropertyBrowsableForType(typeof(ScrollViewer))]
+    [AttachedPropertyBrowsableForType(typeof(UserControl))]
+    [AttachedPropertyBrowsableForType(typeof(System.Windows.Window))]
+    public static bool GetIsDirty(FrameworkElement element) => (bool)element.GetValue(IsDirtyProperty);
+
+    /// <summary>Sets the dirty state for the form container.</summary>
+    public static void SetIsDirty(FrameworkElement element, bool value) => element.SetValue(IsDirtyProperty, value);
 }

@@ -992,7 +992,9 @@ internal static partial class WpfNativeDirectBindingEmitter
     private static bool FollowsLanguage(WpfNativeDirectBindingPlanner.DirectEntry entry)
     {
         if (entry.FormatNumber) return true;
-        if (entry.OneTime || entry.TargetPropertyType.SpecialType != SpecialType.System_String || !IsFrameworkElementOrContent(entry.TargetOwnerType)) return false;
+        if (entry.OneTime || !IsFrameworkElementOrContent(entry.TargetOwnerType)) return false;
+        if (entry.ExpressionFollowsLanguage) return true;
+        if (entry.TargetPropertyType.SpecialType != SpecialType.System_String) return false;
         var type = entry.IsExpression ? entry.ExpressionResultType : entry.Steps[entry.Steps.Length - 1].PropertyType;
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) type = nullable.TypeArguments[0];
         return entry.StringFormat is not null && type?.SpecialType != SpecialType.System_String ||
@@ -1690,6 +1692,8 @@ internal static partial class WpfNativeDirectBindingEmitter
         if (entry.IsExpression)
         {
             sb.Append(indent).AppendLine("var __context = __src;");
+            if (entry.ExpressionUsesCulture)
+                sb.Append(indent).Append("var __culture = ").Append(cultureExpr).AppendLine(";");
             var expr = "(" + entry.ExpressionCode + ")";
             var exprTargetType = entry.TargetPropertyType.SpecialType == SpecialType.System_String
                 ? "string"
@@ -1812,7 +1816,12 @@ internal static partial class WpfNativeDirectBindingEmitter
             var leafCanBeNull = !leafType.IsValueType ||
                 leafType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
             var valueExpr = "__value";
-            if (leafCanBeNull && entry.TargetNullValue is { } tnv &&
+            if (entry.BoolToVisibility)
+            {
+                sb.Append(indent).AppendLine("var __vis = __value ? global::System.Windows.Visibility.Visible : global::System.Windows.Visibility.Collapsed;");
+                valueExpr = "__vis";
+            }
+            else if (leafCanBeNull && entry.TargetNullValue is { } tnv &&
                 WpfNativeDirectBindingPlanner.TryFormatTypedLiteral(tnv, entry.TargetPropertyType, out var tnvLiteral))
             {
                 var targetTypeName = entry.TargetPropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);

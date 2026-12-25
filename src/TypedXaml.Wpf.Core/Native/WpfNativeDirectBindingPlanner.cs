@@ -74,7 +74,10 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         ImmutableArray<string> ExpressionObservedProperties = default,
         bool FormatNumber = false,
         string? NamedSource = null,
-        bool ReadLength = false)
+        bool ReadLength = false,
+        bool ExpressionUsesCulture = false,
+        bool ExpressionFollowsLanguage = false,
+        bool BoolToVisibility = false)
     {
         internal bool IsExpression => ExpressionCode is not null;
     }
@@ -275,6 +278,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             return Reject("notify-data-errors", "WPF listens for INotifyDataErrorInfo changes and associates Validation.Errors with the target binding.");
 
         var formatNumber = false;
+        var boolToVisibility = false;
         var twoWayKind = TwoWayKind.None;
         if (effectiveMode == "TwoWay")
         {
@@ -341,7 +345,13 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                  leaf.PropertyType.SpecialType is not (SpecialType.System_String or SpecialType.System_Boolean or
                      SpecialType.System_Int32 or SpecialType.System_Int64)))
                 return Reject("source-format", "WPF formats this source type.");
-            if (!IsDirectlyAssignable(leaf.PropertyType, targetProp.Type, context.Compilation))
+            boolToVisibility = leaf.PropertyType.SpecialType == SpecialType.System_Boolean &&
+                stringFormat is null &&
+                WpfVisibilityBinding.ResolveType(context.Compilation) is { } visibilityType &&
+                SymbolEqualityComparer.Default.Equals(targetProp.Type, visibilityType) &&
+                WpfVisibilityBinding.HasConverter(context.Compilation) &&
+                HasDependencyProperty(targetOwner, targetProp.Name);
+            if (!boolToVisibility && !IsDirectlyAssignable(leaf.PropertyType, targetProp.Type, context.Compilation))
                 return Reject("source-conversion", "The source type needs a WPF type conversion.");
             if (targetProp.Type.SpecialType != SpecialType.System_String)
             {
@@ -371,7 +381,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             StringFormat: stringFormat,
             TargetNullValue: targetNull,
             FallbackValue: fallback,
-            FormatNumber: formatNumber);
+            FormatNumber: formatNumber,
+            BoolToVisibility: boolToVisibility);
 
         if (!RegisterEntry(entry, dataTemplateRoot, sourceType)) return false;
         // Direct paths bypass BindAttribute. Preserve editor references on the same traversal.
@@ -437,7 +448,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             return Reject("list-expression", "A list expression with a selection, search or filter uses WPF.");
 
         if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context,
-                out var expressionCode, out var resultType, out var observedProps) ||
+                out var expressionCode, out var resultType, out var observedProps,
+                out var expressionUsesCulture, out var expressionFollowsLanguage) ||
             resultType is null || resultType.IsRefLikeType || resultType.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
             return Reject("multi-binding", "The expression reads a source that needs a WPF MultiBinding.");
         if (!CanNameElement(element, dataTemplateRoot, context))
@@ -461,7 +473,9 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             FallbackValue: null,
             ExpressionCode: expressionCode,
             ExpressionResultType: resultType,
-            ExpressionObservedProperties: observedProps);
+            ExpressionObservedProperties: observedProps,
+            ExpressionUsesCulture: expressionUsesCulture,
+            ExpressionFollowsLanguage: expressionFollowsLanguage);
 
         return RegisterEntry(entry, dataTemplateRoot, sourceType);
     }
@@ -956,6 +970,17 @@ internal sealed partial class WpfNativeDirectBindingPlanner
     private static bool IsObsoleteError(ISymbol member) =>
         member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute" &&
             a.ConstructorArguments.Length == 2 && a.ConstructorArguments[1].Value is true);
+
+    private static bool HasDependencyProperty(INamedTypeSymbol targetOwner, string propertyName)
+    {
+        var fieldName = propertyName + "Property";
+        for (var owner = targetOwner; owner is not null; owner = owner.BaseType)
+            if (owner.GetMembers(fieldName).OfType<IFieldSymbol>().Any(f => f.IsStatic &&
+                f.DeclaredAccessibility == Accessibility.Public &&
+                f.Type.ToDisplayString() == "System.Windows.DependencyProperty"))
+                return true;
+        return false;
+    }
 
     private static bool IsDirectlyAssignable(ITypeSymbol source, ITypeSymbol target, Compilation compilation)
     {

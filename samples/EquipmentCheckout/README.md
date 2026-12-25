@@ -271,6 +271,58 @@ build. The default becomes six rounds so each launch order runs once.
 `-Variant light` uses native WPF text columns instead. Keep those two
 comparisons separate because the latter creates editors only on demand.
 
+### Compare supplier lookups and enum columns
+
+The 3.4 verification views cover [lookups](Verification/GridLookup34.xaml),
+[editors](Verification/GridEditor34Probe.xaml), [search, sort and validation](Verification/GridQuery34.xaml)
+and [saved layouts](Verification/GridLayout34Probe.xaml). Build this same
+Checkout source twice in separate Release output folders, first with package
+3.3.0 and then with your local 3.4 package. Use `-p:CheckoutIncludeVerification=true`
+and `-p:CheckoutIncludeControls=true` for both builds. The 3.3 comparison
+uses the original supplier resource from the controls example. Keep the same
+binding flags in both builds. Point `$before` and `$after` to the respective
+`EquipmentCheckout.dll` files. The script checks which columns actually ran.
+
+```powershell
+$env:CHECKOUT_GRID_ROWS = '250000'
+$env:CHECKOUT_GRID_STEPS = '128'
+$env:CHECKOUT_STRESS_SEED = '72931'
+./eng/Compare-CheckoutGrid.ps1 -BeforeDll $before -AfterDll $after -Variant lookup -IncludeStock -Pairs 6 -OutputDirectory ./artifacts/lookup
+./eng/Compare-CheckoutGrid.ps1 -BeforeDll $before -AfterDll $after -Variant enum -IncludeStock -Pairs 6 -OutputDirectory ./artifacts/enum
+```
+
+The lookup replay has a key, a whole supplier and a read-only key column.
+The 3.3 grid reads its choices from a static resource. The 3.4 grid binds to
+the view model. Stock WPF uses native `DataGridComboBoxColumn` instances.
+The enum replay uses a single status column. It compares the
+[3.3 resource](Verification/GridStatusResource.xaml) with the inferred 3.4
+editor and a stock WPF combo box column. It also checks that the 3.4 grid
+uses a text label outside edit mode.
+
+Both replays scroll, change 16 visible rows per step and commit a selection
+every fourth step. They check the labels, stored value and number of realized
+rows. Use `-Variant light` for the worker and layout measurements below.
+
+On a .NET 11 Windows development machine, six rounds of the replay above
+gave these medians. An update changes 16 visible rows. Bytes are mean
+UI-thread allocations per update, converted to KiB.
+
+| Workload | Stock WPF | 3.3.0 | 3.4 development |
+| --- | ---: | ---: | ---: |
+| Enum update | 2.95 ms | 2.85 ms | 1.14 ms |
+| Enum allocations | 292 KiB | 293 KiB | 156 KiB |
+| Supplier update | 4.63 ms | 4.72 ms | 3.96 ms |
+| Supplier allocations | 782 KiB | 786 KiB | 492 KiB |
+| Supplier enter edit | 1.57 ms | 1.63 ms | 1.86 ms |
+| Supplier full edit | 4.39 ms | 4.70 ms | 4.40 ms |
+
+The two Typed XAML builds enabled direct and two-way direct bindings.
+The display cells in 3.4 use text until editing starts. Opening a supplier
+editor costs more in this run, while committing the selection costs less.
+These timings include layout and dispatcher work and exclude GPU presentation.
+
+### Measure updates from a worker
+
 For updates posted from another thread, set `$env:CHECKOUT_GRID_WORKER = '1'`
 before the comparison. Build both packages against the same version of the
 probe. After the normal replay, the producer changes two properties on 16

@@ -1,9 +1,17 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TypedXaml.Wpf.Tool;
 
 internal static partial class Program
 {
+    private sealed record ExpandedTarget(
+        string framework,
+        string xaml,
+        string? generatedCSharp,
+        string? sharedCSharp,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? hotReloadCSharp = null);
+
     private static async Task ExpandAsync(string file, string? projectOption, string scratch, bool json,
         CancellationToken token)
     {
@@ -42,14 +50,13 @@ internal static partial class Program
             var xaml = ReadSourceDocument(page.PreparedPath).Text;
             if (!page.Provenance.MatchesSnapshots(original.Text, xaml))
                 throw new InvalidDataException("The compiled XAML differs from the requested snapshot. Run expand again.");
-            return new
-            {
-                framework = export.Framework,
+            return new ExpandedTarget(
+                export.Framework,
                 xaml,
-                generatedCSharp = page.GeneratedSource is { } source ? ReadSourceDocument(source).Text : null,
-                sharedCSharp = export.SharedSource is { } shared && page.GeneratedSource is not null
-                    ? ReadSourceDocument(shared).Text : null
-            };
+                page.GeneratedSource is { } source ? ReadSourceDocument(source).Text : null,
+                export.SharedSource is { } shared && page.GeneratedSource is not null
+                    ? ReadSourceDocument(shared).Text : null,
+                export.HotReloadSource is { } hotReload ? ReadSourceDocument(hotReload).Text : null);
         }).ToArray();
         if (!ReadSourceBytes(file).AsSpan().SequenceEqual(original.Bytes))
             throw new InvalidDataException("The XAML changed during expansion. Run expand again.");
@@ -66,6 +73,8 @@ internal static partial class Program
                 Console.WriteLine($"\n// Generated bindings\n{target.generatedCSharp}");
             if (target.sharedCSharp is not null)
                 Console.WriteLine($"\n// Shared project helpers\n{target.sharedCSharp}");
+            if (target.hotReloadCSharp is not null)
+                Console.WriteLine($"\n// Hot reload support\n{target.hotReloadCSharp}");
         }
     }
 

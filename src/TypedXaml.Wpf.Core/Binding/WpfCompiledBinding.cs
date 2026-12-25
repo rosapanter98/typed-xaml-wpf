@@ -135,12 +135,20 @@ internal static class WpfCompiledBinding
         }
     }
 
-    private static bool IsEditableColumnType(ITypeSymbol type) =>
-        WpfExpressionPaths.UnwrapNullable(type).SpecialType is
-            SpecialType.System_String or SpecialType.System_Boolean or
+    private static bool IsEditableColumnType(ITypeSymbol type)
+    {
+        var value = WpfExpressionPaths.UnwrapNullable(type);
+        return value.SpecialType is SpecialType.System_String or SpecialType.System_Boolean or
             SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
             SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or
-            SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal;
+            SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal ||
+            value.TypeKind == TypeKind.Enum || IsTemporalColumn(value);
+    }
+
+    internal static bool IsTemporalColumn(ITypeSymbol value) =>
+        value.SpecialType == SpecialType.System_DateTime ||
+        value is { TypeKind: TypeKind.Struct, Name: "DateOnly" or "TimeOnly" or "TimeSpan" or "DateTimeOffset" } &&
+        value.ContainingNamespace.ToDisplayString() == "System" && !value.Locations.Any(location => location.IsInSource);
 
     internal enum ColumnEdit { None, Standard, Lookup, Template }
 
@@ -155,13 +163,17 @@ internal static class WpfCompiledBinding
         var editable = edit != ColumnEdit.None;
         var mode = editable ? "TwoWay" : live ? "OneWay" : "OneTime";
         var parts = name.Split('.');
-        var resolved = TryResolvePath(parts, null, context, live, false, false, mode, false,
-            out var steps, out _, out var error, out var suggestion, out var missingMember, out _, context.NativePathQuery, editableColumn: edit == ColumnEdit.Standard);
+        // A writable path can traverse a getter-only or non-notifying object. WPF
+        // still observes every notifying receiver and rereads the path after editing.
+        var resolved = TryResolvePath(parts, null, context, live && !editable, false, false, mode, false,
+            out var steps, out _, out var error, out var suggestion, out var missingMember, out var pathCompilation,
+            context.NativePathQuery, editableColumn: edit == ColumnEdit.Standard);
         if (resolved && editable)
         {
-            error = edit == ColumnEdit.Standard && !IsEditableColumnType(steps[0].ValueType)
-                ? "Editable columns require a string, Boolean or numeric property. Use Editor or a native WPF column for other types."
-                : GetWriteFailure(context, steps[0], name, mode, null, explicitSource: false, ambientDependencyPath: false);
+            var leaf = steps[steps.Count - 1];
+            error = edit == ColumnEdit.Standard && !IsEditableColumnType(leaf.ValueType)
+                ? "Editable columns require a string, Boolean, number, enum, date or time property. Use Editor or a native WPF column for other types."
+                : GetWriteFailure(context, leaf, name, mode, null, explicitSource: false, ambientDependencyPath: false);
         }
         if (!resolved || error is not null)
         {
@@ -171,14 +183,14 @@ internal static class WpfCompiledBinding
                 query.Members.ExceptWith(query.Members.Where(member => member.StartsWith("@", StringComparison.Ordinal)).ToArray());
             }
             var diagnostic = Report(context, list.Line, list.Column, "Column '" + name + "': " + error);
-            // Only a compact column has its own Bind attribute. The comma-separated
+            // Bind and Lookup carry individual paths. The comma-separated
             // Columns shorthand cannot be edited as a single binding path.
-            if (list.PropertyName == "Bind" && missingMember is { } missing)
+            if (list.PropertyName is "Bind" or "Lookup" && missingMember is { } missing)
             {
                 var start = span.Start;
                 for (var i = 0; i < missing.SegmentIndex; i++) start += parts[i].Length + 1;
                 span = new TextSpan(start, parts[missing.SegmentIndex].Length);
-                if (context.NativePathQuery?.Corrections is { } corrections && suggestion is { } fix &&
+                if (list.PropertyName is "Bind" or "Lookup" && context.NativePathQuery?.Corrections is { } corrections && suggestion is { } fix &&
                     !fix.NewMember.StartsWith("@", StringComparison.Ordinal))
                 {
                     // FindTypoFix prepares the edited page again, including setter and type checks.
@@ -198,7 +210,8 @@ internal static class WpfCompiledBinding
             editable = false;
             mode = live ? "OneWay" : "OneTime";
         }
-        var accessors = new string[steps.Count];
+        var accessors = new List<string>(steps.Count);
+        var segments = new string[steps.Count];
         var position = span.Start;
         for (var i = 0; i < steps.Count; i++)
         {
@@ -206,18 +219,36 @@ internal static class WpfCompiledBinding
             var property = step.Property!;
             context.NativePathQuery?.RecordExpressionProperty?.Invoke(list, new TextSpan(position, parts[i].Length), property);
             position += parts[i].Length + 1;
-            accessors[i] = EmitObservedProperty((INamedTypeSymbol)step.Receiver, property, editable, location, context);
+            if (step.UseName)
+            {
+                segments[i] = property.Name;
+            }
+            else
+            {
+                segments[i] = "(" + accessors.Count.ToString(CultureInfo.InvariantCulture) + ")";
+                accessors.Add(EmitObservedProperty((INamedTypeSymbol)step.Receiver, property,
+                    editable && i == steps.Count - 1, location, context));
+            }
         }
-        type = steps[steps.Count - 1].Property!.Type;
+        type = steps[steps.Count - 1].ValueType;
+        // Lookup compares row and choice properties resolved in separate Roslyn snapshots.
+        if (list.PropertyName is "Bind" or "Lookup" &&
+            WpfValidationTargetTypes.TryMap(type, pathCompilation, context.Compilation, out var mapped))
+            type = mapped;
         // Validate and generate the setter above. Let WPF choose OneWay for TextBlock.Text
         // and TwoWay for TextBox.Text instead of installing a writer on every display cell.
-        if (edit == ColumnEdit.Standard && WpfExpressionPaths.UnwrapNullable(type).SpecialType != SpecialType.System_Boolean)
+        var unwrappedColumnType = WpfExpressionPaths.UnwrapNullable(type);
+        var isSingleSelectEnum = unwrappedColumnType.TypeKind == TypeKind.Enum &&
+            !unwrappedColumnType.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute");
+        if (edit == ColumnEdit.Standard &&
+            unwrappedColumnType.SpecialType != SpecialType.System_Boolean && !isSingleSelectEnum)
             mode = "Default";
-        var format = string.Join(".", Enumerable.Range(0, steps.Count).Select(i => "(" + i.ToString(CultureInfo.InvariantCulture) + ")"));
+        var format = string.Join(".", segments);
+        var pathArgs = accessors.Count == 0 ? "" : ", " + string.Join(", ", accessors);
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode +
-            (edit == ColumnEdit.Standard ? ", ValidatesOnExceptions = true" : "") +
+            (editable ? ", ValidatesOnExceptions = true" : "") +
             (columnFormat is null ? "" : ", StringFormat = " + CodeGenUtilities.EscapeStringLiteral("{0:" + columnFormat + "}")) +
-            ", Path = new global::System.Windows.PropertyPath(\"" + format + "\", " + string.Join(", ", accessors) + ") }";
+            ", Path = new global::System.Windows.PropertyPath(\"" + format + "\"" + pathArgs + ") }";
         return true;
     }
 
@@ -1344,7 +1375,7 @@ internal static class WpfCompiledBinding
         foreach (var property in validation.Model.LookupSymbols(name.SpanStart, receiver).OfType<IPropertySymbol>())
         {
             if (!property.CanBeReferencedByName || !IsSupportedPathProperty(property, allowSetterOnly) ||
-                editableColumn && !IsEditableColumnType(property.Type) ||
+                editableColumn && endpoint && !IsEditableColumnType(property.Type) ||
                 requiresSetter && property.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
                 continue;
 

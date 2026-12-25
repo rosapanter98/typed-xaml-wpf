@@ -6,6 +6,28 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <summary>Describes the row type and read-only column list to the XAML editor.</summary>
 public static class DataGrid
 {
+    /// <summary>Identifies grids that expose validation messages on generated cell editors.</summary>
+    public static readonly DependencyProperty ShowValidationProperty =
+        DependencyProperty.RegisterAttached("ShowValidation", typeof(bool), typeof(DataGrid));
+
+    /// <summary>Gets whether generated editors expose validation messages.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static bool GetShowValidation(WpfDataGrid grid) => (bool)grid.GetValue(ShowValidationProperty);
+
+    /// <summary>Stores the error presentation option for the editor.</summary>
+    public static void SetShowValidation(WpfDataGrid grid, bool value) => grid.SetValue(ShowValidationProperty, value);
+
+    /// <summary>Identifies a grid whose column widths, order and visibility are saved for this user.</summary>
+    public static readonly DependencyProperty RememberLayoutProperty =
+        DependencyProperty.RegisterAttached("RememberLayout", typeof(string), typeof(DataGrid));
+
+    /// <summary>Gets the stable key for this grid layout.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static string? GetRememberLayout(WpfDataGrid grid) => (string?)grid.GetValue(RememberLayoutProperty);
+
+    /// <summary>Stores the layout key for the editor.</summary>
+    public static void SetRememberLayout(WpfDataGrid grid, string? value) => grid.SetValue(RememberLayoutProperty, value);
+
     /// <summary>Identifies the command receiving the double-clicked row.</summary>
     public static readonly DependencyProperty RowDoubleClickProperty =
         DependencyProperty.RegisterAttached("RowDoubleClick", typeof(System.Windows.Input.ICommand), typeof(DataGrid));

@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string]$BeforeDll,
     [Parameter(Mandatory)][string]$AfterDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('compiled','stock','light','native')][string]$Variant = 'compiled',
+    [ValidateSet('compiled','stock','light','native','lookup','enum')][string]$Variant = 'compiled',
     [ValidateRange(1,100)][int]$Pairs = 4,
     [switch]$IncludeStock
 )
@@ -16,13 +16,21 @@ $apps = @{
 }
 if ($apps.Before -eq $apps.After) { throw 'Supply separate build outputs.' }
 $gridNames = @{ compiled = 'GridStressTyped'; stock = 'GridStressStock'; light = 'GridStressLight'; native = 'GridStressNative' }
+$choiceGrid = $Variant -in 'lookup','enum'
 if ($IncludeStock) {
-    if ($Variant -notin 'compiled','light') { throw 'Use -IncludeStock with compiled or light.' }
+    if ($Variant -notin 'compiled','light','lookup','enum') { throw 'Use -IncludeStock with compiled, light, lookup or enum.' }
     if (!$PSBoundParameters.ContainsKey('Pairs')) { $Pairs = 6 }
     $apps.Stock = $apps.After
     $stockVariant = if ($Variant -eq 'light') { 'native' } else { 'stock' }
 }
 $folder = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
+if ($choiceGrid) {
+    $stockVariant = "$Variant-stock"
+    $gridNames[$Variant] = if ($Variant -eq 'enum') { 'GridEnum' } else { 'GridLookup' }
+    $gridNames[$stockVariant] = $gridNames[$Variant] + 'Stock'
+    $routes = @{ Before = 'Resource'; After = 'Bound'; Stock = 'Stock' }
+    if ($Variant -eq 'enum') { $routes.After = 'Inferred' }
+}
 $previous = $env:CHECKOUT_GRID_VARIANT
 $reference = $null
 $referenceBurst = $null
@@ -50,18 +58,44 @@ try {
                 Pair = $pair
                 Build = $side
                 Grid = $run.Grid
+                Rows = $run.Rows
+                Steps = $run.Steps
+                Seed = $run.Seed
                 WeakEventMemory = $run.WeakEventMemory
                 CleanupScheduling = $run.CleanupScheduling
                 SetterMs = $run.Setters.MedianMs
                 PumpMs = $run.UpdatePump.MedianMs
                 UpdateMs = $run.Updates.MedianMs
+                UpdateP95Ms = $run.Updates.P95Ms
                 UpdateBytes = $run.Updates.UiBytesPerBatch
                 BeginMs = $run.BeginEdit.MedianMs
+                BeginBytes = $run.BeginEdit.UiBytesPerBatch
                 CommitMs = $run.Commit.MedianMs
+                CommitBytes = $run.Commit.UiBytesPerBatch
                 EditMs = $run.Edits.MedianMs
+                EditP95Ms = $run.Edits.P95Ms
                 EditBytes = $run.Edits.UiBytesPerBatch
                 PeakRows = $run.PeakRealized
             }
+            if ($choiceGrid) {
+                if ($run.Route -ne $routes[$side]) {
+                    throw "Expected $($routes[$side]) for $side, got '$($run.Route)' in $out. Use the 3.3 resource build before and the 3.4 build after."
+                }
+                if ($run.Scroll.Count -ne $run.Steps -or $run.Updates.Count -ne $run.Steps -or
+                    $run.Edits.Count -ne [Math]::Floor($run.Steps / 4)) {
+                    throw "Expected the $Variant workload in $out."
+                }
+                $measurements.Route = $run.Route
+                $measurements.ScrollMs = $run.Scroll.MedianMs
+                $measurements.ScrollP95Ms = $run.Scroll.P95Ms
+                $measurements.ScrollBytes = $run.Scroll.UiBytesPerBatch
+                foreach ($field in 'WeakEventMemory','CleanupScheduling','SetterMs','PumpMs') { $measurements.Remove($field) }
+                [pscustomobject]$measurements
+                continue
+            }
+            $measurements.NearbyMs = $run.Nearby.MedianMs
+            $measurements.JumpMs = $run.Jump.MedianMs
+            $measurements.UiBytesPerStep = $run.UiBytesPerStep
             if ($env:CHECKOUT_GRID_LAYOUT -eq '1') {
                 $layouts = @($lines | Where-Object { $_ -like 'GRID-LAYOUT *' })
                 if ($layouts.Count -ne 1) { throw "Expected one layout measurement in $out." }

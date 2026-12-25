@@ -5,7 +5,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0 / 3.1 / 3.2)
+        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0 - 3.4)
 
         This WPF project uses `TypedXaml.Wpf` (compile-time checked XAML bindings, zero runtime DLLs).
 
@@ -17,7 +17,7 @@ internal static class AiRules
         - `{tx:Error Prop}` — binds the first validation error message for `Prop`; pair with `{tx:Not HasError(Prop)}` or `Form.FocusFirstError`.
         - `{Call Method(arg), When='CanRun'}` — typed `ICommand` / event call directly to ViewModel methods (`Parent.Method(Item)` inside templates).
         - `Background="{tx:Resource AccentBrush}"` checks a literal key at build time (`TX0227`). Keep the `tx:` prefix and declare `xmlns:tx="urn:typed-xaml"` on the root.
-        - 3.x uses WPF bindings by default. To opt in to generated direct bindings, set `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj` and use `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` for optional `TX0241` coverage reports. Validation and custom converters can require WPF fallback. Supported cases include `OneWay`, `OneTime`, multi-hop paths (with shared path listeners), `{= expr}`, `{Visible}`, `{tx:Not}`, named `TextBox.Text`/`Text.Length` reads, and `DataTemplate`s. Add `<TypedXamlBatchWorkerText>true</TypedXamlBatchWorkerText>` to coalesce bursty worker-thread `TextBlock.Text` updates. Edits stay with WPF unless `<TypedXamlDirectTwoWayBindings>true</TypedXamlDirectTwoWayBindings>` is also set, which covers `TwoWay` (`TextBox` + `Debounce`, `CheckBox`/`ToggleButton`, `Slider`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue` including nullable selections, `DatePicker.SelectedDate`, `Expander.IsExpanded`). WPF handles `Popup.IsOpen`.
+        - 3.x uses WPF bindings by default. To opt in to generated direct bindings, set `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj` and use `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` for optional `TX0241` coverage reports. Validation and custom converters can require WPF fallback. Supported cases include `OneWay`, `OneTime`, multi-hop paths (with shared path listeners), `{= expr}`, `{Visible}`, `{tx:Not}`, named `TextBox.Text`/`Text.Length` reads, and `DataTemplate`s. Add `<TypedXamlBatchWorkerText>true</TypedXamlBatchWorkerText>` to coalesce bursty worker-thread `TextBlock.Text` updates, or `<TypedXamlSharedDispatcherQueue>true</TypedXamlSharedDispatcherQueue>` (3.4) to coalesce cross-thread direct callbacks onto a shared per-dispatcher queue. Edits stay with WPF unless `<TypedXamlDirectTwoWayBindings>true</TypedXamlDirectTwoWayBindings>` is also set, which covers `TwoWay` (`TextBox` + `Debounce`, `CheckBox`/`ToggleButton`, `Slider`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue` including nullable selections, `DatePicker.SelectedDate`, `Expander.IsExpanded`). WPF handles `Popup.IsOpen`.
         - In 3.1 with reporting enabled, use `dotnet typed-xaml fix MyApp.csproj --json` to inspect `build.diagnostics` for the source range, `engine`, `reasonCode` and optional `suggestion` of each binding. A WPF decision can preserve selection or validation and requires no repair.
 
         ## Layout, Forms & Inline State Setters
@@ -25,6 +25,11 @@ internal static class AiRules
         - `<StackPanel Spacing="8">` and `<WrapPanel Spacing="8">`.
         - `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*` + optional `Transition="150ms"` (compiles to native WPF `Style.Triggers` + `CubicEase` animations).
         - `Shortcut="Ctrl+S"` on `Button` / `MenuItem`; `Placeholder="..."` and `Submit="{Call ...}"` on `TextBox`.
+
+        ## DataGrid Columns, Editing, Lookups & Layout (3.4)
+        - `<DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False" Virtualize="True" Search="{Bind Search}" RememberLayout="App.Loans" ShowValidation="True">`. With shorthand disabled, use `tx:DataGrid.RememberLayout`, `tx:DataGrid.ShowValidation`, `tx:Items.Search`, `tx:Items.Virtualize`, and `<tx:Column>`.
+        - `<Column Bind="RowProp" Editable="True" Format="yyyy-MM-dd" Sort="Ascending" Searchable="True" Filter="{Bind PropFilter}" AutoHeader="True" />` — compile-time checks row, view-model, and lookup scopes. Supports automatic enum, `DateOnly`/`DateTime`/`DateTimeOffset`/`TimeOnly`/`TimeSpan`, and nested-path (`Address.City`) editors, plus custom `Editor="{StaticResource MyEditor}"`.
+        - Lookup columns: `<Column Bind="SupplierId" Lookup="{Bind Suppliers}" SelectedValuePath="Id" DisplayMemberPath="Name" />` (or `Lookup="{StaticResource ...}"`, omitting `SelectedValuePath` to bind whole items).
 
         ## Control Flow (Zero Runtime DLLs)
         - `<tx:If When="{Bind Flag}"><Main/><tx:Else><Fallback/></tx:Else></tx:If>` or `tx:Load="{Bind Flag}"` on a visual child. The subtree is recreated on each load.

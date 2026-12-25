@@ -763,6 +763,7 @@ public sealed class WpfNativeBindingCompiler
             markupBindings.ToImmutable(), support, includeLocalSupport: sharedDescriptors is null,
             includeOwningViewSource: owningViewBindings.HasBindings, exposeRunning: nativeMarkup.ShowsBusy) +
             eventCalls.Emit(document) + (focus?.Emit() ?? string.Empty) + nativeMarkup.EmitControlBehaviors(document.ClassNamespace) +
+            nativeMarkup.EmitColumnEditors(document.ClassNamespace) +
             directGenerated + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
@@ -1544,11 +1545,12 @@ public sealed class WpfNativeBindingCompiler
                 nativeMarkup.TypedResources?.ValidateTemplateConsumer(node, scope.Type, context, templates, itemsSourceType,
                     boundContent, boundHeader, columnRowType ?? gridViewColumnRowType);
             var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
-            if (collectionQuery is not null)
+            var columnQueries = nativeMarkup.ReadColumnQueries(node, scope.Type, context);
+            if (collectionQuery is not null || columnQueries is not null)
             {
                 try
                 {
-                    nativeMarkup.RewriteCollectionQuery(node, collectionQuery, scope.Type, context, bindings,
+                    nativeMarkup.RewriteCollectionQuery(node, collectionQuery ?? new(), columnQueries, scope.Type, context, bindings,
                         itemsSourceType, itemsSourceCapture?.CollectionType ?? collectionType);
                 }
                 catch (WpfPendingBindingValidationException pending) when (

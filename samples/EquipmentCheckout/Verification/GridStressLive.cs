@@ -20,6 +20,13 @@ internal static partial class GridStress
         int steps = Setting("CHECKOUT_GRID_STEPS", 256, 32, 4096);
         int seed = Setting("CHECKOUT_STRESS_SEED", 72931, 0, int.MaxValue);
         var variant = Environment.GetEnvironmentVariable("CHECKOUT_GRID_VARIANT") ?? "both";
+#if CHECKOUT_VERIFY_COMPONENTS && CHECKOUT_FORMS_26
+        if (variant is "lookup" or "lookup-stock")
+        {
+            MeasureLookups(variant == "lookup-stock", count, steps, seed);
+            return;
+        }
+#endif
         if (variant == "native")
         {
             // Same layout as light, using plain WPF bindings so we can isolate the effect of the templates.
@@ -36,6 +43,11 @@ internal static partial class GridStress
             };
         }
 #if CHECKOUT_VERIFY_COMPONENTS
+        if (variant is "enum" or "enum-stock")
+        {
+            MeasureEnum(variant == "enum-stock", count, steps, seed);
+            return;
+        }
         if (variant == "light")
         {
             // Time only the three columns shared with GridStressTyped and GridStressStock.
@@ -51,7 +63,7 @@ internal static partial class GridStress
             return;
         }
 #endif
-        Require(variant is "stock" or "compiled" or "both", "Use stock, native, compiled, both or (with v3 components) light for CHECKOUT_GRID_VARIANT.");
+        Require(variant is "stock" or "compiled" or "both", "Use stock, native, compiled, both or (with v3 components) light, enum, enum-stock, lookup or lookup-stock for CHECKOUT_GRID_VARIANT.");
         if (variant != "compiled") await MeasureLiveAsync(new GridStressStock(), count, steps, seed);
         if (variant != "stock") await MeasureLiveAsync(new GridStressTyped(), count, steps, seed);
 

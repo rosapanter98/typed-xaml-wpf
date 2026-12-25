@@ -89,6 +89,12 @@ internal static class AppSmoke
 #if CHECKOUT_VERIFY_COMPONENTS
         LoanFilterProbe.Verify(baseline[0]);
 #endif
+#if CHECKOUT_VERIFY_GRID34
+        GridEditor34Probe.Run();
+        GridLookup34.Verify();
+        GridLayout34Probe.Run(output);
+        GridQuery34.Verify();
+#endif
 #if CHECKOUT_VERIFY_REACTIVE
         await ReactiveReturnProbe.VerifyAsync();
 #endif

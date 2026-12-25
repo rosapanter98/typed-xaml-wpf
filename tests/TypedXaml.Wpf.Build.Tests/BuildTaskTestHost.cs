@@ -8,7 +8,10 @@ namespace TypedXaml.Wpf.Build.Tests;
 
 internal static class BuildTaskTestHost
 {
-    public static async Task<(int ExitCode, string Text)> Run(string projectPath, string target)
+    public static Task<(int ExitCode, string Text)> Run(string projectPath, string target) =>
+        Run(projectPath, target, Array.Empty<string>());
+
+    public static async Task<(int ExitCode, string Text)> Run(string projectPath, string target, params string[] extraArguments)
     {
         var startup = new ProcessStartInfo("dotnet")
         {
@@ -19,6 +22,8 @@ internal static class BuildTaskTestHost
             CreateNoWindow = true
         };
         foreach (var argument in new[] { "msbuild", projectPath, "-nologo", "-nodeReuse:false", "-target:" + target, "-verbosity:normal" })
+            startup.ArgumentList.Add(argument);
+        foreach (var argument in extraArguments)
             startup.ArgumentList.Add(argument);
         using var process = Process.Start(startup)!;
         var stdout = process.StandardOutput.ReadToEndAsync();

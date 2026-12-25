@@ -88,6 +88,84 @@ public sealed class NativeCollectionQueryTests
     }
 
     [Fact]
+    public void Compact_columns_share_a_single_grid_query_and_keep_independent_typed_filters()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Bind Rows}" Search="{Bind Query}" LiveSorting="True" LiveFiltering="True">
+              <Column Bind="Equipment" Sort="Ascending" Searchable="True" Filter="{Bind Query}"/>
+              <Column Bind="Borrower" Sort="Desc" Searchable="True" Filter="{Bind Query}"/>
+            </DataGrid>
+            """);
+        Assert.True(fixture.Result.Success, string.Join("\n", fixture.Result.Diagnostics));
+        var grid = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(XName.Get("DataGrid", NativeTestSchema.Presentation)).Single();
+        Assert.Null(grid.Attribute("ItemsSource"));
+        Assert.Single(grid.Attributes(), a => a.Name.LocalName.EndsWith(".QueryPlan"));
+        Assert.Single(grid.Attributes(), a => a.Name.LocalName.EndsWith(".Search"));
+        Assert.Equal(2, grid.Attributes().Count(a => a.Name.LocalName.Contains(".ColumnFilter")));
+        Assert.DoesNotContain(grid.Descendants().Attributes(), a => a.Name.LocalName is "Filter" or "Searchable" or "Sort");
+        NativeFixture.AssertCompiles(fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource)));
+    }
+
+    [Theory]
+    [InlineData("Sort='Descending'")]
+    [InlineData("Filter='{wx:Bind Query}'")]
+    public void Qualified_column_query_does_not_require_a_second_grid_option(string option)
+    {
+        var fixture = Prepare($$"""
+            <DataGrid ItemsSource="{wx:Bind Rows}">
+              <DataGrid.Columns>
+                <wx:Column Bind="Borrower" {{option}} />
+              </DataGrid.Columns>
+            </DataGrid>
+            """, compact: false);
+        Assert.True(fixture.Result.Success, string.Join("\n", fixture.Result.Diagnostics));
+        var grid = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(XName.Get("DataGrid", NativeTestSchema.Presentation)).Single();
+        Assert.Single(grid.Attributes(), a => a.Name.LocalName.EndsWith(".QueryPlan"));
+        Assert.Single(grid.Attributes(), a => a.Name.LocalName.EndsWith(".QuerySource"));
+        NativeFixture.AssertCompiles(fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource)));
+    }
+
+    [Theory]
+    [InlineData("", "Bind='Borrower' Sort='Sideways'")]
+    [InlineData("SortBy='Equipment'", "Bind='Borrower' Sort='Ascending'")]
+    [InlineData("", "Bind='Borrower' Searchable='True'")]
+    [InlineData("Search='{Bind Query}'", "Bind='Borrower' Searchable='Yes'")]
+    [InlineData("Search='{Bind Query}'", "Bind='Quantity' Searchable='True'")]
+    [InlineData("Search='{Bind Query}' SearchMembers='Equipment'", "Bind='Borrower' Searchable='True'")]
+    [InlineData("", "Bind='Borrower' Filter='{Bind Count}'")]
+    [InlineData("", "Bind='Borrower' Filter='{Binding Query}'")]
+    [InlineData("", "Bind='Quantity' Filter='{Bind Query}'")]
+    public void Column_query_rejects_conflicting_options_and_untyped_filters(string grid, string column) =>
+        Prepare($"<DataGrid ItemsSource='{{Bind Rows}}' {grid}><Column {column}/></DataGrid>").AssertFailure("TX0218");
+
+    [Theory]
+    [InlineData("Equipment", "", true, true, true)]
+    [InlineData("Borrower", "SortBy='Quantity'", false, true, true)]
+    [InlineData("Equipment", "SearchMembers='Borrower' Search='{Bind Query}'", true, false, true)]
+    [InlineData("Quantity", "", true, false, false)]
+    public void Column_query_completion_respects_the_row_type_and_grid_query(string path, string options, bool sort, bool searchable, bool filter)
+    {
+        var fixture = Prepare($"<DataGrid ItemsSource='{{Bind Rows}}' {options}><Column Bind='{path}' /></DataGrid>");
+        var completion = WpfBindingMemberCompletion.Find(fixture.Input, fixture.Compilation, fixture.Options, false,
+            fixture.Input.Text.IndexOf("/>", System.StringComparison.Ordinal), TestContext.Current.CancellationToken,
+            implicitProperties: true, attributeName: true, implicitExtensions: true);
+        Assert.NotNull(completion);
+        Assert.Equal(sort, completion.Members.Contains("Sort"));
+        Assert.Equal(searchable, completion.Members.Contains("Searchable"));
+        Assert.Equal(filter, completion.Members.Contains("Filter"));
+    }
+
+    [Fact]
+    public void Disabled_column_search_does_not_take_ownership_of_items_source()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Bind Rows}"><Column Bind="Quantity" Searchable="False"/></DataGrid>
+            """);
+        Assert.True(fixture.Result.Success, string.Join("\n", fixture.Result.Diagnostics));
+        Assert.DoesNotContain("QueryState", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
     public void Live_options_are_independent_per_query_and_support_both_spellings()
     {
         var fixture = Prepare("""
@@ -182,4 +260,23 @@ public sealed class NativeCollectionQueryTests
     [InlineData("<ListBox SortBy='Quantity' ItemsSource='{Bind Bound}'/>")]
     [InlineData("<ComboBox wx:Items.SortBy='Quantity' ItemsSource='{Bind Rows}'/>")]
     public void Reject_unsupported_sources_and_hosts(string body) => Prepare(body).AssertFailure("TX0218");
+
+    [Fact]
+    public void Collection_query_emits_csharp9_code_and_clears_detached_source()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Bind Rows}" Search="{Bind Query}" LiveSorting="True" LiveFiltering="True">
+              <Column Bind="Equipment" Sort="Ascending" Searchable="True" Filter="{Bind Query}"/>
+              <Column Bind="Borrower" Filter="{Bind Query}"/>
+            </DataGrid>
+            """);
+        Assert.True(fixture.Result.Success, string.Join("\n", fixture.Result.Diagnostics));
+        Assert.Contains("Source.Source = null;", fixture.Result.GeneratedSource);
+        var parse9 = new CSharpParseOptions(LanguageVersion.CSharp9);
+        NativeFixture.AssertCompiles(CSharpCompilation.Create(
+            "Query9_" + System.Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9)],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
+            new CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary)));
+    }
 }

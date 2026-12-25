@@ -85,6 +85,20 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                         !XamlFormProperties.Supports(project, "Form.ValidationSummary") && FormTarget(tag)) return null;
                 }
             }
+            // Lookup paths and column filter bindings became typed in 3.4. Older
+            // compilers still accept the original static-resource column options.
+            if (!attributeName && caret > 0 && caret <= text.Length &&
+                !WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+                    "_TypedXamlSupportsGrid34") && TagAt(text, caret) == "Column")
+            {
+                var offset = text.LastIndexOf('<', caret - 1) + 1;
+                var tag = text.Substring(offset, caret - offset);
+                if (TryFindAttributeQuote(tag, out var quote) && quote > 0 &&
+                    AttributeName(tag.Substring(0, quote)) is { } attr &&
+                    (attr is "Filter" or "DisplayMemberPath" or "SelectedValuePath" ||
+                     attr == "Lookup" && !tag.Substring(quote + 1).TrimStart().StartsWith("{StaticResource", StringComparison.Ordinal)))
+                    return null;
+            }
             var current = attributeName || caret < 0 ? null :
                 XamlTemplatePartEditor.Find(project, s.Input, s.Compilation, s.Options,
                     new Microsoft.CodeAnalysis.Text.TextSpan(caret, 0), token)?.Complete(caret) ??
@@ -104,6 +118,27 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                     control == "Column" && XamlFormProperties.IsColumnOption(name) ? "Column." + name :
                         WpfImplicitPropertyAliases.OptionalControlProperty(name, control) ??
                         WpfImplicitPropertyAliases.GetCanonicalName(name, control)));
+                if (start >= 0 && control is "DataGrid" or "Column" &&
+                    !XamlFormProperties.Supports(project, "Column.Sort"))
+                {
+                    var attrs = ReadStartTagAttributes(text, start);
+                    if (control == "DataGrid")
+                    {
+                        if (!attrs.ContainsKey("SortBy") && !attrs.ContainsKey("Items.SortBy"))
+                            available = available.Remove("LiveSorting");
+                        if (!attrs.ContainsKey("Search") && !attrs.ContainsKey("Items.Search") &&
+                            !attrs.ContainsKey("Filter") && !attrs.ContainsKey("Items.Filter"))
+                            available = available.Remove("LiveFiltering");
+                    }
+                    else
+                    {
+                        if (attrs.ContainsKey("Format"))
+                            available = available.Remove("Editable");
+                        if (attrs.TryGetValue("Editable", out var editable) && bool.TryParse(editable, out var isEditable) && isEditable ||
+                            attrs.TryGetValue("IsReadOnly", out var readOnly) && bool.TryParse(readOnly, out var isReadOnly) && !isReadOnly)
+                            available = available.Remove("Format");
+                    }
+                }
                 current = current with { Members = available };
                 if (current.Members.IsEmpty) return null;
             }
@@ -182,6 +217,36 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         return prefixStart > 0 && prefixStart < stateStart - 1 && char.IsWhiteSpace(text[prefixStart - 1]);
     }
 
+    private static Dictionary<string, string> ReadStartTagAttributes(string text, int tagStart)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        var i = tagStart + 1;
+        while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] is not ('>' or '/')) i++;
+        while (i < text.Length)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+            if (i >= text.Length || text[i] is '>' or '/') break;
+            var nameStart = i;
+            while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] is not ('=' or '>' or '/')) i++;
+            var name = text.Substring(nameStart, i - nameStart);
+            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+            if (i >= text.Length || text[i] != '=') continue;
+            i++;
+            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+            if (i >= text.Length || text[i] is not ('"' or '\'')) continue;
+            var quote = text[i++];
+            var valueStart = i;
+            while (i < text.Length && text[i] != quote) i++;
+            var value = text.Substring(valueStart, i - valueStart);
+            if (i < text.Length) i++;
+            if (name.Length == 0) continue;
+            var colon = name.IndexOf(':');
+            var key = colon >= 0 && name.IndexOf('.', colon + 1) > 0 ? name.Substring(colon + 1) : name;
+            result[key] = value;
+        }
+        return result;
+    }
+
     private static string? TagAt(string text, int caret)
     {
         if (caret <= 0 || caret > text.Length) return null;
@@ -204,16 +269,21 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     {
         // A custom control can own a normal binding target called Search or Loading.
         if (TagName(tag, 0, tag.Length) is not ("ListBox" or "ListView" or "DataGrid")) return null;
-        var equals = tag.LastIndexOf('=');
-        if (equals < 0) return null;
-        var end = equals;
-        while (end > 0 && char.IsWhiteSpace(tag[end - 1])) end--;
-        var start = end;
-        while (start > 0 && !char.IsWhiteSpace(tag[start - 1])) start--;
-        var name = tag.Substring(start, end - start);
+        var name = AttributeName(tag);
+        if (name is null) return null;
         var prefix = name.IndexOf(":Items.", StringComparison.Ordinal);
         if (prefix > 0) name = name.Substring(prefix + ":Items.".Length);
         return name is "SearchMembers" or "SortBy" or "GroupBy" or "Filter" or "Search" or "Loading" ? name : null;
+    }
+
+    private static string? AttributeName(string tag)
+    {
+        var end = tag.LastIndexOf('=');
+        if (end < 0) return null;
+        while (end > 0 && char.IsWhiteSpace(tag[end - 1])) end--;
+        var start = end;
+        while (start > 0 && !char.IsWhiteSpace(tag[start - 1])) start--;
+        return tag.Substring(start, end - start);
     }
 
     private static bool DetailTarget(string tag)
@@ -244,12 +314,11 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     internal static bool InTypedAttribute(string tag, bool typedCharacter) =>
         TryGetTrigger(tag, typedCharacter, out var attributeName) && !attributeName;
 
-    internal static bool TryGetTrigger(string tag, bool typedCharacter, out bool attributeName)
+    private static bool TryFindAttributeQuote(string tag, out int start)
     {
-        attributeName = false;
         // XML entities cannot close the attribute. Ignore inner XAML quotes
         // and completed attributes, even when they contain several format holes.
-        var start = -1;
+        start = -1;
         for (var i = 0; i < tag.Length; i++)
         {
             if (start >= 0)
@@ -259,6 +328,13 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             else if (tag[i] is '\'' or '"') start = i;
             else if (tag[i] == '>') return false;
         }
+        return true;
+    }
+
+    internal static bool TryGetTrigger(string tag, bool typedCharacter, out bool attributeName)
+    {
+        attributeName = false;
+        if (!TryFindAttributeQuote(tag, out var start)) return false;
         if (start < 0)
         {
             if (IsInlineStateAttribute(tag, tag.Length))
@@ -290,7 +366,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 name.EndsWith("For", StringComparison.Ordinal) && name.Length > 3 && char.IsWhiteSpace(name[name.Length - 4]))
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith("Bind", StringComparison.Ordinal) && name.Length > 4 &&
-                char.IsWhiteSpace(name[name.Length - 5]) && TagName(name, 0, name.Length) is "Column" or "Field")
+                char.IsWhiteSpace(name[name.Length - 5]) && TagName(name, 0, name.Length) is "Column" or "Field" ||
+                TagName(name, 0, name.Length) == "Column" && AttributeName(attribute) is "DisplayMemberPath" or "SelectedValuePath")
                 return !typedCharacter || start == tag.Length - 1 || tag.EndsWith(".", StringComparison.Ordinal);
             if (CollectionProperty(attribute) is "SearchMembers" or "SortBy" or "GroupBy" or "Filter")
                 return !typedCharacter || start == tag.Length - 1 || tag.TrimEnd().EndsWith(",", StringComparison.Ordinal);

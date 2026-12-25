@@ -1,0 +1,12 @@
+<DataGrid x:Class="EquipmentCheckout.Verification.GridLayout34Probe"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:local="clr-namespace:EquipmentCheckout"
+          xmlns:tx="urn:typed-xaml"
+          tx:RowType="local:CheckoutDraft" RememberLayout="Checkout.Inventory"
+          CanUserAddRows="False">
+  <Column Bind="Equipment" Width="150" />
+  <Column Bind="Borrower" Width="150" />
+  <Column Bind="Quantity" Width="80" />
+  <Column Bind="Returned" Width="90" />
+</DataGrid>

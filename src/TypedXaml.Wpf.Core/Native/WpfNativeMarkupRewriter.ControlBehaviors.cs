@@ -92,7 +92,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             or "TextBlock.Selectable" or "ComboBox.Searchable" or "Window.RememberPlacement"
             or "TextBox.Submit" or "ListBox.SelectedItems" or "DataGrid.SelectedItems"
             or "TextBox.ClearButton" or "TextBlock.AutoToolTip" or "ListBox.ScrollToSelection"
-            or "ListBox.DoubleClick" or "DataGrid.RowDoubleClick";
+            or "ListBox.DoubleClick" or "DataGrid.RowDoubleClick" or "DataGrid.RememberLayout" or "DataGrid.ShowValidation";
 
     internal void RewriteControlBehavior(XamlObjectNode node, XamlPropertyAssignment assignment, INamedTypeSymbol? host,
         BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool commandScope,
@@ -117,7 +117,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             "TreeView.SelectedItem" => "TreeView",
             "ScrollViewer.AutoScroll" => "ScrollViewer",
             "ListBox.SelectedItems" or "ListBox.ScrollToSelection" or "ListBox.DoubleClick" => "ListBox",
-            "DataGrid.SelectedItems" or "DataGrid.RowDoubleClick" => "DataGrid",
+            "DataGrid.SelectedItems" or "DataGrid.RowDoubleClick" or "DataGrid.RememberLayout" or "DataGrid.ShowValidation" => "DataGrid",
             "TextBlock.AutoToolTip" or "TextBlock.Selectable" => "TextBlock",
             "ComboBox.Searchable" or "ComboBox.Label" or "ComboBox.Required" or "ComboBox.ShowValidation" => "ComboBox",
             "DatePicker.Label" or "DatePicker.Required" or "DatePicker.ShowValidation" => "DatePicker",
@@ -164,6 +164,11 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
         }
         var value = assignment.Value.Trim();
+        if (name == "DataGrid.ShowValidation")
+        {
+            QueueGridValidation(assignment, context);
+            return;
+        }
         if (name is "Form.ValidationSummary" or "Button.FocusFirstError")
         {
             RewriteFormNavigation(node, assignment, context, bindings);
@@ -190,6 +195,20 @@ internal sealed partial class WpfNativeMarkupRewriter
         behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         switch (name)
         {
+            case "DataGrid.RememberLayout":
+                if (IsDesignerPreview)
+                {
+                    if (attributes.TryGetValue((assignment.Line, assignment.Column), out var preview) && preview.Length == 1)
+                        preview[0].Remove();
+                    return;
+                }
+                if (value.Length == 0 || value.StartsWith("{", System.StringComparison.Ordinal))
+                {
+                    Fail("requires a non-empty literal layout key, for example RememberLayout=\"Employees\".");
+                    return;
+                }
+                behaviors |= WpfControlBehavior.RememberLayout;
+                break;
             case "ListBox.DoubleClick":
             case "DataGrid.RowDoubleClick":
             case "TreeView.SelectedItem":

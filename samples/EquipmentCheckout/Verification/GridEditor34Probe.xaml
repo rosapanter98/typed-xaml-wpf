@@ -1,0 +1,27 @@
+<DataGrid x:Class="EquipmentCheckout.Verification.GridEditor34Probe"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:v="clr-namespace:EquipmentCheckout.Verification"
+          xmlns:tx="urn:typed-xaml" tx:RowType="v:GridEditor34Row" ShowValidation="True"
+          CanUserAddRows="False" RowHeight="28" EnableRowVirtualization="True"
+          VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.CacheLength="0">
+  <DataGrid.Style>
+    <Style TargetType="DataGrid">
+      <Setter Property="RowStyle">
+        <Setter.Value>
+          <Style TargetType="DataGridRow">
+            <Setter Property="Tag" Value="app-owned"/>
+          </Style>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </DataGrid.Style>
+  <Column Bind="Address.City" Width="110" Editable="True" />
+  <Column Bind="Status" Width="105" Editable="True" />
+  <Column Bind="Previous" Width="105" Editable="True" />
+  <Column Bind="Due" Width="130" Editable="True" />
+  <Column Bind="Issued" Width="235" Editable="True" Format="yyyy-MM-dd" />
+  <Column Bind="Received" Width="290" Editable="True" />
+  <Column Bind="Alarm" Width="145" Editable="True" />
+  <Column Bind="Duration" Width="125" Editable="True" />
+</DataGrid>

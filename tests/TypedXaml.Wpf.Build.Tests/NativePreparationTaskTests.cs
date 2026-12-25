@@ -295,6 +295,107 @@ public sealed class NativePreparationTaskTests
         }
     }
 
+    [Fact]
+    public async Task TogglingSharedDispatcherQueueDefineInvalidatesCacheAndUpdatesRestoredContext()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml shared queue cache ");
+        try
+        {
+            var root = directory.FullName;
+            var intermediate = Path.Combine(root, "obj");
+            var records = Path.Combine(intermediate, "wxsg", "native");
+            var first = Path.Combine(root, "Grid34.xaml");
+            var second = Path.Combine(root, "Summary.xaml");
+            File.WriteAllText(first, Grid34Page("Checkout.Loans", "yyyy-MM-dd", true));
+            File.WriteAllText(second, Dictionary("Accent", "Gold"));
+
+            var worker = CreateCandidateWorker(root);
+            var taskAssembly = Path.Combine(AppContext.BaseDirectory, "TypedXaml.Wpf.Build.Tasks.dll");
+            var project = Path.Combine(root, "Prepare.proj");
+            new XElement("Project",
+                new XElement("UsingTask", new XAttribute("TaskName", "WxsgPrepareNativeXaml"), new XAttribute("AssemblyFile", taskAssembly)),
+                new XElement("UsingTask", new XAttribute("TaskName", "WxsgRestoreNativeAdditionalFiles"), new XAttribute("AssemblyFile", taskAssembly)),
+                new XElement("PropertyGroup",
+                    new XElement("TestDefines", "TRACE;DEBUG;TYPED_XAML_ENABLED"),
+                    new XElement("TestDefines", new XAttribute("Condition", "'$(UseSharedQueue)' == 'true'"),
+                        "$(TestDefines);TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE")),
+                new XElement("ItemGroup", Selected(first, "Grid34.xaml"), Selected(second, "Summary.xaml")),
+                new XElement("Target", new XAttribute("Name", "Prepare"),
+                    new XElement("WxsgPrepareNativeXaml",
+                        new XAttribute("Pages", "@(SelectedPage)"),
+                        new XAttribute("CompilerAssembly", worker),
+                        new XAttribute("ProjectDirectory", root),
+                        new XAttribute("IntermediateDirectory", intermediate),
+                        new XAttribute("AssemblyName", "Prepare"),
+                        new XAttribute("ProjectName", "Prepare"),
+                        new XAttribute("DirectBindings", "true"),
+                        new XAttribute("DefineConstants", "$(TestDefines)"),
+                        new XAttribute("TimeoutSeconds", WorkerTimeoutSeconds),
+                        new XElement("Output", new XAttribute("TaskParameter", "PreparationSkipped"), new XAttribute("PropertyName", "Reused")),
+                        new XElement("Output", new XAttribute("TaskParameter", "PreparedPages"), new XAttribute("ItemName", "Prepared")),
+                        new XElement("Output", new XAttribute("TaskParameter", "ContextSources"), new XAttribute("ItemName", "ContextCode"))),
+                    new XElement("WxsgRestoreNativeAdditionalFiles",
+                        new XAttribute("ForwardedSources", "@(ContextCode)"),
+                        new XAttribute("ProjectDirectory", root),
+                        new XAttribute("ParentProjectName", "Prepare"),
+                        new XAttribute("AssemblyName", "Prepare"),
+                        new XElement("Output", new XAttribute("TaskParameter", "DefineConstants"), new XAttribute("PropertyName", "RestoredDefines")),
+                        new XElement("Output", new XAttribute("TaskParameter", "DirectBindings"), new XAttribute("PropertyName", "RestoredDirect"))),
+                    new XElement("Message", new XAttribute("Importance", "high"),
+                        new XAttribute("Text", "Reused=$(Reused) Direct=$(RestoredDirect) Defines=[$(RestoredDefines)]")))).Save(project);
+
+            const string baselineDefines = "TRACE;DEBUG;TYPED_XAML_ENABLED";
+            const string sharedQueueDefines = "TRACE;DEBUG;TYPED_XAML_ENABLED;TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE";
+
+            var firstRun = await RunStep(useSharedQueue: false, baselineDefines, expectedReused: false);
+            var unchanged = await RunStep(useSharedQueue: false, baselineDefines, expectedReused: true);
+            Assert.Equal(firstRun, unchanged);
+
+            var enabled = await RunStep(useSharedQueue: true, sharedQueueDefines, expectedReused: false);
+            Assert.NotEqual(firstRun, enabled);
+
+            var disabled = await RunStep(useSharedQueue: false, baselineDefines, expectedReused: false);
+            Assert.Equal(firstRun, disabled);
+
+            // Editing 3.4 DataGrid/Column attributes invalidates the edited page while keeping the sibling object.
+            var beforeEdit = ReadPages(Directory.GetFiles(records, "publication_*.xml").Order(StringComparer.Ordinal).Last());
+            File.WriteAllText(first, Grid34Page("Checkout.LoansV2", "dd/MM/yyyy", false));
+            var edited = await RunStep(useSharedQueue: false, baselineDefines, expectedReused: false);
+            Assert.Equal(firstRun, edited);
+            var afterEdit = ReadPages(Directory.GetFiles(records, "publication_*.xml").Order(StringComparer.Ordinal).Last());
+            Assert.NotEqual(beforeEdit[0], afterEdit[0]);
+            Assert.Equal(beforeEdit[1], afterEdit[1]);
+            Assert.Contains("Checkout.LoansV2", File.ReadAllText(afterEdit[0]), StringComparison.Ordinal);
+            Assert.Contains("dd/MM/yyyy", File.ReadAllText(afterEdit[0]), StringComparison.Ordinal);
+
+            async Task<string> RunStep(bool useSharedQueue, string expectedDefines, bool expectedReused)
+            {
+                var build = await BuildTaskTestHost.Run(project, "Prepare",
+                    $"-p:UseSharedQueue={useSharedQueue.ToString().ToLowerInvariant()}");
+                Assert.True(build.ExitCode == 0, build.Text);
+                Assert.Contains($"Reused={expectedReused} Direct=True Defines=[{expectedDefines}]", build.Text, StringComparison.OrdinalIgnoreCase);
+                var record = Directory.GetFiles(records, "publication_*.xml").Order(StringComparer.Ordinal).Last();
+                return (string)XDocument.Load(record).Root!.Attribute("SharedInputs")!;
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static string Grid34Page(string layoutKey, string format, bool showValidation) =>
+        $"""
+        <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                     x:Class="Prepare.Grid34">
+          <DataGrid RememberLayout="{layoutKey}" ShowValidation="{showValidation}">
+            <Column Bind="Equipment" Searchable="True" Sort="Ascending" />
+            <Column Bind="Due" Format="{format}" Editable="True" />
+          </DataGrid>
+        </UserControl>
+        """;
+
     private static (string Path, string Hash, long Timestamp)[] Snapshot(string root) =>
         Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
             .Select(path => (path, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))), File.GetLastWriteTimeUtc(path).Ticks))

@@ -1297,7 +1297,7 @@ only while editing. A `bool` uses a native checkbox and a `bool?` uses a
 three-state checkbox. Supported numbers include integer types from 8 to 64
 bits, `float`, `double`, `decimal` and their nullable forms.
 
-Bind a direct row property with a public getter and a public, non-init setter.
+In 3.3 bind a direct row property with a public getter and a public, non-init setter.
 The compiler checks the property and lets WPF choose the binding direction
 for text cells. The display reads the value and the editor can write it back.
 Single-line editors keep the native `TextBox` and its scrolling support but
@@ -1307,7 +1307,7 @@ per-keystroke updates. The grid's own `IsReadOnly="True"` still prevents editing
 
 `IsReadOnly="False"` is equivalent to `Editable="True"`. Pick one literal
 flag. On 2.x, use `IsReadOnly="False"` with a string or non-nullable Boolean.
-`Format` is for read-only text columns.
+Through 3.3, `Format` is for read-only text columns.
 
 If you type `Bind="Borower"`, press `Ctrl+.` in Visual Studio to preview
 `Borrower`. The same [verified repairs](Migration.md#preview-and-verify-binding-repairs)
@@ -1315,9 +1315,12 @@ work with `tx:Column` and `Column`. An editable column needs a writable
 property of a supported type before the repair is offered.
 
 Version 2.8 adds [lookup lists and custom editing templates](Forms.md#edit-grid-cells)
-to compact columns. For nested edits or a custom converter,
-use a WPF column inside `DataGrid.Columns`. On 1.8 use a native column for
-all edits.
+to compact columns. Through 3.3 use a WPF column inside `DataGrid.Columns` for
+nested edits or a custom converter. On 1.8 use a native column for all edits.
+
+The [3.4 grid guide](GridEditing.md) shows how the development build infers
+enum and date editors, checks nested writes and lookup choices, filters rows,
+displays validation errors and remembers column layouts.
 
 #### Reduce weak-event allocations on .NET 11
 

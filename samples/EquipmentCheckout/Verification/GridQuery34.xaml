@@ -1,0 +1,23 @@
+<UserControl x:Class="EquipmentCheckout.Verification.GridQuery34"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:verify="clr-namespace:EquipmentCheckout.Verification"
+             x:DataType="verify:GridQueryModel34">
+  <Grid Rows="Auto,*" Spacing="12" Margin="16">
+    <Grid Columns="*,*,*" Spacing="10">
+      <TextBox Placeholder="Search loans" AutomationProperties.Name="Search loans"
+               Text="{Bind Search, UpdateSourceTrigger=PropertyChanged}"/>
+      <TextBox Column="1" Placeholder="Equipment" AutomationProperties.Name="Filter equipment"
+               Text="{Bind EquipmentFilter, UpdateSourceTrigger=PropertyChanged}"/>
+      <TextBox Column="2" Placeholder="Borrower" AutomationProperties.Name="Filter borrower"
+               Text="{Bind BorrowerFilter, UpdateSourceTrigger=PropertyChanged}"/>
+    </Grid>
+    <DataGrid x:Name="Loans" Row="1" ItemsSource="{Bind Loans}" Search="{Bind Search}"
+              CanUserAddRows="False" Virtualize="True" ShowValidation="True" LiveFiltering="True">
+      <Column Bind="Equipment" Sort="Ascending" Searchable="True" Filter="{Bind EquipmentFilter}" Width="2*"/>
+      <Column Bind="Borrower" Sort="Descending" Searchable="True" Filter="{Bind BorrowerFilter}" Width="2*" Editable="True"/>
+      <Column Bind="Quantity" Width="*" Editable="True"/>
+      <Column Bind="Returned" Width="*" Editable="True"/>
+    </DataGrid>
+  </Grid>
+</UserControl>

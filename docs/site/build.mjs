@@ -24,6 +24,8 @@ const tutorials = [
     description: 'Build adaptive WPF forms with MinColumnWidth, StackBelow, inline labels, validation summaries and button shortcuts.' },
   { source: 'docs/Collections25.md', file: 'collections.html', label: 'Collection views',
     description: 'Search, filter, sort, and group WPF ListBox, ListView, and DataGrid collections with compile-time checked paths and column formats.' },
+  { source: 'docs/GridEditing.md', file: 'grid-editing.html', label: 'DataGrid editing (3.4 development)',
+    description: 'Edit enum, date, time and nested values, bind lookup lists and save WPF DataGrid layouts with the 3.4 development build.' },
   { source: 'docs/Details25.md', file: 'details.html', label: 'Selection & conditions',
     description: 'Show the selected row with DetailOf and apply inline conditional setters with When.' },
   { source: 'docs/Controls.md', file: 'controls.html', label: 'Controls overview',

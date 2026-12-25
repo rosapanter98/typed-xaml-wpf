@@ -70,7 +70,9 @@ Confirmation defaults to on and requires a visible owner window. Cancelling or c
 </DataGrid>
 ```
 
-Both options use a static resource and default to editable. Bind a direct writable row property. Omit `SelectedValuePath` to store the selected object. WPF resolves the lookup item's display and key paths at runtime. A read-only lookup can display the same key elsewhere.
+Both options here use a static resource and default to editable. Bind a writable row property. Omit `SelectedValuePath` to store the selected object. A read-only lookup can display the same key elsewhere.
+
+Through 3.3 WPF resolves lookup item paths at runtime. The [3.4 development build](GridEditing.md#bind-a-lookup-list) adds `Lookup="{Bind Suppliers}"` from the grid's view model and checks paths on resource lists when it can infer the item type.
 
 `Editor` supplies a DataTemplate whose data context is the entire row. Bind its editor to the property you want to write. The column's `Bind` supplies the display text. Use `IEditableObject` to roll back live updates on row cancellation. See the [complete example](../samples/EquipmentCheckout/Verification/LoanColumns26.xaml).
 

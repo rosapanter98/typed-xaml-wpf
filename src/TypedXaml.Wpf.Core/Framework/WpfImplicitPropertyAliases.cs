@@ -53,6 +53,7 @@ internal static class WpfImplicitPropertyAliases
         ["Searchable"] = "ComboBox.Searchable",
         ["Selectable"] = "TextBlock.Selectable",
         ["RememberPlacement"] = "Window.RememberPlacement",
+        ["RememberLayout"] = "DataGrid.RememberLayout",
         ["ScrollToSelection"] = "ListBox.ScrollToSelection",
         ["DoubleClick"] = "ListBox.DoubleClick",
         ["RowDoubleClick"] = "DataGrid.RowDoubleClick"
@@ -110,6 +111,7 @@ internal static class WpfImplicitPropertyAliases
             "Spacing" when element == "Grid" => "Grid.Spacing",
             "Spacing" when element == "WrapPanel" => "WrapPanel.Spacing",
             "LiveEditing" when element is "Window" or "UserControl" => "Scope.LiveEditing",
+            "ShowValidation" when element == "DataGrid" => "DataGrid.ShowValidation",
             "Label" or "ShowValidation" or "Required" when element is "ComboBox" or "DatePicker" => element + "." + name,
             "Shortcut" when element == "MenuItem" => "MenuItem.Shortcut",
             _ => GetCanonicalName(name)

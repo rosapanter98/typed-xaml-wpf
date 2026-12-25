@@ -96,17 +96,39 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (!Has(name) && name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
                     members.Add(name);
             }
+            // Column queries require a private view of the original typed source.
+            // Only direct string members participate in the text predicates.
+            if (grid.PropertyAssignments.Any(p => p is { XmlNamespace.Length: 0, PropertyName: "ItemsSource" } &&
+                    WpfCompiledBinding.IsDirectMarker(p.Value, context)))
+            {
+                var pathOption = column.PropertyAssignments.FirstOrDefault(p => p is { XmlNamespace.Length: 0, PropertyName: "Bind" });
+                var member = pathOption is null ? null : TypeMemberFinder.FindProperty(rowType, pathOption.Value.Trim());
+                if (!grid.PropertyAssignments.Any(p => p.PropertyName is "Items.SortBy" or "SortBy") &&
+                    (member is null || AcceptsSort(member.Type) || lookup && Has("DisplayMemberPath"))) Offer("Sort");
+                if (member?.Type.SpecialType == SpecialType.System_String && !(lookup && Has("SelectedValuePath")))
+                {
+                    if (!grid.PropertyAssignments.Any(p => p.PropertyName is "Items.SearchMembers" or "SearchMembers"))
+                        Offer("Searchable");
+                    Offer("Filter");
+                }
+            }
             if (lookup)
             {
                 Offer("DisplayMemberPath");
                 Offer("SelectedValuePath");
             }
-            if (lookup || editor || Has("Format")) return;
-            if (flag is null) Offer("Editable");
-            Offer("Lookup");
-            if (flag is null || !isReadOnly)
-                Offer("Editor");
-            if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
+            if (lookup || editor) return;
+            if (Has("Format"))
+            {
+                if (flag is not null || !"Editable".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
+            }
+            else
+            {
+                if (flag is null) Offer("Editable");
+                Offer("Lookup");
+                if (flag is null || !isReadOnly) Offer("Editor");
+                if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
+            }
             formatProbe = marker;
         }
         var bind = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "Bind" && p.XmlNamespace.Length == 0);
@@ -117,9 +139,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
                 (a.Name.NamespaceName.Length != 0 || a.Name.LocalName != formatProbe &&
                  a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "Editable" or "IsReadOnly" or
-                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor"))))
+                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter"))))
         {
-            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath and Editor.");
+            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, Searchable and Filter.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
@@ -133,53 +155,48 @@ internal sealed partial class WpfNativeMarkupRewriter
             Fail("Editor requires an editable column without Lookup.");
             return;
         }
-        if (lookup || editor)
+        if ((lookup || editor) && Has("Format"))
         {
-            var option = lookup ? "Lookup" : "Editor";
-            var value = element.Attribute(option)!.Value.Trim();
+            Fail("Format cannot be combined with Lookup or Editor.");
+            return;
+        }
+        if (editor)
+        {
+            var value = element.Attribute("Editor")!.Value.Trim();
             if (!parser.TryParseMarkupExtension(value, out var markup) ||
                 WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.StaticResource ||
                 markup.Arguments.Length != 1 || markup.Arguments[0] is { IsNamed: true, Name: not "ResourceKey" } ||
                 string.IsNullOrWhiteSpace(markup.Arguments[0].Value))
             {
-                Fail(option + " requires a StaticResource referencing " +
-                    (lookup ? "a collection of choices." : "a DataTemplate for the edited row."));
-                return;
-            }
-            if (element.Attribute("Format") is not null)
-            {
-                Fail("Format cannot be combined with Lookup or Editor.");
+                Fail("Editor requires a StaticResource referencing a DataTemplate for the edited row.");
                 return;
             }
         }
-        if (element.Attribute("DisplayMemberPath") is { } display && !ValidLookupPath(display) ||
-            element.Attribute("SelectedValuePath") is { } key && !ValidLookupPath(key))
+        if (!lookup && (Has("DisplayMemberPath") || Has("SelectedValuePath")))
         {
-            Fail("DisplayMemberPath and SelectedValuePath require Lookup and literal property paths on its items.");
+            Fail("DisplayMemberPath and SelectedValuePath require Lookup.");
             return;
         }
-        bool ValidLookupPath(XAttribute attribute) => lookup && attribute.Value.Split('.').All(IsMember);
 
         var format = element.Attribute("Format")?.Value;
-        if (format is not null && (!isReadOnly || string.IsNullOrWhiteSpace(format) || format.IndexOfAny(['{', '}']) >= 0))
+        if (format is not null && (string.IsNullOrWhiteSpace(format) || format.IndexOfAny(['{', '}']) >= 0))
         {
-            Fail("Format requires a read-only text column and a literal .NET format such as N2 or yyyy-MM-dd without braces.");
+            Fail("Format requires a literal .NET format such as N2 or yyyy-MM-dd without braces.");
             return;
         }
         var path = bind.Value.Trim();
         var span = new TextSpan(bind.Value.Length - bind.Value.TrimStart().Length, path.Length);
         static bool IsMember(string member) =>
             SyntaxFacts.IsValidIdentifier(member) && !member.StartsWith("@", StringComparison.Ordinal);
-        if (isReadOnly && !path.Split('.').All(IsMember))
+        if (!path.Split('.').All(IsMember))
         {
-            Fail("requires a simple or dotted property path in Bind.");
-            return;
-        }
-        if (!isReadOnly && !IsMember(path))
-        {
-            var diagnostic = WpfCompiledBinding.Report(context, bind.Line, bind.Column,
-                "Editable columns require a direct row property. Use a native WPF column for other paths.");
-            context.RecordAttributeValueSpan?.Invoke(diagnostic, bind, span);
+            if (isReadOnly) Fail("requires a simple or dotted property path in Bind.");
+            else
+            {
+                var diagnostic = WpfCompiledBinding.Report(context, bind.Line, bind.Column,
+                    "Editable columns require a simple or dotted property path in Bind.");
+                context.RecordAttributeValueSpan?.Invoke(diagnostic, bind, span);
+            }
             return;
         }
         try
@@ -189,12 +206,18 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (!WpfCompiledBinding.TryBindColumn(bind, path, span, context.WithDataType(rowType),
                     edit, out var type, out var expression, format))
                 return;
-            var nullable = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } t &&
-                t.TypeArguments[0].SpecialType == SpecialType.System_Boolean;
-            var check = nullable || type.SpecialType == SpecialType.System_Boolean;
+            if (lookup && !TryPrepareLookupColumn(column, element, type, context, bindings, Fail)) return;
+            var value = WpfExpressionPaths.UnwrapNullable(type);
+            var check = value.SpecialType == SpecialType.System_Boolean;
+            var nullable = check && type.SpecialType != SpecialType.System_Boolean;
+            var temporal = WpfCompiledBinding.IsTemporalColumn(value);
             if (formatProbe is not null)
             {
-                if (!check && isReadOnly) context.NativePathQuery!.Members!.Add("Format");
+                if (format is not null)
+                {
+                    if (temporal) context.NativePathQuery!.Members!.Add("Editable");
+                }
+                else if (!check && (isReadOnly || temporal)) context.NativePathQuery!.Members!.Add("Format");
                 return;
             }
             if (check && format is not null)
@@ -202,9 +225,20 @@ internal sealed partial class WpfNativeMarkupRewriter
                 Fail("Format cannot be used with a Boolean checkbox column.");
                 return;
             }
-            var targetName = editor ? "Text" : !lookup ? "Binding" :
-                Has("SelectedValuePath") ? "SelectedValueBinding" : "SelectedItemBinding";
+            if (!isReadOnly && !temporal && format is not null)
+            {
+                Fail("Format requires a read-only text column or an editable date or time.");
+                return;
+            }
+            var nonFlagsEnum = value.TypeKind == TypeKind.Enum &&
+                !value.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute");
+            var automatic = edit == ColumnEdit.Standard && !IsDesignerPreview && (temporal || nonFlagsEnum);
+            if (automatic) PrepareColumnEditor(element, type, context);
+            var targetName = editor ? "Text" : automatic && nonFlagsEnum ? "SelectedItemBinding" :
+                !lookup ? "Binding" : Has("SelectedValuePath") ? "SelectedValueBinding" : "SelectedItemBinding";
             var writes = edit is ColumnEdit.Lookup or ColumnEdit.Standard;
+            if (writes && !IsDesignerPreview && path.IndexOf('.') >= 0)
+                GuardNestedEdit(element, container is null ? element.Parent! : element.Parent!.Parent!, context);
             var target = new XAttribute(targetName, "{Binding " + path + ", Mode=" + (writes ? "TwoWay" : "OneWay") + "}");
             RegisterColumn(bind, expression, target, bindings, editable: writes);
             (compactColumns ??= new()).Add((element, matches[0], target, isReadOnly,
@@ -294,18 +328,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                 column.SetAttributeValue("Header", bool.TryParse(autoHeader?.Value, out var split) && split
                     ? SplitHeader(member) : member);
             }
-            column.Add(new XAttribute("SortMemberPath", path));
+            if (column.Attribute("SortMemberPath") is null) column.SetAttributeValue("SortMemberPath", path);
             column.Attribute("Editable")?.Remove();
+            column.Attribute("Filter")?.Remove();
             if (column.Attribute("IsReadOnly") is null)
                 column.SetAttributeValue("IsReadOnly", isReadOnly ? "True" : "False");
             var format = column.Attribute("Format");
             format?.Remove();
-            if (lookup is not null)
-            {
-                lookup.Remove();
-                column.SetAttributeValue("ItemsSource", lookup.Value);
-                column.Add(target);
-            }
+            if (lookup is not null) ApplyLookupColumn(column, lookup, target);
             else if (editor is not null)
             {
                 editor.Remove();
@@ -320,9 +350,12 @@ internal sealed partial class WpfNativeMarkupRewriter
                     new XElement(wpf + "Binding", new XAttribute("Path", path), new XAttribute("Mode", "OneWay"),
                         new XAttribute("StringFormat", "{}{0:" + format.Value + "}"))));
             }
-            else column.Add(target);
-            if (!isReadOnly && !check && lookup is null && editor is null && !IsDesignerPreview)
-                column.Add(new XElement(wpf + "DataGridTextColumn.EditingElementStyle", new XElement(TextEditor.Style)));
+            else
+            {
+                column.Add(target);
+                if (!isReadOnly && !check && !IsDesignerPreview && !ApplyColumnEditor(column))
+                    column.Add(new XElement(wpf + "DataGridTextColumn.EditingElementStyle", new XElement(TextEditor.Style)));
+            }
             if (nullable) column.SetAttributeValue("IsThreeState", "True");
             if (!direct) continue;
             if (!groups.TryGetValue(grid, out var group))

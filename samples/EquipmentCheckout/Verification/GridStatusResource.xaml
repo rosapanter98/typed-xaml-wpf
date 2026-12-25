@@ -1,0 +1,11 @@
+<DataGrid x:Class="EquipmentCheckout.Verification.GridStatusResource"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:v="clr-namespace:EquipmentCheckout.Verification"
+          xmlns:tx="urn:typed-xaml" tx:RowType="v:GridEditor34Row"
+          CanUserAddRows="False">
+  <DataGrid.Resources>
+    <v:LoanStatuses x:Key="States" />
+  </DataGrid.Resources>
+  <Column Bind="Status" Lookup="{StaticResource States}" />
+</DataGrid>

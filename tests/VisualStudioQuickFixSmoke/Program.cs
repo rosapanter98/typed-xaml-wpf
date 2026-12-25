@@ -549,7 +549,8 @@ internal static partial class Program
         await CheckAttribute(implicitContext, """<DataGrid ItemsSource="{tx:Bind Rows}"><local:Column Bind="La|" /></DataGrid>""");
         await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Header="Owner" Bind="Draft.Na|" /></DataGrid>""", "Name");
         await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="|" IsReadOnly="False"/></DataGrid>""", "LabelCode", "LabelText");
-        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Draft.Na|" IsReadOnly="False"/></DataGrid>""");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Draft.Na|" IsReadOnly="False"/></DataGrid>""", "Name");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Draft.Sta|" Editable="True"/></DataGrid>""", "Status");
         await CheckAttribute(compact, """<tx:If When="{Bind CanEdit}"><TextBlock Text="{Bind Disp|}"/></tx:If>""", "DisplayText", "DisplayTitle");
         await CheckAttribute(compact, """<tx:For Each="{Bind Rows}"><TextBlock Text="{Bind Lab|}"/></tx:For>""", "LabelCode", "LabelText");
         await CheckAttribute(compact, """<Border tx:Load="{Bind CanEdit}"><TextBlock Text="{Bind Disp|}"/></Border>""", "DisplayText", "DisplayTitle");
@@ -861,7 +862,187 @@ internal static partial class Program
         await CheckFormHover(withEditors, editableColumn, "Editable", null);
         await CheckAttribute(implicitContext, lookupProbe.Replace("Loo|", "Lookup='{StaticResource Choices}' Sel|"), "SelectedValuePath");
         await CheckFormHover(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Lookup="{StaticResource Choices}"/></DataGrid>""",
-            "Lookup", "Column.Lookup");
+            "Lookup", "collection from {StaticResource");
+        var grid34 = compact.Solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, implicitExtensions: true)
+                .Replace("is_global = true", "is_global = true\nbuild_property.TypedXamlCompact = true\nbuild_property._TypedXamlSupportsGrid34 = true")))
+            .GetProject(projectId)!;
+        foreach (var (markup, member) in new[]
+        {
+            ("""<DataGrid Rem| />""", "RememberLayout"),
+            ("""<DataGrid ShowV| />""", "ShowValidation"),
+            (lookupProbe.Replace("Loo|", "Sor|"), "Sort"),
+            (lookupProbe.Replace("Loo|", "Sea|"), "Searchable"),
+            (lookupProbe.Replace("Loo|", "Fil|"), "Filter")
+        })
+        {
+            await CheckAttribute(grid34, markup, member);
+            await CheckAttribute(compact, markup);
+        }
+        const string gridLookup = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" DisplayMemberPath="LabelText"/></DataGrid>""";
+        await CheckFormHover(compact, editableColumn, "Editable", "string, number or Boolean");
+        await CheckFormHover(grid34, editableColumn, "Editable", "enums, dates and times");
+        await CheckFormHover(grid34, gridLookup, "Lookup", "{Bind Departments}");
+        foreach (var pathProbe in new[] { gridLookup.Replace("LabelText", "La|"), gridLookup.Replace("SelectedValuePath=\"LabelCode\"", "SelectedValuePath=\"La|\"") })
+        {
+            await CheckAttribute(grid34, pathProbe, "LabelCode", "LabelText");
+            await CheckAttribute(compact, pathProbe);
+        }
+        var choicesProbe = gridLookup.Replace("Lookup=\"{Bind Rows}\"", "Lookup=\"{Bind Ro|}\"");
+        await CheckAttribute(grid34, choicesProbe, "Rows");
+        await CheckAttribute(compact, choicesProbe);
+        var filterProbe = lookupProbe.Replace("Loo|", "Filter='{Bind Disp|}'");
+        await CheckAttribute(grid34, filterProbe, "DisplayText", "DisplayTitle");
+        await CheckAttribute(compact, filterProbe);
+        Require(XamlBindingMemberCompletionProvider.InTypedAttribute("Column DisplayMemberPath=\"", true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("tx:Column SelectedValuePath=\"Draft.", true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("ComboBox DisplayMemberPath=\"", true),
+            "Only compact column paths should trigger typed lookup completion.");
+
+        // Verify 3.4 grid/column hover, live-query interaction, mutual exclusions, temporal Format+Editable gating,
+        // compact quick-fixes, typo repairs, navigation, rename, and expression coloring.
+        const string grid34Full = """<DataGrid ItemsSource="{Bind Rows}" Virtualize="True" Search="{Bind Name}" RememberLayout="Checkout.Loans" ShowValidation="True" LiveSorting="True" LiveFiltering="True"><Column Bind="LabelText" Searchable="True" Sort="Ascending" Filter="{Bind Name}" Editable="True"/><Column Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" DisplayMemberPath="LabelText"/></DataGrid>""";
+        await CheckFormHover(grid34, grid34Full, "RememberLayout", "tx:DataGrid.RememberLayout");
+        await CheckFormHover(compact, grid34Full, "RememberLayout", null);
+        await CheckFormHover(grid34, """<DataGrid tx:DataGrid.RememberLayout="Checkout.Loans"/>""", "tx:DataGrid.RememberLayout", "tx:DataGrid.RememberLayout");
+        await CheckFormHover(compact, """<DataGrid tx:DataGrid.RememberLayout="Checkout.Loans"/>""", "tx:DataGrid.RememberLayout", null);
+        await CheckFormHover(grid34, grid34Full, "ShowValidation", "tx:DataGrid.ShowValidation");
+        await CheckFormHover(compact, grid34Full, "ShowValidation", null);
+        await CheckFormHover(grid34, """<DataGrid tx:DataGrid.ShowValidation="True"/>""", "tx:DataGrid.ShowValidation", "tx:DataGrid.ShowValidation");
+        await CheckFormHover(compact, """<DataGrid tx:DataGrid.ShowValidation="True"/>""", "tx:DataGrid.ShowValidation", null);
+        await CheckFormHover(grid34, grid34Full, "Virtualize", "tx:Items.Virtualize");
+        await CheckFormHover(compact, """<DataGrid tx:Items.Virtualize="True"/>""", "tx:Items.Virtualize", "tx:Items.Virtualize");
+        await CheckFormHover(grid34, """<DataGrid ItemsSource="{Bind Rows}" Search="{Bind Name}"/>""", "Search", "Searchable on columns");
+        await CheckFormHover(grid34, """<DataGrid ItemsSource="{Bind Rows}" tx:Items.Search="{Bind Name}"/>""", "tx:Items.Search", "Searchable on columns");
+        await CheckFormHover(compact, """<DataGrid ItemsSource="{Bind Rows}" SearchMembers="LabelText" Search="{Bind Name}"/>""", "Search", "Specify SearchMembers");
+        await CheckFormHover(grid34, grid34Full, "Sort", "Column.Sort");
+        await CheckFormHover(compact, grid34Full, "Sort", null);
+        await CheckFormHover(grid34, grid34Full, "Searchable", "Column.Searchable");
+        await CheckFormHover(compact, grid34Full, "Searchable", null);
+        await CheckFormHover(grid34, grid34Full, "Filter", "Column.Filter");
+        await CheckFormHover(compact, grid34Full, "Filter", null);
+        await CheckFormHover(grid34, grid34Full, "DisplayMemberPath", "Column.DisplayMemberPath");
+        await CheckFormHover(grid34, grid34Full, "SelectedValuePath", "Column.SelectedValuePath");
+        await CheckFormHover(grid34, grid34Full, "LiveSorting", "Sort on a column");
+        await CheckFormHover(grid34, grid34Full, "LiveFiltering", "Filter on a column");
+        const string colSortOnly = """<DataGrid ItemsSource="{Bind Rows}" LiveSorting="True"><Column Bind="LabelCode" Sort="Ascending"/></DataGrid>""";
+        const string colFilterOnly = """<DataGrid ItemsSource="{Bind Rows}" LiveFiltering="True"><DataGrid.Columns><tx:Column Bind="LabelCode" Filter="{Bind Name}"/></DataGrid.Columns></DataGrid>""";
+        await CheckAttribute(grid34, colSortOnly.Replace("LiveSorting=\"True\"", "Liv|"), "LiveSorting");
+        await CheckAttribute(compact, colSortOnly.Replace("LiveSorting=\"True\"", "Liv|"));
+        await CheckFormHover(grid34, colSortOnly, "LiveSorting", "Sort on a column");
+        await CheckFormHover(compact, colSortOnly, "LiveSorting", null);
+        await CheckAttribute(grid34, colFilterOnly.Replace("LiveFiltering=\"True\"", "Liv|"), "LiveFiltering");
+        await CheckAttribute(compact, colFilterOnly.Replace("LiveFiltering=\"True\"", "Liv|"));
+        await CheckFormHover(grid34, colFilterOnly, "LiveFiltering", "Filter on a column");
+        await CheckFormHover(compact, colFilterOnly, "LiveFiltering", null);
+        await CheckAttribute(grid34, """<DataGrid ItemsSource="{Bind Rows}" Sor|><Column Bind="LabelCode" Sort="Ascending"/></DataGrid>""");
+        await CheckAttribute(grid34, """<DataGrid ItemsSource="{Bind Rows}" Sea|><Column Bind="LabelCode" Searchable="True"/></DataGrid>""", "Search");
+        await CheckAttribute(grid34, """<DataGrid ItemsSource="{Bind Rows}" Sea|><Column Bind="LabelCode" Searchable="False"/></DataGrid>""", "Search", "SearchMembers");
+
+        var temporalModel = ModelSource.Replace("public bool CanReturn => true;",
+            "public bool CanReturn => true; public System.DateTime Due { get; set; } public ViewModel Draft { get; }");
+        var grid34Temporal = grid34.Solution.WithDocumentText(sourceId, SourceText.From(temporalModel)).GetProject(projectId)!;
+        var compactTemporal = compact.Solution.WithDocumentText(sourceId, SourceText.From(temporalModel)).GetProject(projectId)!;
+        const string dueFormatted = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Format="yyyy-MM-dd" Edi| /></DataGrid>""";
+        const string dueEditable = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Editable="True" For| /></DataGrid>""";
+        const string dueBoth = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Format="yyyy-MM-dd" Editable="True"/></DataGrid>""";
+        await CheckAttribute(grid34Temporal, dueFormatted, "Editable");
+        await CheckAttribute(compactTemporal, dueFormatted);
+        await CheckAttribute(grid34Temporal, dueEditable, "Format");
+        await CheckAttribute(compactTemporal, dueEditable);
+        await CheckFormHover(grid34Temporal, dueBoth, "Format", "The editor uses the underlying value.");
+        await CheckFormHover(compactTemporal, dueBoth, "Format", null);
+        await CheckFormHover(grid34Temporal, dueBoth, "Editable", "enums, dates and times");
+        await CheckFormHover(compactTemporal, dueBoth, "Editable", null);
+
+        foreach (var (proj, body, from, to) in new[]
+        {
+            (grid34, """<DataGrid tx:DataGrid.RememberLayout="Checkout.Loans"/>""", "tx:DataGrid.RememberLayout", (string?)"RememberLayout"),
+            (compact, """<DataGrid tx:DataGrid.RememberLayout="Checkout.Loans"/>""", "tx:DataGrid.RememberLayout", null),
+            (grid34, """<DataGrid tx:DataGrid.ShowValidation="True"/>""", "tx:DataGrid.ShowValidation", "ShowValidation"),
+            (compact, """<DataGrid tx:DataGrid.ShowValidation="True"/>""", "tx:DataGrid.ShowValidation", null),
+            (grid34, """<DataGrid tx:Items.Virtualize="True"/>""", "tx:Items.Virtualize", "Virtualize"),
+            (grid34, """<DataGrid ItemsSource="{Bind Rows}" tx:Items.Search="{Bind Name}"><Column Bind="LabelCode" Searchable="True"/></DataGrid>""", "tx:Items.Search", "Search"),
+            (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Lookup="{tx:Bind Rows}" SelectedValuePath="LabelCode"/></DataGrid>""", "tx:Bind", "Bind"),
+            (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Filter="{tx:Bind Name}"/></DataGrid>""", "tx:Bind", "Bind")
+        })
+        {
+            var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", body);
+            var pos = markup.LastIndexOf(from, StringComparison.Ordinal);
+            var compactFix = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { proj },
+                new[] { projectPath }, path, markup, new TextSpan(pos + 1, 0), token);
+            if (to is null)
+                Require(compactFix is null, "Unexpected 3.4 compact fix for " + body);
+            else
+                Require(compactFix is not null && compactFix.TryApply(markup, out var applied) &&
+                    applied == markup.Remove(pos, from.Length).Insert(pos, to),
+                    "Expected compact spelling " + from + " -> " + to + " for " + body);
+        }
+
+        foreach (var (broken, typo, repairedToken) in new[]
+        {
+            ("""<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCod" Editable="True"/></DataGrid>""", "LabelCod", "LabelCode"),
+            ("""<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Filter="{Bind Naem}"/></DataGrid>""", "Naem", "Name"),
+            ("""<DataGrid ItemsSource="{Bind Rows}" Search="{Bind Naem}"><Column Bind="LabelCode" Searchable="True"/></DataGrid>""", "Naem", "Name")
+        })
+        {
+            var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", broken);
+            var pos = markup.IndexOf(typo, StringComparison.Ordinal);
+            var repairFix = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { grid34 },
+                new[] { projectPath }, path, markup, new TextSpan(pos + 1, 0), token);
+            Require(repairFix is { SuggestedMember: var member } && member == repairedToken &&
+                repairFix.TryApply(markup, out var fixedMarkup) && fixedMarkup == markup.Replace(typo, repairedToken),
+                "Expected typo repair " + typo + " -> " + repairedToken + " in " + broken);
+        }
+
+        var grid34Page = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", grid34Full);
+        var grid34Colors = await XamlExpressionColors.FindAsync(new[] { grid34 }, new[] { projectPath },
+            path, SourceText.From(grid34Page), token);
+        var coloredTexts = grid34Colors.Select(c => grid34Page.Substring(c.Span.Start, c.Span.Length)).ToArray();
+        Require(coloredTexts.Count(t => t == "Name") == 2 && coloredTexts.Count(t => t == "Rows") == 2,
+            "3.4 Search, Filter and Lookup bindings should be expression-colored: " + string.Join(", ", coloredTexts));
+
+        foreach (var (needle, expectedProp) in new[]
+        {
+            ("Bind=\"LabelText\"", "LabelText"),
+            ("DisplayMemberPath=\"LabelText\"", "LabelText"),
+            ("SelectedValuePath=\"LabelCode\"", "LabelCode"),
+            ("Lookup=\"{Bind Rows}\"", "Rows"),
+            ("Filter=\"{Bind Name}\"", "Name"),
+            ("Search=\"{Bind Name}\"", "Name")
+        })
+        {
+            var anchor = grid34Page.IndexOf(needle, StringComparison.Ordinal);
+            var pos = grid34Page.IndexOf(expectedProp, anchor, StringComparison.Ordinal);
+            var def = await XamlBindingNavigation.FindDefinitionAsync(new[] { grid34 }, new[] { projectPath },
+                path, grid34Page, new TextSpan(pos + 1, 0), token);
+            var tipInfo = await XamlPropertyQuickInfoProvider.FindAsync(new[] { grid34 }, new[] { projectPath },
+                path, grid34Page, pos + 1, token);
+            Require(def is not null && def.Text.ToString(def.Span) == expectedProp &&
+                tipInfo is { } hoverTip && hoverTip.Span == new TextSpan(pos, expectedProp.Length) &&
+                hoverTip.Content.Contains("." + expectedProp),
+                "Expected definition and hover for " + needle + ", got " + tipInfo?.Content);
+        }
+
+        var labelTextPos = grid34Page.IndexOf("DisplayMemberPath=\"LabelText\"", StringComparison.Ordinal) + "DisplayMemberPath=\"".Length;
+        var labelTextDef = await XamlBindingNavigation.FindDefinitionAsync(new[] { grid34 }, new[] { projectPath },
+            path, grid34Page, new TextSpan(labelTextPos + 1, 0), token) ?? throw new InvalidOperationException("Missing LabelText def.");
+        var labelTextDecl = await XamlBindingNavigation.FindPropertiesAsync(grid34.Solution, labelTextDef.Path, () => labelTextDef.Text, labelTextDef.Span, token);
+        var labelTextPlan = await XamlRenamePlan.CreateAsync(labelTextDecl, await XamlBindingNavigation.FindConsumersAsync(labelTextDecl, token),
+            new Dictionary<string, SourceText?> { [path] = SourceText.From(grid34Page) }, "DisplayLabel", token);
+        Require(labelTextPlan.CanApply &&
+            labelTextPlan.Files.Single(f => f.Path == path).After.ToString() == grid34Page.Replace("LabelText", "DisplayLabel"),
+            "Renaming a row/lookup display property must update both Bind and DisplayMemberPath. " + labelTextPlan.Preview);
+
+        var searchPos = grid34Page.IndexOf("Filter=\"{Bind Name}\"", StringComparison.Ordinal) + "Filter=\"{Bind ".Length;
+        var searchDef = await XamlBindingNavigation.FindDefinitionAsync(new[] { grid34 }, new[] { projectPath },
+            path, grid34Page, new TextSpan(searchPos + 1, 0), token) ?? throw new InvalidOperationException("Missing Name def.");
+        var searchDecl = await XamlBindingNavigation.FindPropertiesAsync(grid34.Solution, searchDef.Path, () => searchDef.Text, searchDef.Span, token);
+        var searchPlan = await XamlRenamePlan.CreateAsync(searchDecl, await XamlBindingNavigation.FindConsumersAsync(searchDecl, token),
+            new Dictionary<string, SourceText?> { [path] = SourceText.From(grid34Page) }, "FilterQuery", token);
+        Require(searchPlan.CanApply &&
+            searchPlan.Files.Single(f => f.Path == path).After.ToString() == grid34Page.Replace("{Bind Name}", "{Bind FilterQuery}"),
+            "Renaming a VM query property must update both DataGrid Search and Column Filter. " + searchPlan.Preview);
         const string columnFormat = """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="LabelCode" For| /></DataGrid>""";
         await CheckAttribute(implicitContext, columnFormat, "Format");
         await CheckAttribute(collections24, columnFormat);

@@ -93,6 +93,7 @@ forms below still work.
 | Inline state setters (2.10) | `Hover.Background="..."`, `Focus.BorderBrush="..."`, `Pressed.Opacity="..."`, `Disabled.Opacity="..."`, `Checked.*`, `Selected.*` — compiled into native WPF `Style` triggers (moves matching base attributes into base `Setter`s and preserves `Style="..."` via `BasedOn`) |
 | [Show an empty list template](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | `tx:Items.EmptyTemplate="{StaticResource Empty}"` |
 | [Generate read-only columns](SimpleXaml.md#infer-a-row-type-from-itemssource) | `<DataGrid ItemsSource="{tx:Bind Loans}" IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower" />` |
+| [Edit and filter a grid](GridEditing.md) (3.4 in development) | `<Column Bind="Status" Editable="True" />`, `Lookup="{Bind Suppliers}"`, `Sort`, `Filter`, `ShowValidation` and `RememberLayout` |
 | [Type explicit DataGrid columns](SimpleXaml.md#type-templates-styles-and-grid-columns) | `tx:DataGrid.RowType="vm:Loan"` |
 | [Defer a section](SimpleXaml.md#load-a-view-section-when-it-is-needed) | `tx:ContentControl.Load="{tx:Bind ShowDetails}"` |
 | [Read a UserControl property](SimpleXaml.md#bind-a-child-to-its-owning-usercontrol) | `Text="{tx:Control Caption}"` |

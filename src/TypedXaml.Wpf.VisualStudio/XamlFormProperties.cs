@@ -17,13 +17,14 @@ internal static class XamlFormProperties
     // A newer VSIX may serve projects that use different versions of the compiler.
     // The owner matters: TextBox.Label predates ComboBox.Label and DatePicker.Label.
     internal static bool IsColumnOption(string name) =>
-        name is "AutoHeader" or "Editable" or "Format" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath";
+        name is "AutoHeader" or "Editable" or "Format" or "Sort" or "Searchable" or "Filter" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath";
 
     internal static bool Supports(Project project, string? property)
     {
         var capability = property switch
         {
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
+            "Column.Sort" or "Column.Searchable" or "Column.Filter" or "DataGrid.ShowValidation" or "DataGrid.RememberLayout" => "_TypedXamlSupportsGrid34",
             "Column.Editable" => "_TypedXamlSupportsEditableColumns",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
             "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "WrapPanel.Spacing" or "TextBox.Label" or
@@ -34,6 +35,7 @@ internal static class XamlFormProperties
             "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering" or "Column.Format" => "_TypedXamlSupportsCollections25",
             "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.GroupBy" or "Items.SortBy" or
                 "Items.Loading" or "Items.LoadingText" or "Column.AutoHeader" or "Image.Phase" => "_TypedXamlSupportsCollectionViews",
+            "Items.Virtualize" => null,
             _ when Description(property) is not null => "_TypedXamlSupportsAdvancedForms",
             _ => null
         };
@@ -41,7 +43,7 @@ internal static class XamlFormProperties
             project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, capability);
     }
 
-    private static string? Description(string? property) => property switch
+    private static string? Description(string? property, bool grid34 = false) => property switch
     {
         "ButtonStyle.Variant" => "Choose Secondary, Primary, Danger, Success or Ghost. An explicit button style takes precedence.",
         "ButtonStyle.Size" => "Choose Small, Normal or Large. Each size follows the current theme density.",
@@ -57,19 +59,31 @@ internal static class XamlFormProperties
         "State.RetryCommand" => "Run a command when the user retries after an error.",
         "ContentControl.DetailOf" => "Shows the selected item of a named list. The child binds to the row type.",
         "ContentControl.EmptyText" => "Message shown when the named list has no selection.",
+        "Items.Virtualize" => "Enable recycling UI virtualization on this list or grid. Omit explicit virtualization settings and ItemsPanel.",
+        "Items.Search" when grid34 => "Filters this view using a string bound on the view model. Set Searchable on columns or specify SearchMembers on the grid.",
         "Items.Search" => "Filters this view using a string bound on the view model. Specify SearchMembers to choose row properties.",
         "Items.SearchMembers" => "Comma-separated string properties of the row. A match in any of them passes the search.",
         "Items.SortBy" => "Sort by a row property. Append desc for descending order or asc for ascending order.",
         "Items.GroupBy" => "Group this view by one row property.",
+        "Items.LiveSorting" when grid34 => "Reorder rows when sort keys change, if the view supports live sorting. Requires SortBy on the grid or Sort on a column.",
         "Items.LiveSorting" => "Reorder rows when sort keys change, if the view supports live sorting. Requires SortBy.",
         "Items.LiveGrouping" => "Regroup rows when group keys change, if the view supports live grouping. Requires GroupBy.",
+        "Items.LiveFiltering" when grid34 => "Recheck rows when filter or search properties change, if the view supports live filtering. Requires Filter or Search on the grid, or Filter on a column.",
         "Items.LiveFiltering" => "Recheck rows when filter or search properties change, if the view supports live filtering. Requires Filter or Search.",
-        "Column.Editable" => "Set True to edit a writable string, number or Boolean property on the row. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
-        "Column.Lookup" => "Use a collection from {StaticResource ...} as choices for a WPF combo box column. Editing is enabled by default.",
+        "DataGrid.ShowValidation" => "Expose validation errors on generated editors and rows as tooltips and automation help text.",
+        "DataGrid.RememberLayout" => "Save column widths, order and visibility under a stable key unique to this grid.",
+        "Column.Sort" => "Initial sort direction, Ascending or Descending. Multiple columns sort in declaration order.",
+        "Column.Searchable" => "Include this string column in the grid’s Search. Omit SearchMembers on the grid.",
+        "Column.Filter" => "Bind text on the grid view model to filter this string column. A row must match every active filter.",
+        "Column.Editable" when !grid34 => "Set True to edit a writable string, number or Boolean property on the row. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
+        "Column.Editable" => "Infer an editor for a writable row path, including enums, dates and times. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
+        "Column.Lookup" when !grid34 => "Use a collection from {StaticResource ...} as choices for a WPF combo box column. Editing is enabled by default.",
+        "Column.Lookup" => "Choose items from the view model with {Bind Departments} or from {StaticResource ...}. Omit SelectedValuePath to store whole items.",
         "Column.Editor" => "Use a DataTemplate from {StaticResource ...} to edit the row. Bind the editing control to the row property.",
         "Column.DisplayMemberPath" => "Show this property path on each Lookup item.",
         "Column.SelectedValuePath" => "Store this property of the selected Lookup item in the row. Omit to bind the whole item.",
-        "Column.Format" => "Apply a .NET format such as N2 or yyyy-MM-dd to a read-only text column.",
+        "Column.Format" when !grid34 => "Apply a .NET format such as N2 or yyyy-MM-dd to a read-only text column.",
+        "Column.Format" => "Apply a .NET display format such as N2 or yyyy-MM-dd. The editor uses the underlying value.",
         "Items.Filter" => "Show rows whose Boolean property is true and which also match the search.",
         "Items.Loading" => "Display the loading state while this Boolean value is true.",
         "Items.LoadingText" => "Customize the message shown while Loading is true.",
@@ -148,8 +162,30 @@ internal static class XamlFormProperties
             WpfNativeImplicitProperties.ControlsNamespace) is { Length: > 0 })
             ? WpfImplicitPropertyAliases.OptionalControlProperty(alias, element.Name.LocalName) : null;
         var canonical = optional ?? (columnOption ? "Column." + alias : WpfImplicitPropertyAliases.GetCanonicalName(alias, element.Name.LocalName));
-        if (qualified && canonical != name.LocalName || Description(canonical) is not { } description ||
+        var grid34 = (columnOption || element.Name.LocalName == "DataGrid") && Supports(project, "Column.Sort");
+        if (qualified && canonical != name.LocalName || Description(canonical, grid34) is not { } description ||
             !Supports(project, canonical)) return null;
+        if (!grid34)
+        {
+            if (columnOption)
+            {
+                if (alias == "Editable" && element.Attribute("Format") is not null) return null;
+                if (alias == "Format" &&
+                    (bool.TryParse(element.Attribute("Editable")?.Value, out var editable) && editable ||
+                     bool.TryParse(element.Attribute("IsReadOnly")?.Value, out var readOnly) && !readOnly))
+                    return null;
+            }
+            else if (canonical == "Items.LiveSorting" &&
+                element.Attribute("SortBy") is null &&
+                element.Attribute(XName.Get("Items.SortBy", WpfXmlNamespaces.TypedXaml)) is null)
+                return null;
+            else if (canonical == "Items.LiveFiltering" &&
+                element.Attribute("Search") is null &&
+                element.Attribute(XName.Get("Items.Search", WpfXmlNamespaces.TypedXaml)) is null &&
+                element.Attribute("Filter") is null &&
+                element.Attribute(XName.Get("Items.Filter", WpfXmlNamespaces.TypedXaml)) is null)
+                return null;
+        }
 
         if (canonical is "Items.SortBy" or "Items.GroupBy" && Supports(project, "Items.LiveSorting"))
             description = canonical == "Items.SortBy"

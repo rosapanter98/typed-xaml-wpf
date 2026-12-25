@@ -11,6 +11,13 @@ internal static partial class WpfNativeControlBehaviorEmitter
     {
         if (plans is not { Count: > 0 }) return string.Empty;
         var search = plans.Any(p => p.SearchMembers.Count != 0);
+        var filterCount = plans.Max(p => p.ColumnFilters.Count);
+        var dynamicFilter = search || filterCount > 0;
+        var factories = new StringBuilder();
+
+        static string Contains(string member, string term) =>
+            "row." + CodeGenUtilities.EscapeIdentifier(member) +
+            "?.IndexOf(" + term + ", global::System.StringComparison.CurrentCultureIgnoreCase) >= 0";
 
         string Property(string name, string type, string initial, string callback) => $$"""
             public static readonly global::System.Windows.DependencyProperty {{name}}Property =
@@ -34,19 +41,36 @@ internal static partial class WpfNativeControlBehaviorEmitter
             }
             foreach (var group in plan.GroupBy)
                 configure.AppendLine($"                    if (view.CanGroup) view.GroupDescriptions.Add(new global::System.Windows.Data.PropertyGroupDescription({CodeGenUtilities.EscapeStringLiteral(group)}));");
-            if (plan.SearchMembers.Count != 0 || plan.Filter is not null)
+            if (plan.SearchMembers.Count != 0 || plan.Filter is not null || plan.ColumnFilters.Count != 0)
             {
                 string predicate = "item is " + plan.RowType + " row";
                 if (plan.Filter is { } filter)
                     predicate += " && row." + CodeGenUtilities.EscapeIdentifier(filter);
-                if (plan.SearchMembers.Count != 0)
+                if (plan.SearchMembers.Count != 0 || plan.ColumnFilters.Count != 0)
                 {
-                    var comparisons = plan.SearchMembers.Select(member =>
-                        "row." + CodeGenUtilities.EscapeIdentifier(member) +
-                        "?.IndexOf(term, global::System.StringComparison.CurrentCultureIgnoreCase) >= 0");
-                    configure.AppendLine($"                    query.BaseFilter = item => {predicate};");
-                    configure.AppendLine($"                    query.CreateFilter = term => item => {predicate} && ({string.Join(" || ", comparisons)});");
-                    configure.AppendLine("                    query.Update(GetSearch(list));");
+                    // A view may outlive its grid. Its predicate closes over immutable text,
+                    // never the grid or a live editor. Read the text once per refresh.
+                    var arguments = new List<string>();
+                    var parameters = new List<string>();
+                    var conditions = new List<string>();
+                    if (plan.SearchMembers.Count != 0)
+                    {
+                        arguments.Add("GetSearch(list)?.Trim()");
+                        parameters.Add("string term");
+                        conditions.Add("(string.IsNullOrEmpty(term) || " +
+                            string.Join(" || ", plan.SearchMembers.Select(member => Contains(member, "term"))) + ")");
+                    }
+                    for (var i = 0; i < plan.ColumnFilters.Count; i++)
+                    {
+                        var term = "term" + i;
+                        arguments.Add("GetColumnFilter" + i + "(list)?.Trim()");
+                        parameters.Add("string " + term);
+                        conditions.Add("(string.IsNullOrEmpty(" + term + ") || " + Contains(plan.ColumnFilters[i], term) + ")");
+                    }
+                    factories.AppendLine($"    private static global::System.Predicate<object> Filter{plan.Id}({string.Join(", ", parameters)}) =>");
+                    factories.AppendLine($"        item => {predicate} && {string.Join(" && ", conditions)};");
+                    configure.AppendLine($"                    query.ReadFilter = () => Filter{plan.Id}({string.Join(", ", arguments)});");
+                    configure.AppendLine("                    query.Update();");
                 }
                 else configure.AppendLine($"                    if (view.CanFilter) view.Filter = item => {predicate};");
             }
@@ -65,7 +89,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 {
                     configure.AppendLine($"                        if (view.CanFilter && {live}.CanChangeLiveFiltering)");
                     configure.AppendLine("                        {");
-                    foreach (var member in plan.SearchMembers)
+                    foreach (var member in plan.SearchMembers.Concat(plan.ColumnFilters).Distinct())
                         configure.AppendLine($"                            {live}.LiveFilteringProperties.Add({CodeGenUtilities.EscapeStringLiteral(member)});");
                     if (plan.Filter is { } filterName)
                         configure.AppendLine($"                            {live}.LiveFilteringProperties.Add({CodeGenUtilities.EscapeStringLiteral(filterName)});");
@@ -81,6 +105,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
         {{Property("QueryPlan", "int", "-1", "OnQueryChanged")}}
         {{Property("QuerySource", "global::System.Collections.IEnumerable", "null", "OnQueryChanged")}}
         {{(search ? Property("Search", "string", "null", "OnSearchChanged") : "")}}
+        {{string.Concat(Enumerable.Range(0, filterCount).Select(i => Property("ColumnFilter" + i, "string", "null", "OnSearchChanged")))}}
+        {{factories}}
             private static readonly global::System.Windows.DependencyProperty QueryStateProperty =
                 global::System.Windows.DependencyProperty.RegisterAttached("QueryState", typeof(QueryState), typeof({{owner}}));
 
@@ -88,8 +114,13 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 global::System.Windows.DependencyPropertyChangedEventArgs args)
             {
                 var list = (global::System.Windows.Controls.ItemsControl)target;
+                if (list.GetValue(QueryStateProperty) is QueryState previous) previous.Detach();
                 var plan = GetQueryPlan(list);
-                if (plan < 0) return;
+                if (plan < 0)
+                {
+                    list.ClearValue(QueryStateProperty);
+                    return;
+                }
                 var source = GetQuerySource(list);
                 // IEnumerable can hide a shared view or a source that delegates sorting
                 // to the caller's list. Leave these sources under WPF's control.
@@ -106,6 +137,13 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 var query = new QueryState();
                 query.Source.Source = source;
                 var view = query.Source.View;
+                if (view == null)
+                {
+                    query.Detach();
+                    list.ClearValue(QueryStateProperty);
+                    list.SetCurrentValue(global::System.Windows.Controls.ItemsControl.ItemsSourceProperty, source);
+                    return;
+                }
                 using (view.DeferRefresh())
                 {
                     switch (plan)
@@ -119,61 +157,99 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
             private sealed class QueryState
             {
-                internal readonly global::System.Windows.Data.CollectionViewSource Source = new();
-        {{(search ? QuerySearch : "")}}
+                internal readonly global::System.Windows.Data.CollectionViewSource Source =
+                    new global::System.Windows.Data.CollectionViewSource();
+                internal void Detach()
+                {
+                    Source.Source = null;
+        {{(dynamicFilter ? "            DetachFilter();" : "")}}
+                }
+        {{(dynamicFilter ? QuerySearch : "")}}
             }
-        {{(search ? QuerySearchChanged : "")}}
+        {{(dynamicFilter ? QuerySearchChanged : "")}}
         """;
     }
 
     private const string QuerySearchChanged = """
             private static void OnSearchChanged(global::System.Windows.DependencyObject target,
-                global::System.Windows.DependencyPropertyChangedEventArgs args) =>
-                ((QueryState)target.GetValue(QueryStateProperty))?.Update((string)args.NewValue);
+                global::System.Windows.DependencyPropertyChangedEventArgs args)
+            {
+                if (!(target.GetValue(QueryStateProperty) is QueryState query)) return;
+                // Reassigning Filter refreshes every row, including virtualized rows.
+                // Treat null, empty, and differences in outer whitespace as the same term.
+                var oldTerm = (args.OldValue as string)?.Trim() ?? string.Empty;
+                var newTerm = (args.NewValue as string)?.Trim() ?? string.Empty;
+                if (oldTerm != newTerm) query.Update();
+            }
         """;
 
     private const string QuerySearch = """
-                internal global::System.Predicate<object> BaseFilter;
-                internal global::System.Func<string, global::System.Predicate<object>> CreateFilter;
-                private string term;
+                internal global::System.Func<global::System.Predicate<object>> ReadFilter;
                 private bool pending;
+                private bool detached;
+                private global::System.ComponentModel.INotifyPropertyChanged subscribedView;
 
-                internal void Update(string text)
+                private void DetachFilter()
                 {
-                    var view = Source.View;
-                    text = text?.Trim() ?? string.Empty;
-                    if (CreateFilter == null || !view.CanFilter || term == text) return;
-                    term = text;
-                    if (!pending) Apply();
+                    detached = true;
+                    pending = false;
+                    ReadFilter = null;
+                    if (subscribedView != null)
+                    {
+                        global::System.ComponentModel.PropertyChangedEventManager.RemoveHandler(subscribedView, EditChanged, string.Empty);
+                        subscribedView = null;
+                    }
                 }
 
-                private void Apply()
+                internal void Update()
                 {
+                    if (detached) return;
                     var view = Source.View;
-                    // WPF forbids refresh until EditItem/AddNew completes. Listen only during the
-                    // transaction. The active filter keeps its own term until the edit ends.
+                    if (pending || ReadFilter == null || view == null || !view.CanFilter) return;
+                    // WPF forbids refresh during EditItem/AddNew. Read the latest terms once
+                    // the transaction ends, even after multiple changes to separate filters.
                     if (view is global::System.ComponentModel.IEditableCollectionView editing &&
                         (editing.IsEditingItem || editing.IsAddingNew))
                     {
                         if (view is global::System.ComponentModel.INotifyPropertyChanged changes)
                         {
                             pending = true;
+                            subscribedView = changes;
                             global::System.ComponentModel.PropertyChangedEventManager.AddHandler(changes, EditChanged, string.Empty);
                         }
                         return;
                     }
-                    pending = false;
-                    view.Filter = term.Length == 0 ? BaseFilter : CreateFilter(term);
+                    view.Filter = ReadFilter();
                 }
 
                 private void EditChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)
                 {
+                    if (detached) return;
                     if (!(sender is global::System.ComponentModel.IEditableCollectionView editing) ||
                         editing.IsEditingItem || editing.IsAddingNew) return;
+                    subscribedView = null;
                     global::System.ComponentModel.PropertyChangedEventManager.RemoveHandler(
                         (global::System.ComponentModel.INotifyPropertyChanged)sender, EditChanged, string.Empty);
-                    Source.Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
-                        new global::System.Action(Apply));
+                    global::System.Windows.Threading.DispatcherOperation op;
+                    try
+                    {
+                        op = Source.Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
+                            new global::System.Action(Resume));
+                    }
+                    catch
+                    {
+                        pending = false;
+                        throw;
+                    }
+                    op.Aborted += (_, __) => pending = false;
+                    if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                        pending = false;
+                }
+
+                private void Resume()
+                {
+                    pending = false;
+                    Update();
                 }
         """;
 }

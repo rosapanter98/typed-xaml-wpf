@@ -1,0 +1,14 @@
+<DataGrid x:Class="EquipmentCheckout.Verification.GridLookup34"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:verify="clr-namespace:EquipmentCheckout.Verification"
+          xmlns:tx="urn:typed-xaml"
+          x:DataType="verify:SupplierDirectory34" ItemsSource="{Bind Loans}"
+          CanUserAddRows="False" ColumnWidth="*" EnableRowVirtualization="True"
+          VirtualizingPanel.VirtualizationMode="Recycling">
+  <Column Header="Supplier" Bind="SupplierId" Lookup="{Bind Suppliers}"
+          SelectedValuePath="Id" DisplayMemberPath="Name" />
+  <Column Header="Dispatch" Bind="DispatchSupplier" Lookup="{tx:Bind Suppliers}" DisplayMemberPath="Name" />
+  <Column Header="Confirmed" Bind="SupplierId" Lookup="{Bind Suppliers}"
+          SelectedValuePath="Id" DisplayMemberPath="Name" IsReadOnly="True" />
+</DataGrid>

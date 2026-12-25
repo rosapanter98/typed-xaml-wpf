@@ -62,10 +62,15 @@ internal static class XamlCompactAction
 
             // Comparing both outputs catches real properties, custom markup extensions,
             // foreign namespaces and ignored markup that would leave the spelling intact.
+            // Preserve the replaced token's width during comparison so later bindings on
+            // the same line keep identical authored source coordinates in trace metadata.
             var compiler = new WpfNativeBindingCompiler(false, properties, extensions);
             var before = compiler.PrepareForEditor(input, compilation, options, dictionary, token);
             if (!before.Success) return null;
-            var edited = text.Remove(start, qualified.Length).Insert(start, alias);
+            var padded = qualified.Length > alias.Length
+                ? alias + new string(' ', qualified.Length - alias.Length)
+                : alias;
+            var edited = text.Remove(start, qualified.Length).Insert(start, padded);
             var after = compiler.PrepareForEditor(input with { Text = edited }, compilation, options, dictionary, token);
             // Rewritten attributes can leave different amounts of padding in start tags.
             if (!after.Success || before.GeneratedSource != after.GeneratedSource ||

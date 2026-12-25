@@ -28,6 +28,8 @@
   <ItemGroup>
     <None Include="../../src/TypedXaml.Wpf.Build/buildTransitive/*.targets"
           Link="targets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/TypedXaml.Wpf.Tool/Eject.targets"
+          Link="targets/Eject.targets" CopyToOutputDirectory="PreserveNewest" />
     <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

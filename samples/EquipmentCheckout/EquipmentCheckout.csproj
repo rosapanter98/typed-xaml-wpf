@@ -83,6 +83,14 @@
     <!-- The direct verification run covers edits too. -->
     <TypedXamlDirectTwoWayBindings>true</TypedXamlDirectTwoWayBindings>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.4.0'))">
+    <CheckoutVerifyGrid34>true</CheckoutVerifyGrid34>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_GRID34</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyGrid34)' != 'true'">
+    <Page Remove="Verification\Grid*34*.xaml" />
+    <Compile Remove="Verification\Grid*34*.cs" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true'">
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPONENTS</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>
@@ -109,7 +117,7 @@
     <Compile Remove="Verification\SharedPathProbe.xaml.cs" />
     <Page Remove="Verification\TemplatePathProbe.xaml" />
     <Compile Remove="Verification\TemplatePathProbe.xaml.cs" />
-    <Page Remove="Verification\GridStressLight.xaml" />
+    <Page Remove="Verification\GridStressLight.xaml;Verification\GridStatusResource.xaml" />
     <Page Remove="Verification\LoanFilterProbe.xaml" />
     <Page Remove="Verification\SwapStress*.xaml;Verification\MixedStress*.xaml" />
     <Compile Remove="Verification\SwapStress*.cs;Verification\MixedStress*.cs;Verification\MemoryStress.cs" />

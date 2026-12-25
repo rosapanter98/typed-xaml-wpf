@@ -12,7 +12,7 @@ internal static partial class Program
         public string? AdapterPath => GeneratedSource is null ? null :
             Path.Combine(Path.GetDirectoryName(OriginalPath)!, "TypedXaml.Ejected." + Path.GetFileName(GeneratedSource));
     }
-    private sealed record EjectionExport(string Framework, IReadOnlyList<EjectionPage> Pages, string? SharedSource);
+    private sealed record EjectionExport(string Framework, IReadOnlyList<EjectionPage> Pages, string? SharedSource, string? HotReloadSource = null);
 
     private static IReadOnlyList<EjectionExport> ReadEjectionExports(string directory, string buildRoot, string project, bool expand = false)
     {
@@ -71,6 +71,14 @@ internal static partial class Program
                     throw new InvalidDataException($"Unexpected shared binding support file [{framework}].");
                 sources.Add(sharedSource);
             }
+            string? hotReloadSource = null;
+            if (expand && outputs.SelectSingleNode("Source[@Kind='HotReloadSupport']") is XmlElement hotReload)
+            {
+                hotReloadSource = NativePublicationStore.Confined(store.ContentRoot, ReadEjectionPath(hotReload.GetAttribute("Path")));
+                if (!hotReloadSource.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Unexpected hot-reload support file [{framework}].");
+                sources.Add(hotReloadSource);
+            }
             foreach (XmlElement page in outputs.SelectNodes("Page")!)
             {
                 var original = ReadEjectionPath(page.GetAttribute("OriginalPath"));
@@ -102,7 +110,7 @@ internal static partial class Program
             if (pages.Count != pageCount || sources.Count != sourceCount || sources.Count != outputs.SelectNodes("Source")!.Count)
                 throw new InvalidDataException($"The Native publication does not match the ejection receipt [{framework}].");
 
-            exports.Add(new EjectionExport(framework, pages, sharedSource));
+            exports.Add(new EjectionExport(framework, pages, sharedSource, hotReloadSource));
         }
 
         return exports.OrderBy(export => export.Framework, StringComparer.Ordinal).ToArray();

@@ -963,6 +963,13 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             if (target is null || TypeMemberFinder.IsSameOrDerivedFrom(targetOwner, target)) return true;
 
         // Filtering and search temporarily replace ItemsSource and need its binding to survive reload.
+        if (targetOwner.Name == "DataGrid")
+            foreach (var child in element.Elements())
+                if (HasColumnQuery(child) || child.Name.LocalName == "DataGrid.Columns" && child.Elements().Any(HasColumnQuery))
+                    return true;
+
+        static bool HasColumnQuery(XElement column) => column.Name.LocalName == "Column" &&
+            (column.Attribute("Sort") is not null || column.Attribute("Filter") is not null);
         foreach (var attr in element.Attributes())
         {
             if (attr.IsNamespaceDeclaration) continue;

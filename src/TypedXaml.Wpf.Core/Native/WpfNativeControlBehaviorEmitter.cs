@@ -12,7 +12,7 @@ internal enum WpfControlBehavior
     EmptyText = 65536, ShowBusy = 131072, StackBelow = 262144, Shortcut = 524288,
     MinColumnWidth = 1048576, ValidationSummary = 2097152, FocusFirstError = 4194304,
     CollectionQuery = 8388608, Loading = 16777216, LoadingText = 33554432, ImagePhase = 67108864,
-    ControlsFormFocus = 1 << 27
+    ControlsFormFocus = 1 << 27, RememberLayout = 1 << 28
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter
@@ -76,6 +76,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{((features & WpfControlBehavior.Searchable) != 0 ? Property("Searchable", "ComboBox", "bool", "false", "OnSearchableChanged") + Searchable : "")}}
             {{((features & WpfControlBehavior.Selectable) != 0 ? Property("Selectable", "TextBlock", "bool", "false", "OnSelectableChanged") + Selectable : "")}}
             {{((features & WpfControlBehavior.RememberPlacement) != 0 ? Property("RememberPlacement", "Window", "bool", "false", "OnRememberPlacementChanged") + RememberPlacement : "")}}
+            {{((features & WpfControlBehavior.RememberLayout) != 0 ? Property("RememberLayout", "DataGrid", "string", "null", "OnRememberLayoutChanged") + RememberLayout : "")}}
             {{((features & WpfControlBehavior.AutoToolTip) != 0 ? EmitAutoToolTip(attachedOwner) : "")}}
             {{(listAction ? Property("DoubleClick", "ListBox", command, "null", "OnRowActionChanged") : "")}}
             {{(gridAction ? Property("RowDoubleClick", "DataGrid", command, "null", "OnRowActionChanged") : "")}}

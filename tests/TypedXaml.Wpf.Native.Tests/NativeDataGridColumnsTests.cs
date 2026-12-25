@@ -46,6 +46,7 @@ public sealed class NativeDataGridColumnsTests
             public int Quantity { get; set; }
             public bool? Inspected { get; set; }
             public System.DateTime DueDate { get; set; }
+            public System.Guid TrackingId { get; set; }
             public Loan Child => this;
         }
         """;
@@ -191,9 +192,11 @@ public sealed class NativeDataGridColumnsTests
     [InlineData("Equipment", "public, non-init setter")]
     [InlineData("Serial", "public, non-init setter")]
     [InlineData("Lo&#99;ked", "public, non-init setter")]
-    [InlineData("DueDate", "string, Boolean or numeric")]
-    [InlineData("Child.Borrower", "direct row property")]
-    [InlineData("Borrower[0]", "direct row property")]
+    [InlineData("TrackingId", "enum, date or time")]
+    [InlineData("Child.Locked", "public, non-init setter")]
+    [InlineData("Child.Serial", "public, non-init setter")]
+    [InlineData("Child.TrackingId", "enum, date or time")]
+    [InlineData("Borrower[0]", "simple or dotted property path")]
     public void Unsupported_edit_points_at_the_authored_binding(string path, string message)
     {
         var fixture = NativeTestSchema.Prepare($"""
@@ -239,7 +242,7 @@ public sealed class NativeDataGridColumnsTests
         var completion = WpfBindingMemberCompletion.Find(fixture.Input, fixture.Compilation, fixture.Options,
             false, caret, TestContext.Current.CancellationToken, shorthand, attributeName: false);
         Assert.NotNull(completion);
-        Assert.Equal(["Borrower", "Inspected", "Quantity", "Returned"], completion.Members.ToArray());
+        Assert.Equal(["Borrower", "DueDate", "Inspected", "Quantity", "Returned"], completion.Members.ToArray());
         var references = WpfBindingReferenceService.FindPropertyReferences(fixture.Input, fixture.Compilation,
             fixture.Options, TestContext.Current.CancellationToken, directOnly: false, implicitProperties: shorthand);
         Assert.Equal("Borrower", Assert.Single(references).Property.Name);
@@ -251,6 +254,9 @@ public sealed class NativeDataGridColumnsTests
     [InlineData("Column", true, "Returnd", "Returned", false)]
     [InlineData("Column", true, "Quantty", "Quantity", false)]
     [InlineData("Column", true, "Child.Borower", "Child.Borrower", true)]
+    [InlineData("Column", true, "Child.Borower", "Child.Borrower", false)]
+    [InlineData("tx:Column", false, "Chlid.Borrower", "Child.Borrower", false)]
+    [InlineData("tx:Column", false, "DueDte", "DueDate", false)]
     public void Repair_targets_only_the_column_member(string column, bool shorthand, string path, string corrected, bool readOnly)
     {
         var fixture = NativeTestSchema.Prepare($"""
@@ -271,7 +277,8 @@ public sealed class NativeDataGridColumnsTests
 
     [Theory]
     [InlineData("Equipmnt", false)]
-    [InlineData("DueDte", false)]
+    [InlineData("Trackingd", false)]
+    [InlineData("Child.Lockd", false)]
     [InlineData("Lockd", false)]
     [InlineData("Chlid.Unknown", true)]
     public void No_column_repair_when_the_corrected_path_would_still_fail(string path, bool readOnly)

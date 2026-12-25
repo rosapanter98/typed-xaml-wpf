@@ -13,6 +13,7 @@
   <!-- Native preparation reads the opt-in from the generated editorconfig. -->
   <PropertyGroup Condition="'$(_TypedXamlEjectCapture)' == 'true'">
     <TypedXamlStockEjection Condition="'$(_TypedXamlExpand)' != 'true'">true</TypedXamlStockEjection>
+    <TypedXamlHotReload Condition="'$(_TypedXamlExpand)' != 'true'">false</TypedXamlHotReload>
   </PropertyGroup>
   <ItemGroup Condition="'$(_TypedXamlEjectCapture)' == 'true'">
     <CompilerVisibleProperty Include="TypedXamlStockEjection" />

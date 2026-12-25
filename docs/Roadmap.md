@@ -4,6 +4,21 @@ Read the [3.3 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
+## 3.4 · DataGrid editing and saved layouts (in development)
+
+The [DataGrid guide](GridEditing.md) shows an editable grid with stock WPF
+validation and virtualization. No extra runtime package is required.
+
+- Infer enum, date and time editors from the writable row property. Check nested
+  edits and lookup keys at build time, including choices on the parent view model.
+- Make error messages accessible during an edit. Let columns declare search
+  and sort keys using the existing private collection view.
+- Restore column width, visibility and order only for grids with a layout key.
+- Test commit, cancel, invalid input and recycling in Equipment Checkout.
+  [Replay the measurements](../samples/EquipmentCheckout/README.md#compare-supplier-lookups-and-enum-columns)
+  against stock WPF and 3.3.0 on the same rows. Worker notification ordering
+  stays unchanged.
+
 ## 3.3.0
 
 The [3.3.0 changelog](../CHANGELOG.md#330) covers the combined 3.1–3.3

@@ -79,7 +79,11 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 CloseIncompleteCall(input.Text, span, marker, implicitExtensions);
             var text = key.Input.Text.Insert(start, probe);
             if (import is not null)
-                text = text.Insert(import.Edits[0].Start, import.Edits[0].NewText);
+            {
+                var importStart = import.Edits[0].Start;
+                if (importStart > start) importStart += probe.Length - span.Length;
+                text = text.Insert(importStart, import.Edits[0].NewText);
+            }
             // Native parsing owns prefix resolution (including project prefixes), typed scopes
             // and quoted expressions. Only a supported typed operand can consume the probe.
             var members = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
@@ -307,6 +311,22 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
 
         bool? typedSource = null;
         bool HasQueryOption(string key) => owner.Attribute(key) is not null || owner.Attribute(tx + ("Items." + key)) is not null;
+        bool HasColumnOption(string key)
+        {
+            if (control != "DataGrid") return false;
+            var container = owner.Elements().FirstOrDefault(e => e.Name.LocalName == "DataGrid.Columns" &&
+                e.Name.Namespace == owner.Name.Namespace);
+            foreach (var column in (container ?? owner).Elements())
+            {
+                if (column.Name != tx + "Column" &&
+                    !(column.Name.LocalName == "Column" && column.Name.Namespace == owner.Name.Namespace))
+                    continue;
+                if (column.Attribute(key) is { } attr &&
+                    (key != "Searchable" || !bool.TryParse(attr.Value, out var enabled) || enabled))
+                    return true;
+            }
+            return false;
+        }
         bool CanQuery()
         {
             if (!context.Document.IsClassBacked || owner.Attribute("ItemsSource") is not { } source) return false;
@@ -365,10 +385,12 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                     !owner.Ancestors().Any(node => node.Name.LocalName is "DataTemplate" or "ControlTemplate" or
                         "HierarchicalDataTemplate" or "ResourceDictionary" or "Style" || node.Name == tx + "Template" ||
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
-                "LiveSorting" => HasQueryOption("SortBy") && (typedSource ??= CanQuery()),
+                "LiveSorting" => (HasQueryOption("SortBy") || HasColumnOption("Sort")) && (typedSource ??= CanQuery()),
                 "LiveGrouping" => HasQueryOption("GroupBy") && (typedSource ??= CanQuery()),
-                "LiveFiltering" => (HasQueryOption("Search") || HasQueryOption("Filter")) && (typedSource ??= CanQuery()),
-                "Search" or "SearchMembers" or "SortBy" or "GroupBy" or "Filter" =>
+                "LiveFiltering" => (HasQueryOption("Search") || HasQueryOption("Filter") || HasColumnOption("Filter")) && (typedSource ??= CanQuery()),
+                "SortBy" => !HasColumnOption("Sort") && (typedSource ??= CanQuery()),
+                "SearchMembers" => !HasColumnOption("Searchable") && (typedSource ??= CanQuery()),
+                "Search" or "GroupBy" or "Filter" =>
                     typedSource ??= CanQuery(),
                 "Phase" => context.Document.IsClassBacked && owner.Attribute("Source") is { } source &&
                     WpfNativeMarkupRewriter.TryImagePhasePath(source.Value, context, out _),
@@ -383,10 +405,11 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 "EmptyText" => context.Document.IsClassBacked && owner.Attribute(tx + "Items.EmptyTemplate") is null,
                 "InheritDataContext" => owner.Attribute("DataContext") is null &&
                     !owner.Elements().Any(child => child.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)),
+                "ShowValidation" when control == "DataGrid" => context.Document.IsClassBacked,
                 "Label" or "Required" or "ShowValidation" => owner.Parent is not null && context.Document.IsClassBacked &&
                     owner.Attribute(XName.Get("Key", WpfXmlNamespaces.Xaml)) is null,
                 "FocusFirstError" or "LabelPosition" or "Shortcut" or "ShowBusy" or "Placeholder" or "SelectAllOnFocus" or "Submit" or "ClearButton" or "AutoToolTip" or
-                    "Searchable" or "Selectable" or "RememberPlacement" or
+                    "Searchable" or "Selectable" or "RememberPlacement" or "RememberLayout" or
                     "AutoScroll" or "ScrollToSelection" or "DoubleClick" or "RowDoubleClick" => context.Document.IsClassBacked,
                 _ => true
             };

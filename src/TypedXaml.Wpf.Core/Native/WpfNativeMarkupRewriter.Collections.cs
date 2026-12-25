@@ -13,6 +13,7 @@ using TypedXaml.Wpf.Core.Binding;
 namespace TypedXaml.Wpf.Core.Native;
 
 internal sealed record WpfNativeCollectionPlan(int Id, string RowType, IReadOnlyList<string> SearchMembers,
+    IReadOnlyList<string> ColumnFilters,
     string? Filter, IReadOnlyList<(string Name, bool Descending)> SortBy, IReadOnlyList<string> GroupBy,
     bool LiveSorting, bool LiveGrouping, bool LiveFiltering);
 
@@ -27,16 +28,17 @@ internal sealed partial class WpfNativeMarkupRewriter
     // Keep inference, column checking and template checking on the authored ItemsSource.
     // Redirect its binding to the private view only after WPF has proved the row type.
     internal void RewriteCollectionQuery(XamlObjectNode node, List<XamlPropertyAssignment> options,
-        INamedTypeSymbol? host, BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings,
-        INamedTypeSymbol? row, ITypeSymbol? collection)
+        List<ColumnQuery>? columns, INamedTypeSymbol? host, BindingContext context,
+        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, INamedTypeSymbol? row, ITypeSymbol? collection)
     {
+        var first = options.FirstOrDefault() ?? columns![0].Option;
         var list = host?.Name is "ListBox" or "ListView" &&
             WpfKnownTypeResolver.TryResolve("System.Windows.Controls", host.Name, context.Compilation, out var listType) &&
             SymbolEqualityComparer.Default.Equals(host, listType);
         if (host is null || !context.Document.IsClassBacked || !context.CompiledBindingsAllowed ||
             !list && !WpfDataGridRowType.IsStockGrid(host, context))
         {
-            Fail(options[0], "requires a stock ListBox, ListView or DataGrid in a class-backed view.");
+            Fail(first, "requires a stock ListBox, ListView or DataGrid in a class-backed view.");
             return;
         }
 
@@ -49,7 +51,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             collection.AllInterfaces.Any(i => i.ToDisplayString() is "System.ComponentModel.IBindingList" or
                 "System.ComponentModel.IListSource"))
         {
-            Fail(options[0], "requires ItemsSource bound with tx:Bind to a typed collection of CLR rows. Use the original collection instead of a view or binding list.");
+            Fail(first, "requires ItemsSource bound with tx:Bind to a typed collection of CLR rows. Use the original collection instead of a view or binding list.");
             return;
         }
 
@@ -119,10 +121,15 @@ internal sealed partial class WpfNativeMarkupRewriter
                     break;
             }
         }
+        var grid = attributes[(source.Line, source.Column)].Single().Parent!;
+        var filters = new List<string>();
+        if (columns is not null && !AddColumnQueries(columns, options, host, row, context, bindings, sort, members, filters, grid))
+            return;
+
         if ((search is null) != (members.Count == 0))
         {
             Fail(search ?? options.First(a => a.PropertyName == "Items.SearchMembers"),
-                "requires both Search and SearchMembers on the same control.");
+                "requires Search and either SearchMembers or Searchable columns on the same control.");
             return;
         }
 
@@ -132,7 +139,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             {
                 "Items.LiveSorting" when sort.Count == 0 => "SortBy",
                 "Items.LiveGrouping" when group.Count == 0 => "GroupBy",
-                "Items.LiveFiltering" when filter is null && search is null => "Filter or Search",
+                "Items.LiveFiltering" when filter is null && search is null && filters.Count == 0 => "Filter or Search",
                 _ => null
             };
             if (missing is null) continue;
@@ -140,7 +147,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             return;
         }
 
-        if (IsDesignerPreview || sort.Count == 0 && group.Count == 0 && filter is null && search is null)
+        if (IsDesignerPreview || sort.Count == 0 && group.Count == 0 && filter is null && search is null && filters.Count == 0)
         {
             foreach (var option in options)
                 attributes[(option.Line, option.Column)].Single().Remove();
@@ -150,7 +157,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         collectionPlans ??= new();
         var id = collectionPlans.Count;
         collectionPlans.Add(new WpfNativeCollectionPlan(id, row.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            members, filter, sort, group, live.Contains("Items.LiveSorting"), live.Contains("Items.LiveGrouping"),
+            members, filters, filter, sort, group, live.Contains("Items.LiveSorting"), live.Contains("Items.LiveGrouping"),
             live.Contains("Items.LiveFiltering")));
         behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         behaviors |= WpfControlBehavior.CollectionQuery;
@@ -177,6 +184,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
         }
 
+        if (!planWritten)
+            grid.Add(new XAttribute(Property("QueryPlan"), id.ToString(CultureInfo.InvariantCulture)));
+
         bool Member(XamlPropertyAssignment option, string name, int start, HashSet<string>? used = null)
         {
             bool Eligible(IPropertySymbol? property) =>
@@ -187,6 +197,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     "Items.SearchMembers" => property.Type.SpecialType == SpecialType.System_String,
                     "Items.Filter" => property.Type.SpecialType == SpecialType.System_Boolean,
+                    "Items.SortBy" => list || AcceptsSort(property.Type) || !HasBoundLookup(node, host, context, property.Name),
                     _ => true
                 });
 
@@ -208,6 +219,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     "Items.SearchMembers" => "string ",
                     "Items.Filter" => "Boolean ",
+                    "Items.SortBy" when symbol is not null && !list && !AcceptsSort(symbol.Type) => "comparable ",
                     _ => ""
                 };
                 var error = new DiagnosticInfo("TX0218", $"tx:{option.PropertyName} expects a readable {kind}property on {row.Name}. Check '{name}'.",
@@ -225,7 +237,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     }
 
     private bool BindSearch(XamlPropertyAssignment search, INamedTypeSymbol host, BindingContext context,
-        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
+        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, XAttribute? columnTarget = null)
     {
         if (WpfCompiledBinding.IsDirectMarker(search.Value, context) &&
             parser.TryParseMarkupExtension(search.Value.Trim(), out var markup) &&
@@ -237,13 +249,18 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (source?.Type.SpecialType == SpecialType.System_String)
             {
                 if (!IsDesignerPreview)
-                    bindings.Add(new ResolvedPropertyAssignment("Search", expression, null, null, search.Line, search.Column,
+                {
+                    var binding = new ResolvedPropertyAssignment("Search", expression, null, null, search.Line, search.Column,
                         ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
-                        FrameworkPayload: new ResolvedFrameworkPropertyPayload("WPF", null, null, BindingKind: bindingKind)));
+                        FrameworkPayload: new ResolvedFrameworkPropertyPayload("WPF", null, null, BindingKind: bindingKind));
+                    if (columnTarget is not null) (columnTargets ??= new()).Add(binding, columnTarget);
+                    bindings.Add(binding);
+                }
                 return true;
             }
         }
-        Report(context, search.Line, search.Column, "tx:Items.Search requires tx:Bind to a string property on the view model.");
+        Report(context, search.Line, search.Column, (columnTarget is null ? "tx:Items.Search" : "Column Filter") +
+            " requires tx:Bind to a string property on the view model.");
         return false;
     }
 }

@@ -90,6 +90,21 @@ internal static partial class Program
         Require(await XamlDesignerAction.PrepareAsync(compact, path, collection.Replace("LabelText desc", "Unknown"), 2, token) is null &&
             await XamlDesignerAction.PrepareAsync(compact, path, collection, 4, token) is null,
             "Invalid collection paths or an unrelated child must not offer a preview.");
+        const string grid34PreviewSource = """
+            <UserControl x:Class="QuickFixFixture.View" DataType="ViewModel">
+                <DataGrid ItemsSource="{Bind Rows}" Virtualize="True" Search="{Bind Name}" ShowValidation="True" LiveSorting="True" LiveFiltering="True">
+                    <Column Bind="LabelText" Searchable="True" Sort="Ascending" Filter="{Bind Name}" Editable="True"/>
+                    <Column Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" DisplayMemberPath="LabelText"/>
+                </DataGrid>
+            </UserControl>
+            """;
+        var grid34Preview = await XamlDesignerAction.PrepareAsync(compact, path, grid34PreviewSource, 2, token);
+        Require(grid34Preview is not null && grid34Preview.Contains("ItemsSource=\"{tx:Bind Rows}\"") &&
+            grid34Preview.Contains("EnableRowVirtualization=\"True\"") &&
+            !grid34Preview.Contains("ShowValidation=") && !grid34Preview.Contains("Searchable=") &&
+            !grid34Preview.Contains("Filter=") && !grid34Preview.Contains("Lookup=") &&
+            !grid34Preview.Contains("__WXSG_"),
+            "Preview a 3.4 DataGrid cleanly without generated lookup, filter or validation helpers: " + grid34Preview);
         var adaptive = grid.Replace("Rows=\"Auto,*\" RowSpacing=\"12\"", "MinColumnWidth=\"200\" Spacing=\"12\"")
             .Replace("Row=\"1\"", "");
         var adaptivePreview = await XamlDesignerAction.PrepareAsync(compact, path, adaptive, 2, token);

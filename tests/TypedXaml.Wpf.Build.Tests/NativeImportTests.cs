@@ -169,6 +169,104 @@ public sealed class NativeImportTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false, null, false)]
+    [InlineData(true, null, false)]
+    [InlineData(true, "false", false)]
+    [InlineData(false, "true", false)]
+    [InlineData(true, "true", true)]
+    public async Task SharedDispatcherQueueRequiresExplicitDirectOptIn(bool direct, string queue, bool enabled)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml shared queue ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp",
+                new XElement("TypedXamlDirectBindings", direct),
+                queue is null ? null : new XElement("TypedXamlSharedDispatcherQueue", queue),
+                new XElement("DefineConstants", "APP_FEATURE"));
+            var result = await BuildTaskTestHost.Run(project, "InspectDefines");
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("APP_FEATURE", result.Text, StringComparison.Ordinal);
+            Assert.Equal(enabled, result.Text.Contains("TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE", StringComparison.Ordinal));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedDispatcherQueueRespectsLateOverrides(bool enabled)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml late shared queue ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp",
+                new XElement("TypedXamlDirectBindings", true),
+                new XElement("TypedXamlSharedDispatcherQueue", !enabled));
+            File.WriteAllText(Path.Combine(directory.FullName, "Directory.Build.targets"),
+                $"<Project><PropertyGroup><TypedXamlSharedDispatcherQueue>{enabled}</TypedXamlSharedDispatcherQueue></PropertyGroup></Project>");
+            var result = await BuildTaskTestHost.Run(project, "InspectDefines");
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal(enabled, result.Text.Contains("TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE", StringComparison.Ordinal));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedDispatcherQueueCommandLineToggleOverridesProjectSetting(bool enabled)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml cli shared queue ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp",
+                new XElement("TypedXamlDirectBindings", true),
+                new XElement("TypedXamlSharedDispatcherQueue", !enabled),
+                new XElement("DefineConstants", "APP_FEATURE"));
+            var result = await BuildTaskTestHost.Run(project, "InspectDefines",
+                $"-p:TypedXamlSharedDispatcherQueue={enabled.ToString().ToLowerInvariant()}");
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("APP_FEATURE", result.Text, StringComparison.Ordinal);
+            Assert.Equal(enabled, result.Text.Contains("TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE", StringComparison.Ordinal));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false, "true", "false")]
+    [InlineData(true, "", "true")]
+    public async Task EjectTargetsDisablesHotReloadForEjectAndPreservesItForExpand(bool expand, string expectedStockEjection, string expectedHotReload)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml eject targets ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "App.csproj");
+            var ejectTargets = Path.Combine(AppContext.BaseDirectory, "targets", "Eject.targets");
+            new XElement("Project",
+                new XElement("PropertyGroup",
+                    new XElement("UseWPF", true),
+                    new XElement("TypedXamlEnabled", true),
+                    new XElement("TypedXamlHotReload", true)),
+                new XElement("Import", new XAttribute("Project", ejectTargets)),
+                new XElement("Target", new XAttribute("Name", "InspectEject"),
+                    new XElement("Message", new XAttribute("Importance", "high"),
+                        new XAttribute("Text", "Eject=$(TypedXamlStockEjection)|HotReload=$(TypedXamlHotReload)"))))
+                .Save(project);
+
+            var args = expand
+                ? new[] { $"-p:TypedXamlEjectProject={project}", "-p:_TypedXamlExpand=true" }
+                : new[] { $"-p:TypedXamlEjectProject={project}" };
+            var result = await BuildTaskTestHost.Run(project, "InspectEject", args);
+            Assert.True(result.ExitCode == 0, result.Text);
+            Assert.Contains($"Eject={expectedStockEjection}|HotReload={expectedHotReload}", result.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task ParentCannotSilentlyCompileMarkupOnlyDirectBindings()
     {

@@ -66,6 +66,10 @@ internal static class PopupLifecycleSmoke
                 }
             }
 
+#if CHECKOUT_VERIFY_GRID34
+            try { GridEditor34Probe.VerifyCalendarPopup(); }
+            catch (Exception error) { failures.Add($"DataGrid calendar: {error}"); }
+#endif
             foreach (string failure in failures)
                 Console.Error.WriteLine(failure);
             app.Shutdown(failures.Count == 0 ? 0 : 1);

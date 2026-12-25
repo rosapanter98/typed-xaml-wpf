@@ -39,6 +39,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal void ApplyColumnLists()
     {
         ApplyCompactColumns();
+        ApplyGridValidation();
         if (columnLists is null) return;
         foreach (var (source, columns, setAutoGenerate) in columnLists)
         {

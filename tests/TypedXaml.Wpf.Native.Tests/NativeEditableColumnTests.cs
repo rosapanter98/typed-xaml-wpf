@@ -335,4 +335,23 @@ public sealed class NativeEditableColumnTests
             fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
             new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary)));
     }
+
+    [Fact]
+    public void Formatted_columns_wire_clipboard_formatting_and_respect_explicit_clipboard_binding()
+    {
+        var fixture = Prepare("""
+            <Column Bind="Date" Format="yyyy-MM-dd"/>
+            <Column Bind="Timestamp" Editable="True" Format="yyyy-MM-dd"/>
+            <Column Bind="Code" Format="D4" ClipboardContentBinding="{Binding Code}"/>
+            <Column Bind="Code" Format="D4" ClipboardContentBinding="{tx:Bind Name, Mode=OneTime}"/>
+            """);
+        fixture.AssertSuccess(5);
+        var columns = Columns(fixture);
+        XNamespace wpf = NativeTestSchema.Presentation;
+        Assert.Equal(wpf + "DataGridTextColumn", columns[0].Name);
+        Assert.Equal("{Binding Code}", (string?)columns[2].Attribute("ClipboardContentBinding"));
+        Assert.Contains("__WXSG_Binding_", (string?)columns[3].Attribute("ClipboardContentBinding"));
+        Assert.Contains("__WXSG_Format_", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Prepare("""<Column Bind="Code" Format="D4" ClipboardContentBinding="{tx:Bind Missing, Mode=OneTime}"/>""").AssertFailure("TX0215");
+    }
 }

@@ -95,7 +95,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var tag = text.Substring(offset, caret - offset);
                 if (TryFindAttributeQuote(tag, out var quote) && quote > 0 &&
                     AttributeName(tag.Substring(0, quote)) is { } attr &&
-                    (attr is "Filter" or "DisplayMemberPath" or "SelectedValuePath" ||
+                    (attr is "Filter" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding" ||
                      attr == "Lookup" && !tag.Substring(quote + 1).TrimStart().StartsWith("{StaticResource", StringComparison.Ordinal)))
                     return null;
             }
@@ -103,44 +103,73 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 XamlTemplatePartEditor.Find(project, s.Input, s.Compilation, s.Options,
                     new Microsoft.CodeAnalysis.Text.TextSpan(caret, 0), token)?.Complete(caret) ??
                 XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token, s.Dictionary);
+            var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
-                caret, token, implicitProperties, attributeName, XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
+                caret, token, implicitProperties, attributeName, implicitExtensions);
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.
-            if (attributeName && current is not null && !IsStyleTag(text, caret) && !inlineState)
+            if (attributeName && !IsStyleTag(text, caret) && !inlineState)
             {
-                var available = current.Members;
-                if (!XamlBindingQuickFixProvider.SupportsSelectionShorthand(project))
-                    available = available.Remove("SelectedItems");
                 var start = caret > 0 ? text.LastIndexOf('<', caret - 1) : -1;
                 var control = start >= 0 ? TagName(text, start + 1, caret) : null;
-                available = available.RemoveAll(name => !XamlFormProperties.Supports(project,
-                    control == "Column" && XamlFormProperties.IsColumnOption(name) ? "Column." + name :
-                        WpfImplicitPropertyAliases.OptionalControlProperty(name, control) ??
-                        WpfImplicitPropertyAliases.GetCanonicalName(name, control)));
-                if (start >= 0 && control is "DataGrid" or "Column" &&
-                    !XamlFormProperties.Supports(project, "Column.Sort"))
+                if (start >= 0 && control == "Column" && !s.Dictionary &&
+                    XamlFormProperties.Supports(project, "Column.ClipboardContentBinding"))
                 {
+                    var wordStart = caret;
+                    var wordEnd = caret;
+                    while (wordStart > 0 && (char.IsLetterOrDigit(text[wordStart - 1]) || text[wordStart - 1] == '_')) wordStart--;
+                    while (wordEnd < text.Length && (char.IsLetterOrDigit(text[wordEnd]) || text[wordEnd] == '_')) wordEnd++;
+                    var prefix = text.Substring(wordStart, caret - wordStart);
                     var attrs = ReadStartTagAttributes(text, start);
-                    if (control == "DataGrid")
+                    if ("ClipboardContentBinding".StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                        !attrs.ContainsKey("ClipboardContentBinding") &&
+                        (current is not null || XamlFormProperties.IsCompactColumnAt(s.Input, s.Compilation, s.Options,
+                            wordStart, wordEnd - wordStart, implicitProperties, implicitExtensions, token)))
                     {
-                        if (!attrs.ContainsKey("SortBy") && !attrs.ContainsKey("Items.SortBy"))
-                            available = available.Remove("LiveSorting");
-                        if (!attrs.ContainsKey("Search") && !attrs.ContainsKey("Items.Search") &&
-                            !attrs.ContainsKey("Filter") && !attrs.ContainsKey("Items.Filter"))
-                            available = available.Remove("LiveFiltering");
-                    }
-                    else
-                    {
-                        if (attrs.ContainsKey("Format"))
-                            available = available.Remove("Editable");
-                        if (attrs.TryGetValue("Editable", out var editable) && bool.TryParse(editable, out var isEditable) && isEditable ||
-                            attrs.TryGetValue("IsReadOnly", out var readOnly) && bool.TryParse(readOnly, out var isReadOnly) && !isReadOnly)
-                            available = available.Remove("Format");
+                        if (current is null)
+                            current = new WpfBindingMemberCompletion(
+                                Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(wordStart, wordEnd),
+                                ImmutableArray.Create("ClipboardContentBinding"));
+                        else if (!current.Members.Contains("ClipboardContentBinding"))
+                            current = current with
+                            {
+                                Members = current.Members.Add("ClipboardContentBinding").Sort(StringComparer.Ordinal)
+                            };
                     }
                 }
-                current = current with { Members = available };
-                if (current.Members.IsEmpty) return null;
+                if (current is not null)
+                {
+                    var available = current.Members;
+                    if (!XamlBindingQuickFixProvider.SupportsSelectionShorthand(project))
+                        available = available.Remove("SelectedItems");
+                    available = available.RemoveAll(name => !XamlFormProperties.Supports(project,
+                        control == "Column" && XamlFormProperties.IsColumnOption(name) ? "Column." + name :
+                            WpfImplicitPropertyAliases.OptionalControlProperty(name, control) ??
+                            WpfImplicitPropertyAliases.GetCanonicalName(name, control)));
+                    if (start >= 0 && control is "DataGrid" or "Column" &&
+                        !XamlFormProperties.Supports(project, "Column.Sort"))
+                    {
+                        var attrs = ReadStartTagAttributes(text, start);
+                        if (control == "DataGrid")
+                        {
+                            if (!attrs.ContainsKey("SortBy") && !attrs.ContainsKey("Items.SortBy"))
+                                available = available.Remove("LiveSorting");
+                            if (!attrs.ContainsKey("Search") && !attrs.ContainsKey("Items.Search") &&
+                                !attrs.ContainsKey("Filter") && !attrs.ContainsKey("Items.Filter"))
+                                available = available.Remove("LiveFiltering");
+                        }
+                        else
+                        {
+                            if (attrs.ContainsKey("Format"))
+                                available = available.Remove("Editable");
+                            if (attrs.TryGetValue("Editable", out var editable) && bool.TryParse(editable, out var isEditable) && isEditable ||
+                                attrs.TryGetValue("IsReadOnly", out var readOnly) && bool.TryParse(readOnly, out var isReadOnly) && !isReadOnly)
+                                available = available.Remove("Format");
+                        }
+                    }
+                    current = current with { Members = available };
+                    if (current.Members.IsEmpty) return null;
+                }
             }
             if (current is null || common is not null &&
                     (common.Span != current.Span || common.Import?.Edits[0] != current.Import?.Edits[0]))

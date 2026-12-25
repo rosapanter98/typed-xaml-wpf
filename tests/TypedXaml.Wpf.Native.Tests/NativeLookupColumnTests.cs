@@ -636,4 +636,217 @@ public sealed partial class DirectBindingTests
                 try { System.IO.Directory.Delete(folder, recursive: true); } catch { }
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NativeLookupColumn_clipboard_copies_display_labels_handles_missing_keys_and_respects_overrides(bool direct)
+    {
+        var fixture = PrepareLookup("""
+            <Column Bind="DepartmentId" Lookup="{Bind Catalog.Departments}" SelectedValuePath="Nested.Id" DisplayMemberPath="Name"/>
+            <Column Bind="Department" Lookup="{Bind Departments}" DisplayMemberPath="Nested.Name"/>
+            <Column Bind="Department" Lookup="{Bind Departments}"/>
+            <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"
+                    ClipboardContentBinding="{Binding DepartmentId}"/>
+            <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"
+                    ClipboardContentBinding="{Bind Label}"/>
+            """, direct: direct);
+        fixture.AssertSuccess(12);
+        PrepareLookup("""
+            <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"
+                    ClipboardContentBinding="{Bind MissingMember}"/>
+            """, direct: direct).AssertFailure("TX0215");
+
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var modelType = assembly.GetType("NativePrepareFixture.DirectoryModel", true)!;
+            var deptType = assembly.GetType("NativePrepareFixture.Department", true)!;
+            dynamic model = Activator.CreateInstance(modelType)!;
+            dynamic row = model.Rows[0];
+            row.Department = model.Departments[1];
+            row.Label = "CustomClip";
+            view.DataContext = (object)model;
+
+            // Copying before layout / cell realization connects lazily and resolves display labels.
+            Assert.Equal("Finance", grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal("Operations", grid.Columns[1].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal("Operations", grid.Columns[2].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal(1, grid.Columns[3].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal("CustomClip", grid.Columns[4].OnCopyingCellClipboardContent((object)row));
+
+            using var host = new HwndSource(new HwndSourceParameters("LookupClip") { WindowStyle = 0, Width = 520, Height = 180 })
+                { RootVisual = view };
+            view.Measure(new Size(520, 180));
+            view.Arrange(new Rect(0, 0, 520, 180));
+            Pump();
+
+            // CopyingCellClipboardContent event receives the resolved display label.
+            object? eventContent = null;
+            grid.Columns[0].CopyingCellClipboardContent += (_, args) => eventContent = args.Content;
+            Assert.Equal("Finance", grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal("Finance", eventContent);
+
+            // Renaming a choice updates clipboard output immediately, even before pumping the dispatcher.
+            model.Departments[0].Rename("Capital");
+            Assert.Equal("Capital", grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+            Pump();
+            Assert.Equal("Capital", Display(0));
+
+            // Missing-key and null rows copy empty string.
+            row.DepartmentId = 999;
+            Assert.Equal("", grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal(999, grid.Columns[3].OnCopyingCellClipboardContent((object)row));
+            row.DepartmentId = null;
+            Assert.Equal("", grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+
+            // Detached object or null object copies empty string.
+            dynamic detached = Activator.CreateInstance(deptType, 99, "Detached")!;
+            row.Department = detached;
+            Assert.Equal("", grid.Columns[1].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal("", grid.Columns[2].OnCopyingCellClipboardContent((object)row));
+            row.Department = null;
+            Assert.Equal("", grid.Columns[1].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal("", grid.Columns[2].OnCopyingCellClipboardContent((object)row));
+
+            // Runtime explicit ClipboardContentBinding overrides default lookup label and clears cleanly.
+            row.DepartmentId = 1;
+            var custom = new System.Windows.Data.Binding("DepartmentId");
+            grid.Columns[0].ClipboardContentBinding = custom;
+            Assert.Same(custom, grid.Columns[0].ClipboardContentBinding);
+            Assert.Equal(1, grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+            grid.Columns[0].ClipboardContentBinding = null;
+            Assert.Equal("Capital", grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+
+            // Detaching and re-attaching the column restores clipboard lookup resolution.
+            var col0 = grid.Columns[0];
+            grid.Columns.RemoveAt(0);
+            Pump();
+            grid.Columns.Insert(0, col0);
+            Assert.Equal("Capital", grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+
+            string Display(int index)
+            {
+                Pump();
+                return Assert.IsAssignableFrom<TextBlock>(grid.Columns[index].GetCellContent((object)row)).Text;
+            }
+
+            void Pump()
+            {
+                view.UpdateLayout();
+                Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            }
+        });
+    }
+
+    [Fact]
+    public void NativeLookupColumn_clipboard_copies_formatted_numeric_and_temporal_values()
+    {
+        const string formatSource = """
+            using System;
+            using System.Collections.ObjectModel;
+            using System.ComponentModel;
+            namespace NativePrepareFixture;
+            public sealed class InvoiceRow : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged;
+                private DateOnly? due = new DateOnly(2026, 3, 15);
+                public decimal Amount { get; set; } = 1234.5m;
+                public int Weight { get; set; } = 42;
+                public DateTime Stamp { get; set; } = new DateTime(2026, 3, 15, 14, 30, 0);
+                public DateOnly? Due
+                {
+                    get => due;
+                    set { due = value; PropertyChanged?.Invoke(this, new(nameof(Due))); }
+                }
+                public string Note { get; set; } = "RawNote";
+            }
+            public sealed class InvoiceModel : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged;
+                public ObservableCollection<InvoiceRow> Rows { get; } = [new InvoiceRow()];
+            }
+            """;
+
+        // Standalone formatted grid (no Lookup columns) still emits the format converter and compiles on C# 9.
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid ItemsSource="{Bind Rows}" CanUserAddRows="False">
+              <Column Bind="Amount" Format="N2"/>
+              <Column Bind="Weight" Format="#,##0 'kg'"/>
+              <Column Bind="Stamp" Format="yyyy-MM-dd HH:mm"/>
+              <Column Bind="Due" Editable="True" Format="yyyy-MM-dd"/>
+              <Column Bind="Amount" Format="N2" ClipboardContentBinding="{Binding Amount}"/>
+              <Column Bind="Amount" Format="N2" ClipboardContentBinding="{Bind Note}"/>
+            </DataGrid>
+            """, dataType: "local:InvoiceModel", implicitProperties: true, implicitExtensions: true,
+            extraSource: formatSource);
+        fixture.AssertSuccess(8);
+        var parse9 = new Microsoft.CodeAnalysis.CSharp.CSharpParseOptions(Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp9);
+        NativeFixture.AssertCompiles(Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+            "FormattedClip9_" + Guid.NewGuid().ToString("N"),
+            [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9)],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary)));
+
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var modelType = assembly.GetType("NativePrepareFixture.InvoiceModel", true)!;
+            dynamic model = Activator.CreateInstance(modelType)!;
+            dynamic row = model.Rows[0];
+            view.DataContext = (object)model;
+            using var host = new HwndSource(new HwndSourceParameters("FormatClip") { WindowStyle = 0, Width = 640, Height = 180 })
+                { RootVisual = view };
+            view.Measure(new Size(640, 180));
+            view.Arrange(new Rect(0, 0, 640, 180));
+            Pump();
+
+            // Display cells show formatted text AND clipboard copies the formatted text (not raw numeric/temporal values).
+            Assert.Equal("1,234.50", Display(0));
+            Assert.Equal("1,234.50", Assert.IsType<string>(grid.Columns[0].OnCopyingCellClipboardContent((object)row)));
+            Assert.Equal("42 kg", Display(1));
+            Assert.Equal("42 kg", Assert.IsType<string>(grid.Columns[1].OnCopyingCellClipboardContent((object)row)));
+            Assert.Equal("2026-03-15 14:30", Display(2));
+            Assert.Equal("2026-03-15 14:30", Assert.IsType<string>(grid.Columns[2].OnCopyingCellClipboardContent((object)row)));
+            Assert.Equal("2026-03-15", Display(3));
+            Assert.Equal("2026-03-15", Assert.IsType<string>(grid.Columns[3].OnCopyingCellClipboardContent((object)row)));
+
+            // Explicit ClipboardContentBinding overrides stay intact while display keeps Format.
+            Assert.Equal("1,234.50", Display(4));
+            Assert.Equal(1234.5m, grid.Columns[4].OnCopyingCellClipboardContent((object)row));
+            Assert.Equal("1,234.50", Display(5));
+            Assert.Equal("RawNote", grid.Columns[5].OnCopyingCellClipboardContent((object)row));
+
+            // Null formatted temporal value copies null without throwing.
+            row.Due = null;
+            Assert.Null(grid.Columns[3].OnCopyingCellClipboardContent((object)row));
+
+            // Editable formatted temporal column still enters edit mode and commits cleanly, then copies new formatted date.
+            grid.CurrentCell = new DataGridCellInfo((object)row, grid.Columns[3]);
+            Pump();
+            Assert.True(grid.BeginEdit());
+            Pump();
+            var editor = Assert.IsAssignableFrom<TextBox>(grid.Columns[3].GetCellContent((object)row));
+            editor.Text = "2026-04-20";
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Pump();
+            Assert.Equal(new DateOnly(2026, 4, 20), (DateOnly?)row.Due);
+            Assert.Equal("2026-04-20", Display(3));
+            Assert.Equal("2026-04-20", grid.Columns[3].OnCopyingCellClipboardContent((object)row));
+
+            string Display(int index)
+            {
+                Pump();
+                return Assert.IsAssignableFrom<TextBlock>(grid.Columns[index].GetCellContent((object)row)).Text;
+            }
+
+            void Pump()
+            {
+                view.UpdateLayout();
+                Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            }
+        });
+    }
 }

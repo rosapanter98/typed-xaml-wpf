@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Linq;
+using System.Text;
 
 namespace TypedXaml.Wpf.Core.Native;
 
@@ -7,12 +8,16 @@ internal sealed partial class WpfNativeMarkupRewriter
 {
     private string EmitLookupColumn(string label)
     {
-        var name = lookupColumns!.Values.First().Name.LocalName;
-        var keys = string.Join("\n", lookupColumns.Values.Where(c => c.ReadKey is not null).OrderBy(c => c.Id)
-            .Select(c => "                case " + c.Id.ToString(CultureInfo.InvariantCulture) + ": { return " + c.ReadKey + "; }"));
-        var labels = string.Join("\n", lookupColumns.Values.Where(c => c.ReadLabel is not null).OrderBy(c => c.Id)
-            .Select(c => "                case " + c.Id.ToString(CultureInfo.InvariantCulture) + ": { return " + c.ReadLabel + "; }"));
-        return $$"""
+        var realLookups = lookupColumns!.Values.Where(c => c.Id >= 0).ToArray();
+        var builder = new StringBuilder();
+        if (realLookups.Length > 0)
+        {
+            var name = realLookups[0].Name.LocalName;
+            var keys = string.Join("\n", realLookups.Where(c => c.ReadKey is not null).OrderBy(c => c.Id)
+                .Select(c => "                case " + c.Id.ToString(CultureInfo.InvariantCulture) + ": { return " + c.ReadKey + "; }"));
+            var labels = string.Join("\n", realLookups.Where(c => c.ReadLabel is not null).OrderBy(c => c.Id)
+                .Select(c => "                case " + c.Id.ToString(CultureInfo.InvariantCulture) + ": { return " + c.ReadLabel + "; }"));
+            builder.Append($$"""
             public sealed class {{name}} : global::System.Windows.Controls.DataGridComboBoxColumn,
                 global::System.Windows.Data.IValueConverter
             {
@@ -20,6 +25,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 public int LookupId { get; set; } = -1;
                 private global::System.Windows.Controls.DataGrid owner;
                 private global::System.Windows.Data.Binding selection;
+                private global::System.Windows.Data.BindingBase clipboardBinding;
                 private global::System.Action refreshCallback;
                 private global::System.EventHandler abortCallback;
                 private global::System.ComponentModel.ICollectionView view;
@@ -66,6 +72,32 @@ internal sealed partial class WpfNativeMarkupRewriter
                         Mode = global::System.Windows.Data.BindingMode.OneWay,
                         Converter = this
                     };
+                }
+
+                public override global::System.Windows.Data.BindingBase ClipboardContentBinding
+                {
+                    get
+                    {
+                        if (clipboardBinding != null) return clipboardBinding;
+                        EnsureSelection();
+                        return selection ?? base.ClipboardContentBinding;
+                    }
+                    set
+                    {
+                        clipboardBinding = value;
+                        base.ClipboardContentBinding = value;
+                    }
+                }
+
+                public override object OnCopyingCellClipboardContent(object item)
+                {
+                    if (clipboardBinding == null && ChoicesBinding != null)
+                    {
+                        Connect();
+                        if (global::System.Threading.Interlocked.CompareExchange(ref refreshPending, 0, 1) == 1)
+                            Rebuild();
+                    }
+                    return base.OnCopyingCellClipboardContent(item);
                 }
 
                 // DataGridColumn is outside the tree. Resolve its source once through its owner,
@@ -382,6 +414,32 @@ internal sealed partial class WpfNativeMarkupRewriter
                     }
                 }
             }
-            """;
+            """);
+        }
+        if (formatConverterName is not null)
+        {
+            if (builder.Length > 0) builder.AppendLine();
+            builder.Append(EmitFormatConverter(formatConverterName));
+        }
+        return builder.ToString();
     }
+
+    private static string EmitFormatConverter(string name) => $$"""
+            internal sealed class {{name}} : global::System.Windows.Data.IValueConverter
+            {
+                internal static readonly {{name}} Instance = new {{name}}();
+
+                public object Convert(object value, global::System.Type targetType,
+                    object parameter, global::System.Globalization.CultureInfo culture)
+                {
+                    if (targetType == typeof(string) || value == null) return value;
+                    if (!(parameter is string format)) return value;
+                    try { return string.Format(culture, format, value); }
+                    catch (global::System.FormatException) { return value; }
+                }
+
+                public object ConvertBack(object value, global::System.Type targetType,
+                    object parameter, global::System.Globalization.CultureInfo culture) => value;
+            }
+        """;
 }

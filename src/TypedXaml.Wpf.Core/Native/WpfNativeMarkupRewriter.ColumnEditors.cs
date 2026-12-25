@@ -133,7 +133,8 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (enumChoices is not null || lookupColumns is not null)
         {
             var label = (columnEditorOwner?.LocalName ?? lookupColumns!.Values.First().Name.LocalName) + "_Label";
-            source.AppendLine(EmitChoiceLabel(label));
+            if (enumChoices is not null || (lookupColumns is not null && lookupColumns.Values.Any(c => c.Id >= 0)))
+                source.AppendLine(EmitChoiceLabel(label));
             if (enumChoices is not null) source.AppendLine(EmitEnumColumn(columnEditorOwner!.LocalName, label));
             if (lookupColumns is not null) source.AppendLine(EmitLookupColumn(label));
         }

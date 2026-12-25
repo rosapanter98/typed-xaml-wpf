@@ -17,14 +17,14 @@ internal static class XamlFormProperties
     // A newer VSIX may serve projects that use different versions of the compiler.
     // The owner matters: TextBox.Label predates ComboBox.Label and DatePicker.Label.
     internal static bool IsColumnOption(string name) =>
-        name is "AutoHeader" or "Editable" or "Format" or "Sort" or "Searchable" or "Filter" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath";
+        name is "AutoHeader" or "Editable" or "Format" or "Sort" or "Searchable" or "Filter" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding";
 
     internal static bool Supports(Project project, string? property)
     {
         var capability = property switch
         {
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
-            "Column.Sort" or "Column.Searchable" or "Column.Filter" or "DataGrid.ShowValidation" or "DataGrid.RememberLayout" => "_TypedXamlSupportsGrid34",
+            "Column.Sort" or "Column.Searchable" or "Column.Filter" or "Column.ClipboardContentBinding" or "DataGrid.ShowValidation" or "DataGrid.RememberLayout" => "_TypedXamlSupportsGrid34",
             "Column.Editable" => "_TypedXamlSupportsEditableColumns",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
             "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "WrapPanel.Spacing" or "TextBox.Label" or
@@ -74,7 +74,8 @@ internal static class XamlFormProperties
         "DataGrid.RememberLayout" => "Save column widths, order and visibility under a stable key unique to this grid.",
         "Column.Sort" => "Initial sort direction, Ascending or Descending. Multiple columns sort in declaration order.",
         "Column.Searchable" => "Include this string column in the grid’s Search. Omit SearchMembers on the grid.",
-        "Column.Filter" => "Bind text on the grid view model to filter this string column. A row must match every active filter.",
+        "Column.Filter" => "Bind a value on the grid view model to filter this string, enum, Boolean, scalar, or key-backed lookup column. A row must match every active filter.",
+        "Column.ClipboardContentBinding" => "Override the binding used when copying cells from this column to the clipboard. Lookup and Format columns copy displayed or formatted text automatically.",
         "Column.Editable" when !grid34 => "Set True to edit a writable string, number or Boolean property on the row. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Editable" => "Infer an editor for a writable row path, including enums, dates and times. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Lookup" when !grid34 => "Use a collection from {StaticResource ...} as choices for a WPF combo box column. Editing is enabled by default.",
@@ -192,13 +193,58 @@ internal static class XamlFormProperties
                 ? "Comma-separated row properties in priority order. Append asc or desc to each property as needed."
                 : "Comma-separated row properties, from outermost to innermost group.";
 
+        var implicitProperties = qualified || XamlBindingQuickFixProvider.UsesImplicitProperties(project);
+        var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
+        var prefix = optional != null ? element.GetPrefixOfNamespace(
+            WpfNativeImplicitProperties.ControlsNamespace) : "tx";
+        if (canonical == "Column.ClipboardContentBinding")
+        {
+            return IsCompactColumnAt(input, compilation, options, span.Start, span.Length,
+                implicitProperties, implicitExtensions, token)
+                ? (span, canonical + Environment.NewLine + description) : null;
+        }
+
         // Probe the compact spelling to verify the receiver, scope and shadowing.
         var probe = qualified ? input with { Text = input.Text.Remove(span.Start, span.Length).Insert(span.Start, alias) } : input;
         var members = WpfBindingMemberCompletion.Find(probe, compilation, options, false, span.Start + alias.Length, token,
-            implicitProperties: qualified || XamlBindingQuickFixProvider.UsesImplicitProperties(project), attributeName: true, implicitExtensions: XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
-        var prefix = optional != null ? element.GetPrefixOfNamespace(
-            WpfNativeImplicitProperties.ControlsNamespace) : "tx";
+            implicitProperties: implicitProperties, attributeName: true, implicitExtensions: implicitExtensions);
         return members is not null && members.Members.Contains(alias)
             ? (span, (columnOption ? canonical : prefix + ":" + canonical) + Environment.NewLine + description) : null;
+    }
+
+    internal static bool IsCompactColumnAt(XamlFileInput input, Compilation compilation, GeneratorOptions options,
+        int nameStart, int nameLength, bool implicitProperties, bool implicitExtensions, CancellationToken token)
+    {
+        var text = input.Text;
+        if (nameStart <= 0 || nameStart + nameLength > text.Length) return false;
+        var tagStart = text.LastIndexOf('<', nameStart - 1);
+        if (tagStart < 0) return false;
+        var chars = text.ToCharArray();
+        var i = tagStart + 1;
+        while (i < chars.Length && !char.IsWhiteSpace(chars[i]) && chars[i] is not ('>' or '/')) i++;
+        while (i < chars.Length)
+        {
+            while (i < chars.Length && char.IsWhiteSpace(chars[i])) i++;
+            if (i >= chars.Length || chars[i] is '>' or '/') break;
+            var attrStart = i;
+            while (i < chars.Length && !char.IsWhiteSpace(chars[i]) && chars[i] is not ('=' or '>' or '/')) i++;
+            var attrName = text.Substring(attrStart, i - attrStart);
+            while (i < chars.Length && char.IsWhiteSpace(chars[i])) i++;
+            if (i >= chars.Length || chars[i] != '=') continue;
+            i++;
+            while (i < chars.Length && char.IsWhiteSpace(chars[i])) i++;
+            if (i >= chars.Length || chars[i] is not ('"' or '\'')) continue;
+            var quote = chars[i++];
+            while (i < chars.Length && chars[i] != quote) i++;
+            if (i >= chars.Length) break;
+            i++;
+            if (attrStart != nameStart && attrName is "Header" or "AutoHeader")
+                for (var k = attrStart; k < i; k++) chars[k] = ' ';
+        }
+        var probed = new string(chars).Remove(nameStart, nameLength).Insert(nameStart, "AutoHeader");
+        var members = WpfBindingMemberCompletion.Find(input with { Text = probed }, compilation, options, false,
+            nameStart + "AutoHeader".Length, token, implicitProperties: implicitProperties, attributeName: true,
+            implicitExtensions: implicitExtensions);
+        return members is not null && members.Members.Contains("AutoHeader");
     }
 }

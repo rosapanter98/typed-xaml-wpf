@@ -12,8 +12,18 @@ using TypedXaml.Wpf.Core.Binding;
 
 namespace TypedXaml.Wpf.Core.Native;
 
+internal enum WpfNativeColumnFilterKind
+{
+    StringContains,
+    StringExact,
+    ValueExact
+}
+
+internal sealed record WpfNativeColumnFilter(string Member, WpfNativeColumnFilterKind Kind,
+    string ValueType, bool RowIsNullable);
+
 internal sealed record WpfNativeCollectionPlan(int Id, string RowType, IReadOnlyList<string> SearchMembers,
-    IReadOnlyList<string> ColumnFilters,
+    IReadOnlyList<WpfNativeColumnFilter> ColumnFilters,
     string? Filter, IReadOnlyList<(string Name, bool Descending)> SortBy, IReadOnlyList<string> GroupBy,
     bool LiveSorting, bool LiveGrouping, bool LiveFiltering);
 
@@ -31,25 +41,50 @@ internal sealed partial class WpfNativeMarkupRewriter
         List<ColumnQuery>? columns, INamedTypeSymbol? host, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, INamedTypeSymbol? row, ITypeSymbol? collection)
     {
-        var first = options.FirstOrDefault() ?? columns![0].Option;
+        var probeMarker = context.NativePathQuery is { ProbeMember: { } marker, Members: not null } ? marker : null;
+        ColumnQuery? completionProbe = null;
+        if (probeMarker is not null && columns is not null)
+        {
+            for (var i = columns.Count - 1; i >= 0; i--)
+            {
+                if (columns[i].Option.PropertyName == probeMarker)
+                {
+                    completionProbe = columns[i];
+                    columns.RemoveAt(i);
+                }
+            }
+        }
+
         var list = host?.Name is "ListBox" or "ListView" &&
             WpfKnownTypeResolver.TryResolve("System.Windows.Controls", host.Name, context.Compilation, out var listType) &&
             SymbolEqualityComparer.Default.Equals(host, listType);
-        if (host is null || !context.Document.IsClassBacked || !context.CompiledBindingsAllowed ||
-            !list && !WpfDataGridRowType.IsStockGrid(host, context))
+        var source = node.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "ItemsSource", XmlNamespace.Length: 0 });
+        var hasValidHost = host is not null && context.Document.IsClassBacked && context.CompiledBindingsAllowed &&
+            (list || WpfDataGridRowType.IsStockGrid(host, context));
+        var hasValidSource = source is not null && WpfCompiledBinding.IsDirectMarker(source.Value, context) &&
+            row is not null && collection is not null && !WpfBindingPathValidator.IsRuntimeShaped(row) &&
+            !collection.AllInterfaces.Any(i => i.ToDisplayString() is "System.ComponentModel.IBindingList" or
+                "System.ComponentModel.IListSource");
+
+        if (completionProbe is not null)
+        {
+            if (hasValidHost && !list && hasValidSource)
+                OfferColumnFilterCompletion(completionProbe, row!, context.NativePathQuery!);
+            if (options.Count == 0 && (columns is null || columns.Count == 0))
+                return;
+        }
+
+        var first = options.FirstOrDefault() ?? columns![0].Option;
+        if (!hasValidHost)
         {
             Fail(first, "requires a stock ListBox, ListView or DataGrid in a class-backed view.");
             return;
         }
 
         var search = options.FirstOrDefault(a => a.PropertyName == "Items.Search");
-        if (search is not null && !BindSearch(search, host, context, bindings)) return;
+        if (search is not null && !BindSearch(search, host!, context, bindings)) return;
 
-        var source = node.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "ItemsSource", XmlNamespace.Length: 0 });
-        if (source is null || !WpfCompiledBinding.IsDirectMarker(source.Value, context) ||
-            row is null || collection is null || WpfBindingPathValidator.IsRuntimeShaped(row) ||
-            collection.AllInterfaces.Any(i => i.ToDisplayString() is "System.ComponentModel.IBindingList" or
-                "System.ComponentModel.IListSource"))
+        if (!hasValidSource)
         {
             Fail(first, "requires ItemsSource bound with tx:Bind to a typed collection of CLR rows. Use the original collection instead of a view or binding list.");
             return;
@@ -121,9 +156,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                     break;
             }
         }
-        var grid = attributes[(source.Line, source.Column)].Single().Parent!;
-        var filters = new List<string>();
-        if (columns is not null && !AddColumnQueries(columns, options, host, row, context, bindings, sort, members, filters, grid))
+        var grid = attributes[(source!.Line, source.Column)].Single().Parent!;
+        var filters = new List<WpfNativeColumnFilter>();
+        if (columns is not null && !AddColumnQueries(columns, options, host!, row!, context, bindings, sort, members, filters, grid))
             return;
 
         if ((search is null) != (members.Count == 0))
@@ -156,7 +191,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
         collectionPlans ??= new();
         var id = collectionPlans.Count;
-        collectionPlans.Add(new WpfNativeCollectionPlan(id, row.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+        collectionPlans.Add(new WpfNativeCollectionPlan(id, row!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             members, filters, filter, sort, group, live.Contains("Items.LiveSorting"), live.Contains("Items.LiveGrouping"),
             live.Contains("Items.LiveFiltering")));
         behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
@@ -197,21 +232,21 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     "Items.SearchMembers" => property.Type.SpecialType == SpecialType.System_String,
                     "Items.Filter" => property.Type.SpecialType == SpecialType.System_Boolean,
-                    "Items.SortBy" => list || AcceptsSort(property.Type) || !HasBoundLookup(node, host, context, property.Name),
+                    "Items.SortBy" => list || AcceptsSort(property.Type) || !HasBoundLookup(node, host!, context, property.Name),
                     _ => true
                 });
 
             if (context.NativePathQuery is { ProbeMember: { } probe, Members: { } results } query && name == probe)
             {
-                foreach (var type in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(row))
+                foreach (var type in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(row!))
                 foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
                     if (property.Name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
-                        used?.Contains(property.Name) != true && Eligible(TypeMemberFinder.FindProperty(row, property.Name)))
+                        used?.Contains(property.Name) != true && Eligible(TypeMemberFinder.FindProperty(row!, property.Name)))
                         results.Add(property.Name);
                 return false;
             }
             var symbol = SyntaxFacts.IsValidIdentifier(name) && !name.StartsWith("@", StringComparison.Ordinal)
-                ? TypeMemberFinder.FindProperty(row, name) : null;
+                ? TypeMemberFinder.FindProperty(row!, name) : null;
             var span = new TextSpan(start, name.Length);
             if (!Eligible(symbol))
             {
@@ -222,7 +257,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     "Items.SortBy" when symbol is not null && !list && !AcceptsSort(symbol.Type) => "comparable ",
                     _ => ""
                 };
-                var error = new DiagnosticInfo("TX0218", $"tx:{option.PropertyName} expects a readable {kind}property on {row.Name}. Check '{name}'.",
+                var error = new DiagnosticInfo("TX0218", $"tx:{option.PropertyName} expects a readable {kind}property on {row!.Name}. Check '{name}'.",
                     context.Document.FilePath, option.Line, option.Column, true);
                 context.Diagnostics.Add(error);
                 if (span.Length > 0) context.RecordAttributeValueSpan?.Invoke(error, option, span);
@@ -237,7 +272,8 @@ internal sealed partial class WpfNativeMarkupRewriter
     }
 
     private bool BindSearch(XamlPropertyAssignment search, INamedTypeSymbol host, BindingContext context,
-        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, XAttribute? columnTarget = null)
+        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, XAttribute? columnTarget = null,
+        ITypeSymbol? expectedType = null)
     {
         if (WpfCompiledBinding.IsDirectMarker(search.Value, context) &&
             parser.TryParseMarkupExtension(search.Value.Trim(), out var markup) &&
@@ -246,7 +282,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             WpfCompiledBinding.BoundValueType? source = null;
             WpfCompiledBinding.BindControlTarget(markup, search, host, "Search", context,
                 out var expression, out var bindingKind, result => source = result);
-            if (source?.Type.SpecialType == SpecialType.System_String)
+            if (source is { } bound && AcceptsFilterSourceType(bound, expectedType, context.Compilation))
             {
                 if (!IsDesignerPreview)
                 {
@@ -259,8 +295,22 @@ internal sealed partial class WpfNativeMarkupRewriter
                 return true;
             }
         }
+        var expected = expectedType is null || expectedType.SpecialType == SpecialType.System_String
+            ? "a string"
+            : $"a {expectedType.Name} or {expectedType.Name}?";
         Report(context, search.Line, search.Column, (columnTarget is null ? "tx:Items.Search" : "Column Filter") +
-            " requires tx:Bind to a string property on the view model.");
+            $" requires tx:Bind to {expected} property on the view model.");
         return false;
+    }
+
+    private static bool AcceptsFilterSourceType(WpfCompiledBinding.BoundValueType source, ITypeSymbol? expectedType,
+        Compilation compilation)
+    {
+        if (expectedType is null || expectedType.SpecialType == SpecialType.System_String)
+            return source.Type.SpecialType == SpecialType.System_String;
+        if (!WpfValidationTargetTypes.TryMap(WpfExpressionPaths.UnwrapNullable(source.Type), source.Compilation,
+                compilation, out var mapped))
+            return false;
+        return SymbolEqualityComparer.Default.Equals(mapped, expectedType);
     }
 }

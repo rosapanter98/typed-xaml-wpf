@@ -10,6 +10,7 @@ using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using ColumnEdit = TypedXaml.Wpf.Core.Binding.WpfCompiledBinding.ColumnEdit;
 using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Emission;
 using TypedXaml.Wpf.Core.Framework;
 
 namespace TypedXaml.Wpf.Core.Native;
@@ -139,9 +140,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
                 (a.Name.NamespaceName.Length != 0 || a.Name.LocalName != formatProbe &&
                  a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "Editable" or "IsReadOnly" or
-                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter"))))
+                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter" or "ClipboardContentBinding"))))
         {
-            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, Searchable and Filter.");
+            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, Searchable, Filter and ClipboardContentBinding.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
@@ -229,6 +230,69 @@ internal sealed partial class WpfNativeMarkupRewriter
             {
                 Fail("Format requires a read-only text column or an editable date or time.");
                 return;
+            }
+            var clipboard = column.PropertyAssignments.FirstOrDefault(p =>
+                p.PropertyName == "ClipboardContentBinding" && p.XmlNamespace.Length == 0);
+            if (clipboard is not null)
+            {
+                if (clipboard.Condition is not null)
+                {
+                    Fail("ClipboardContentBinding cannot be conditional.");
+                    return;
+                }
+                var clipboardContext = context.WithXmlNamespaces(column.XmlNamespaces);
+                if (WpfCompiledBinding.IsDirectMarker(clipboard.Value, clipboardContext))
+                {
+                    var columnType = WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement",
+                            context.Compilation, out var frameworkElement) && frameworkElement is not null
+                        ? frameworkElement.ContainingAssembly.GetTypeByMetadataName("System.Windows.Controls.DataGridColumn") ??
+                          frameworkElement.ContainingAssembly.ResolveForwardedType("System.Windows.Controls.DataGridColumn")
+                        : null;
+                    if (columnType is null ||
+                        !WpfCompiledBinding.TryBindNativeColumn(clipboard, column, columnType,
+                            clipboardContext.WithDataType(rowType), out var clipboardExpression, out _, out var clipboardKind))
+                        return;
+                    if (!IsDesignerPreview)
+                    {
+                        if (context.NativeBindingArguments is { } nativeArgs &&
+                            nativeArgs.TryGetValue((clipboard.Line, clipboard.Column), out var args))
+                        {
+                            ImmutableArray<(string Name, string Value)>.Builder? updated = null;
+                            for (var argIndex = 0; argIndex < args.Length; argIndex++)
+                            {
+                                var rewritten = Rewrite(args[argIndex].Value, clipboardContext, clipboard.Line, clipboard.Column);
+                                if (!string.Equals(rewritten, args[argIndex].Value, StringComparison.Ordinal))
+                                {
+                                    updated ??= args.ToBuilder();
+                                    updated[argIndex] = (args[argIndex].Name, rewritten);
+                                }
+                            }
+                            if (updated is not null)
+                                nativeArgs[(clipboard.Line, clipboard.Column)] = updated.MoveToImmutable();
+                        }
+                        if (element.Attribute("ClipboardContentBinding") is { } clipboardAttribute)
+                            RegisterColumn(clipboard, clipboardExpression, clipboardAttribute, bindings,
+                                editable: clipboardKind == WpfCompiledBinding.TwoWayBindingKind);
+                    }
+                }
+                else
+                {
+                    if (WpfExpressionOptions.ContainsMarker(clipboard.Value, clipboardContext))
+                    {
+                        Fail("ClipboardContentBinding only supports {Bind ...} or standard WPF bindings.");
+                        return;
+                    }
+                    if (!IsDesignerPreview && element.Attribute("ClipboardContentBinding") is { } clipboardAttribute)
+                        clipboardAttribute.Value = Rewrite(clipboard.Value, clipboardContext, clipboard.Line, clipboard.Column);
+                }
+            }
+            if (format is not null && clipboard is null && !IsDesignerPreview &&
+                expression.EndsWith(" }", StringComparison.Ordinal))
+            {
+                var converter = EnsureFormatConverter(context);
+                var formatLiteral = CodeGenUtilities.EscapeStringLiteral("{0:" + format + "}");
+                expression = expression.Substring(0, expression.Length - 2) +
+                    ", Converter = " + converter + ".Instance, ConverterParameter = " + formatLiteral + " }";
             }
             var nonFlagsEnum = value.TypeKind == TypeKind.Enum &&
                 !value.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute");
@@ -335,6 +399,10 @@ internal sealed partial class WpfNativeMarkupRewriter
                 column.SetAttributeValue("IsReadOnly", isReadOnly ? "True" : "False");
             var format = column.Attribute("Format");
             format?.Remove();
+            if (IsDesignerPreview && column.Attribute("ClipboardContentBinding") is { } previewClipboard &&
+                previewClipboard.Value.IndexOf("Bind", StringComparison.Ordinal) >= 0 &&
+                !previewClipboard.Value.TrimStart().StartsWith("{Binding", StringComparison.Ordinal))
+                previewClipboard.Remove();
             if (lookup is not null) ApplyLookupColumn(column, lookup, target);
             else if (editor is not null)
             {

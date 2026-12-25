@@ -5,7 +5,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0 - 3.4)
+        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0 - 3.5)
 
         This WPF project uses `TypedXaml.Wpf` (compile-time checked XAML bindings, zero runtime DLLs).
 
@@ -26,10 +26,12 @@ internal static class AiRules
         - `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*` + optional `Transition="150ms"` (compiles to native WPF `Style.Triggers` + `CubicEase` animations).
         - `Shortcut="Ctrl+S"` on `Button` / `MenuItem`; `Placeholder="..."` and `Submit="{Call ...}"` on `TextBox`.
 
-        ## DataGrid Columns, Editing, Lookups & Layout (3.4)
+        ## DataGrid Columns, Editing, Lookups & Layout (3.4 - 3.5)
         - `<DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False" Virtualize="True" Search="{Bind Search}" RememberLayout="App.Loans" ShowValidation="True">`. With shorthand disabled, use `tx:DataGrid.RememberLayout`, `tx:DataGrid.ShowValidation`, `tx:Items.Search`, `tx:Items.Virtualize`, and `<tx:Column>`.
         - `<Column Bind="RowProp" Editable="True" Format="yyyy-MM-dd" Sort="Ascending" Searchable="True" Filter="{Bind PropFilter}" AutoHeader="True" />` — compile-time checks row, view-model, and lookup scopes. Supports automatic enum, `DateOnly`/`DateTime`/`DateTimeOffset`/`TimeOnly`/`TimeSpan`, and nested-path (`Address.City`) editors, plus custom `Editor="{StaticResource MyEditor}"`.
+        - Typed column `Filter="{Bind ...}"` supports string columns (case-insensitive trimmed substring), key-backed string lookups (exact match), and enum, Boolean, or scalar columns including key-backed lookups (exact match when non-null; `null` shows all rows).
         - Lookup columns: `<Column Bind="SupplierId" Lookup="{Bind Suppliers}" SelectedValuePath="Id" DisplayMemberPath="Name" />` (or `Lookup="{StaticResource ...}"`, omitting `SelectedValuePath` to bind whole items).
+        - Smart clipboard: `Lookup` and `Format` columns copy the displayed label or formatted text on `Ctrl+C` automatically. Set `ClipboardContentBinding="{Bind ...}"` (or `{Binding ...}`, `{StaticResource ...}`, `{x:Null}`) on `<Column>` to override what is copied.
 
         ## Control Flow (Zero Runtime DLLs)
         - `<tx:If When="{Bind Flag}"><Main/><tx:Else><Fallback/></tx:Else></tx:If>` or `tx:Load="{Bind Flag}"` on a visual child. The subtree is recreated on each load.

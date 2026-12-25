@@ -59,16 +59,22 @@ sort by that path. For example, put `Sort="Ascending"` on a supplier
 column with `DisplayMemberPath="Name"` to order the grid by supplier name.
 Grid-level `SortBy` reads the row property itself, so use a comparable key there.
 A bound lookup with no comparable key or display path disables header sorting.
+Copying cells (`Ctrl+C`) from a bound `Lookup` or `Format` column copies the displayed
+label or formatted text instead of raw keys or unformatted values unless you
+set `ClipboardContentBinding` explicitly.
 [See both forms](../samples/EquipmentCheckout/Verification/GridLookup34.xaml).
 
 ## Search and sort
 
 Bind `ItemsSource` to a typed collection. Set
 `Searchable="True"` on direct string columns to match any of them. Each
-`Filter` adds a separate required text match on its column. Text matching
-ignores case and outer whitespace. Use `LiveFiltering="True"` for changes
-to notifying rows. The grid applies pending search and filter changes after
-commit or cancellation. Other controls keep their view of the collection.
+`Filter` adds a separate required match on its column: string columns use
+case-insensitive trimmed substring matching, key-backed string lookups use
+exact matching, and enum, Boolean, or scalar columns (including key-backed
+lookups) match exact values when the filter is non-null (`null` shows all
+rows). Use `LiveFiltering="True"` for changes to notifying rows. The grid
+applies pending search and filter changes after commit or cancellation. Other
+controls keep their view of the collection.
 Use either column `Searchable` or grid `SearchMembers`. Set `Sort` to
 `Ascending` or `Descending` on one or more columns, in priority order,
 or declare `SortBy` on the grid.

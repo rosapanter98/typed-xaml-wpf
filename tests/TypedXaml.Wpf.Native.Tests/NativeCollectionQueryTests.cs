@@ -1,5 +1,18 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Markup;
+using System.Windows.Threading;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using TypedXaml.Wpf.Core.Binding;
 using Xunit;
@@ -142,7 +155,8 @@ public sealed class NativeCollectionQueryTests
     [InlineData("Equipment", "", true, true, true)]
     [InlineData("Borrower", "SortBy='Quantity'", false, true, true)]
     [InlineData("Equipment", "SearchMembers='Borrower' Search='{Bind Query}'", true, false, true)]
-    [InlineData("Quantity", "", true, false, false)]
+    [InlineData("Quantity", "", true, false, true)]
+    [InlineData("Returned", "", true, false, true)]
     public void Column_query_completion_respects_the_row_type_and_grid_query(string path, string options, bool sort, bool searchable, bool filter)
     {
         var fixture = Prepare($"<DataGrid ItemsSource='{{Bind Rows}}' {options}><Column Bind='{path}' /></DataGrid>");
@@ -278,5 +292,504 @@ public sealed class NativeCollectionQueryTests
             [CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9)],
             fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
             new CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary)));
+    }
+
+    private const string TypedFilterModel = """
+        using System;
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+        namespace NativePrepareFixture
+        {
+            public enum TicketStatus { Open, InProgress, Closed }
+            public enum PriorityLevel { Low, High }
+            public sealed class DeptItem
+            {
+                public int Id { get; set; }
+                public string Name { get; set; } = "";
+            }
+            public sealed class RegionItem
+            {
+                public string Code { get; set; } = "";
+                public string Label { get; set; } = "";
+            }
+            public sealed class TicketRow : INotifyPropertyChanged
+            {
+                private string title = "";
+                private TicketStatus status;
+                private TicketStatus? secondaryStatus;
+                private bool isUrgent;
+                private bool? isApproved;
+                private int? departmentId;
+                private string? regionCode;
+                private Guid tenantId;
+                private int count;
+                public event PropertyChangedEventHandler? PropertyChanged;
+                private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+                public string Title { get => title; set { title = value; Raise(nameof(Title)); } }
+                public TicketStatus Status { get => status; set { status = value; Raise(nameof(Status)); } }
+                public TicketStatus? SecondaryStatus { get => secondaryStatus; set { secondaryStatus = value; Raise(nameof(SecondaryStatus)); } }
+                public bool IsUrgent { get => isUrgent; set { isUrgent = value; Raise(nameof(IsUrgent)); } }
+                public bool? IsApproved { get => isApproved; set { isApproved = value; Raise(nameof(IsApproved)); } }
+                public int? DepartmentId { get => departmentId; set { departmentId = value; Raise(nameof(DepartmentId)); } }
+                public string? RegionCode { get => regionCode; set { regionCode = value; Raise(nameof(RegionCode)); } }
+                public Guid TenantId { get => tenantId; set { tenantId = value; Raise(nameof(TenantId)); } }
+                public int Count { get => count; set { count = value; Raise(nameof(Count)); } }
+                public DeptItem? Department { get; set; }
+            }
+            public sealed class TicketsVm : INotifyPropertyChanged
+            {
+                private string query = "";
+                private string titleFilter = "";
+                private TicketStatus? selectedStatus;
+                private TicketStatus requiredStatus = TicketStatus.Open;
+                private PriorityLevel? selectedPriority;
+                private bool? selectedUrgent;
+                private bool requiredUrgent;
+                private bool? selectedApproved;
+                private int? selectedDepartmentId;
+                private int requiredDepartmentId = 1;
+                private long? selectedLong;
+                private string? selectedRegionCode;
+                private Guid? selectedTenantId;
+                public event PropertyChangedEventHandler? PropertyChanged;
+                private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+                public ObservableCollection<TicketRow> Rows { get; } = new ObservableCollection<TicketRow>();
+                public ObservableCollection<DeptItem> Departments { get; } = new ObservableCollection<DeptItem>
+                {
+                    new DeptItem { Id = 1, Name = "Engineering" },
+                    new DeptItem { Id = 2, Name = "Sales" }
+                };
+                public ObservableCollection<RegionItem> Regions { get; } = new ObservableCollection<RegionItem>
+                {
+                    new RegionItem { Code = "US", Label = "United States" },
+                    new RegionItem { Code = "US-East", Label = "US East" },
+                    new RegionItem { Code = "EU", Label = "Europe" }
+                };
+                public string Query { get => query; set { query = value; Raise(nameof(Query)); } }
+                public string TitleFilter { get => titleFilter; set { titleFilter = value; Raise(nameof(TitleFilter)); } }
+                public TicketStatus? SelectedStatus { get => selectedStatus; set { selectedStatus = value; Raise(nameof(SelectedStatus)); } }
+                public TicketStatus RequiredStatus { get => requiredStatus; set { requiredStatus = value; Raise(nameof(RequiredStatus)); } }
+                public PriorityLevel? SelectedPriority { get => selectedPriority; set { selectedPriority = value; Raise(nameof(SelectedPriority)); } }
+                public bool? SelectedUrgent { get => selectedUrgent; set { selectedUrgent = value; Raise(nameof(SelectedUrgent)); } }
+                public bool RequiredUrgent { get => requiredUrgent; set { requiredUrgent = value; Raise(nameof(RequiredUrgent)); } }
+                public bool? SelectedApproved { get => selectedApproved; set { selectedApproved = value; Raise(nameof(SelectedApproved)); } }
+                public int? SelectedDepartmentId { get => selectedDepartmentId; set { selectedDepartmentId = value; Raise(nameof(SelectedDepartmentId)); } }
+                public int RequiredDepartmentId { get => requiredDepartmentId; set { requiredDepartmentId = value; Raise(nameof(RequiredDepartmentId)); } }
+                public long? SelectedLong { get => selectedLong; set { selectedLong = value; Raise(nameof(SelectedLong)); } }
+                public string? SelectedRegionCode { get => selectedRegionCode; set { selectedRegionCode = value; Raise(nameof(SelectedRegionCode)); } }
+                public Guid? SelectedTenantId { get => selectedTenantId; set { selectedTenantId = value; Raise(nameof(SelectedTenantId)); } }
+                public DeptItem? SelectedDepartment { get; set; }
+            }
+        }
+        """;
+
+    private static NativeFixture PrepareTyped(string body, bool compact = true) =>
+        NativeTestSchema.Prepare(body, dataType: "local:TicketsVm", extraSource: TypedFilterModel,
+            implicitProperties: compact, implicitExtensions: compact);
+
+    [Fact]
+    public void Typed_enum_column_filters_update_clear_and_refilter_at_runtime()
+    {
+        var fixture = PrepareTyped("""
+            <DataGrid ItemsSource="{Bind Rows}">
+              <Column Bind="Title" />
+              <Column Bind="Status" Filter="{Bind SelectedStatus}" />
+              <Column Bind="SecondaryStatus" Filter="{Bind SelectedStatus}" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(6);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            dynamic vm = CreateTicketsVm(asm);
+            var statusType = asm.GetType("NativePrepareFixture.TicketStatus", true)!;
+            var open = Enum.Parse(statusType, "Open");
+            var closed = Enum.Parse(statusType, "Closed");
+            var inProgress = Enum.Parse(statusType, "InProgress");
+            AddTicket(asm, vm, "A", open, open);
+            AddTicket(asm, vm, "B", closed, closed);
+            AddTicket(asm, vm, "C", open, null);
+            AddTicket(asm, vm, "D", inProgress, inProgress);
+
+            view.DataContext = (object)vm;
+            PumpDispatcher(20);
+            Assert.Equal(["A", "B", "C", "D"], VisibleTitles(grid));
+
+            vm.SelectedStatus = (dynamic)open;
+            PumpDispatcher(20);
+            Assert.Equal(["A"], VisibleTitles(grid));
+
+            vm.SelectedStatus = null;
+            PumpDispatcher(20);
+            Assert.Equal(["A", "B", "C", "D"], VisibleTitles(grid));
+
+            vm.SelectedStatus = (dynamic)closed;
+            PumpDispatcher(20);
+            Assert.Equal(["B"], VisibleTitles(grid));
+        });
+    }
+
+    [Fact]
+    public void Typed_boolean_column_filters_distinguish_null_true_and_false()
+    {
+        var fixture = PrepareTyped("""
+            <DataGrid ItemsSource="{Bind Rows}">
+              <Column Bind="Title" />
+              <Column Bind="IsUrgent" Filter="{Bind SelectedUrgent}" />
+              <Column Bind="IsApproved" Filter="{Bind SelectedApproved}" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(6);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            dynamic vm = CreateTicketsVm(asm);
+            var statusType = asm.GetType("NativePrepareFixture.TicketStatus", true)!;
+            var open = Enum.Parse(statusType, "Open");
+            AddTicket(asm, vm, "UrgentApproved", open, isUrgent: true, isApproved: true);
+            AddTicket(asm, vm, "UrgentUnset", open, isUrgent: true, isApproved: null);
+            AddTicket(asm, vm, "NormalRejected", open, isUrgent: false, isApproved: false);
+
+            view.DataContext = (object)vm;
+            PumpDispatcher(20);
+            Assert.Equal(["UrgentApproved", "UrgentUnset", "NormalRejected"], VisibleTitles(grid));
+
+            vm.SelectedUrgent = true;
+            PumpDispatcher(20);
+            Assert.Equal(["UrgentApproved", "UrgentUnset"], VisibleTitles(grid));
+
+            vm.SelectedApproved = true;
+            PumpDispatcher(20);
+            Assert.Equal(["UrgentApproved"], VisibleTitles(grid));
+
+            vm.SelectedApproved = null;
+            vm.SelectedUrgent = false;
+            PumpDispatcher(20);
+            Assert.Equal(["NormalRejected"], VisibleTitles(grid));
+
+            vm.SelectedUrgent = null;
+            PumpDispatcher(20);
+            Assert.Equal(["UrgentApproved", "UrgentUnset", "NormalRejected"], VisibleTitles(grid));
+        });
+    }
+
+    [Fact]
+    public void Key_backed_lookup_and_scalar_filters_match_exact_keys()
+    {
+        var fixture = PrepareTyped("""
+            <DataGrid ItemsSource="{Bind Rows}">
+              <Column Bind="Title" />
+              <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"
+                      Filter="{Bind SelectedDepartmentId}" />
+              <Column Bind="RegionCode" Lookup="{Bind Regions}" SelectedValuePath="Code" DisplayMemberPath="Label"
+                      Filter="{Bind SelectedRegionCode}" />
+              <Column Bind="TenantId" Filter="{Bind SelectedTenantId}" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(10);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            dynamic vm = CreateTicketsVm(asm);
+            var statusType = asm.GetType("NativePrepareFixture.TicketStatus", true)!;
+            var open = Enum.Parse(statusType, "Open");
+            var tenantA = Guid.Parse("11111111-1111-1111-1111-111111111111");
+            var tenantB = Guid.Parse("22222222-2222-2222-2222-222222222222");
+            AddTicket(asm, vm, "EngUS", open, deptId: 1, regionCode: "US", tenantId: tenantA);
+            AddTicket(asm, vm, "EngUSEast", open, deptId: 1, regionCode: "US-East", tenantId: tenantB);
+            AddTicket(asm, vm, "SalesEU", open, deptId: 2, regionCode: "EU", tenantId: tenantA);
+            AddTicket(asm, vm, "Unassigned", open, deptId: null, regionCode: null, tenantId: tenantB);
+
+            view.DataContext = (object)vm;
+            PumpDispatcher(20);
+            Assert.Equal(["EngUS", "EngUSEast", "SalesEU", "Unassigned"], VisibleTitles(grid));
+
+            // Key-backed int? lookup filter
+            vm.SelectedDepartmentId = 1;
+            PumpDispatcher(20);
+            Assert.Equal(["EngUS", "EngUSEast"], VisibleTitles(grid));
+
+            // Key-backed string lookup filter must exact-match ("US" must not match "US-East")
+            vm.SelectedRegionCode = "US";
+            PumpDispatcher(20);
+            Assert.Equal(["EngUS"], VisibleTitles(grid));
+
+            // Clearing string key to whitespace restores all matching rows
+            vm.SelectedRegionCode = "   ";
+            PumpDispatcher(20);
+            Assert.Equal(["EngUS", "EngUSEast"], VisibleTitles(grid));
+
+            // Guid? exact-match scalar filter
+            vm.SelectedDepartmentId = null;
+            vm.SelectedTenantId = tenantA;
+            PumpDispatcher(20);
+            Assert.Equal(["EngUS", "SalesEU"], VisibleTitles(grid));
+
+            vm.SelectedTenantId = null;
+            vm.SelectedRegionCode = "";
+            PumpDispatcher(20);
+            Assert.Equal(["EngUS", "EngUSEast", "SalesEU", "Unassigned"], VisibleTitles(grid));
+        });
+    }
+
+    [Fact]
+    public void Combined_search_string_and_typed_filters_support_live_filtering_and_deferred_edits()
+    {
+        var fixture = PrepareTyped("""
+            <DataGrid ItemsSource="{Bind Rows}" Search="{Bind Query}" LiveFiltering="True">
+              <Column Bind="Title" Searchable="True" Filter="{Bind TitleFilter}" />
+              <Column Bind="Status" Filter="{Bind SelectedStatus}" />
+              <Column Bind="IsUrgent" Filter="{Bind SelectedUrgent}" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(8);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            dynamic vm = CreateTicketsVm(asm);
+            var statusType = asm.GetType("NativePrepareFixture.TicketStatus", true)!;
+            var open = Enum.Parse(statusType, "Open");
+            var closed = Enum.Parse(statusType, "Closed");
+            dynamic alpha = AddTicket(asm, vm, "Alpha Server", open, isUrgent: true);
+            dynamic beta = AddTicket(asm, vm, "Beta Server", closed, isUrgent: true);
+            AddTicket(asm, vm, "Alpha Client", open, isUrgent: false);
+
+            view.DataContext = (object)vm;
+            vm.Query = "server";
+            vm.TitleFilter = "alpha";
+            vm.SelectedStatus = (dynamic)open;
+            vm.SelectedUrgent = true;
+            PumpDispatcher(20);
+            Assert.Equal(["Alpha Server"], VisibleTitles(grid));
+
+            // LiveFiltering="True" removes row when Status changes
+            alpha.Status = (dynamic)closed;
+            PumpDispatcher(20);
+            Assert.Empty(VisibleTitles(grid));
+
+            // Re-enabling match via live mutation brings row back
+            vm.TitleFilter = "";
+            beta.Status = (dynamic)open;
+            PumpDispatcher(20);
+            Assert.Equal(["Beta Server"], VisibleTitles(grid));
+
+            // Deferred IEditableCollectionView refresh during active edit transaction
+            var editable = Assert.IsAssignableFrom<IEditableCollectionView>(grid.ItemsSource);
+            editable.EditItem((object)beta);
+            Assert.True(editable.IsEditingItem);
+            vm.SelectedStatus = (dynamic)closed;
+            PumpDispatcher(20);
+            // Still deferred while editing
+            Assert.Equal(["Beta Server"], VisibleTitles(grid));
+
+            editable.CommitEdit();
+            PumpDispatcher(30);
+            Assert.Equal(["Alpha Server"], VisibleTitles(grid));
+        });
+    }
+
+    [Fact]
+    public void Mixed_grids_sharing_column_filter_slots_with_different_types_work_independently()
+    {
+        var fixture = PrepareTyped("""
+            <StackPanel>
+              <DataGrid x:Name="TextGrid" ItemsSource="{Bind Rows}">
+                <Column Bind="Title" Filter="{Bind TitleFilter}" />
+              </DataGrid>
+              <DataGrid x:Name="EnumGrid" ItemsSource="{Bind Rows}">
+                <Column Bind="Status" Filter="{Bind SelectedStatus}" />
+                <Column Bind="IsUrgent" Filter="{Bind RequiredUrgent}" />
+              </DataGrid>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(8);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var panel = Assert.IsType<StackPanel>(view.Content);
+            var textGrid = Assert.IsType<DataGrid>(panel.Children[0]);
+            var enumGrid = Assert.IsType<DataGrid>(panel.Children[1]);
+            dynamic vm = CreateTicketsVm(asm);
+            var statusType = asm.GetType("NativePrepareFixture.TicketStatus", true)!;
+            var open = Enum.Parse(statusType, "Open");
+            var closed = Enum.Parse(statusType, "Closed");
+            AddTicket(asm, vm, "Alpha", open, isUrgent: false);
+            AddTicket(asm, vm, "Beta", closed, isUrgent: true);
+
+            view.DataContext = (object)vm;
+            vm.TitleFilter = "  alp  ";
+            vm.SelectedStatus = (dynamic)closed;
+            vm.RequiredUrgent = true;
+            PumpDispatcher(20);
+            Assert.Equal(["Alpha"], VisibleTitles(textGrid));
+            Assert.Equal(["Beta"], VisibleTitles(enumGrid));
+        });
+    }
+
+    [Theory]
+    [InlineData("", "Bind='Status' Filter='{Bind Query}'")]
+    [InlineData("", "Bind='Status' Filter='{Bind SelectedDepartmentId}'")]
+    [InlineData("", "Bind='Status' Filter='{Bind SelectedPriority}'")]
+    [InlineData("", "Bind='IsUrgent' Filter='{Bind SelectedDepartmentId}'")]
+    [InlineData("", "Bind='IsUrgent' Filter='{Bind Query}'")]
+    [InlineData("", "Bind='Count' Filter='{Bind Query}'")]
+    [InlineData("", "Bind='Count' Filter='{Bind SelectedLong}'")]
+    [InlineData("", "Bind='DepartmentId' Lookup='{Bind Departments}' SelectedValuePath='Id' Filter='{Bind Query}'")]
+    [InlineData("", "Bind='RegionCode' Lookup='{Bind Regions}' SelectedValuePath='Code' Filter='{Bind SelectedDepartmentId}'")]
+    [InlineData("", "Bind='Department' Lookup='{Bind Departments}' DisplayMemberPath='Name' Filter='{Bind SelectedDepartment}'")]
+    [InlineData("Search='{Bind Query}'", "Bind='Status' Searchable='True'")]
+    [InlineData("Search='{Bind Query}'", "Bind='IsUrgent' Searchable='True'")]
+    [InlineData("Search='{Bind Query}'", "Bind='RegionCode' Lookup='{Bind Regions}' SelectedValuePath='Code' Searchable='True'")]
+    public void Typed_column_filters_reject_mismatched_types_and_keep_searchable_string_only(string grid, string column) =>
+        PrepareTyped($"<DataGrid ItemsSource='{{Bind Rows}}' {grid}><Column {column}/></DataGrid>").AssertFailure("TX0218");
+
+    [Theory]
+    [InlineData("Bind='Status'", false, true)]
+    [InlineData("Bind='SecondaryStatus'", false, true)]
+    [InlineData("Bind='IsUrgent'", false, true)]
+    [InlineData("Bind='IsApproved'", false, true)]
+    [InlineData("Bind='TenantId'", false, true)]
+    [InlineData("Bind='DepartmentId' Lookup='{Bind Departments}' SelectedValuePath='Id' DisplayMemberPath='Name'", false, true)]
+    [InlineData("Bind='RegionCode' Lookup='{Bind Regions}' SelectedValuePath='Code' DisplayMemberPath='Label'", false, true)]
+    [InlineData("Bind='Department' Lookup='{Bind Departments}' DisplayMemberPath='Name'", false, false)]
+    [InlineData("Bind='Status' Filter='{Bind SelectedStatus}'", false, false)]
+    public void Typed_column_completion_offers_filter_on_enum_bool_scalar_and_key_lookup_only(string attrs, bool searchable, bool filter)
+    {
+        var fixture = PrepareTyped($"<DataGrid ItemsSource='{{Bind Rows}}'><Column {attrs} /></DataGrid>");
+        var completion = WpfBindingMemberCompletion.Find(fixture.Input, fixture.Compilation, fixture.Options, false,
+            fixture.Input.Text.IndexOf("/>", StringComparison.Ordinal), TestContext.Current.CancellationToken,
+            implicitProperties: true, attributeName: true, implicitExtensions: true);
+        Assert.NotNull(completion);
+        Assert.Equal(searchable, completion.Members.Contains("Searchable"));
+        Assert.Equal(filter, completion.Members.Contains("Filter"));
+    }
+
+    [Fact]
+    public void Typed_column_filters_emit_csharp73_compatible_code()
+    {
+        var fixture = PrepareTyped("""
+            <DataGrid ItemsSource="{Bind Rows}" Search="{Bind Query}" LiveFiltering="True">
+              <Column Bind="Title" Searchable="True" Filter="{Bind TitleFilter}" />
+              <Column Bind="Status" Filter="{Bind SelectedStatus}" />
+              <Column Bind="SecondaryStatus" Filter="{Bind RequiredStatus}" />
+              <Column Bind="IsUrgent" Filter="{Bind SelectedUrgent}" />
+              <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"
+                      Filter="{Bind SelectedDepartmentId}" />
+              <Column Bind="RegionCode" Lookup="{Bind Regions}" SelectedValuePath="Code" DisplayMemberPath="Label"
+                      Filter="{Bind SelectedRegionCode}" />
+              <Column Bind="TenantId" Filter="{Bind SelectedTenantId}" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(18);
+        var parse9 = new CSharpParseOptions(LanguageVersion.CSharp9);
+        NativeFixture.AssertCompiles(CSharpCompilation.Create(
+            "Query9_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9)],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
+
+        // Also verify the emitted collection-query behavior class itself is C# 7.3 compatible.
+        var controlsTree = CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9);
+        var controlsDecl = controlsTree.GetRoot().DescendantNodes()
+            .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.ValueText.StartsWith("__WXSG_Controls_", StringComparison.Ordinal));
+        var controlsClass = "namespace NativePrepareFixture\n{\n" + controlsDecl.ToFullString() + "\n}\n";
+        var parse73 = new CSharpParseOptions(LanguageVersion.CSharp7_3);
+        NativeFixture.AssertCompiles(CSharpCompilation.Create(
+            "Query73_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(controlsClass, parse73)],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
+    }
+
+    private static dynamic CreateTicketsVm(Assembly asm) =>
+        Activator.CreateInstance(asm.GetType("NativePrepareFixture.TicketsVm", true)!)!;
+
+    private static dynamic AddTicket(Assembly asm, dynamic vm, string title, object status,
+        object? secondaryStatus = null, bool isUrgent = false, bool? isApproved = null,
+        int? deptId = null, string? regionCode = null, Guid? tenantId = null)
+    {
+        dynamic row = Activator.CreateInstance(asm.GetType("NativePrepareFixture.TicketRow", true)!)!;
+        row.Title = title;
+        row.Status = (dynamic)status;
+        if (secondaryStatus is not null) row.SecondaryStatus = (dynamic)secondaryStatus;
+        row.IsUrgent = isUrgent;
+        row.IsApproved = isApproved;
+        row.DepartmentId = deptId;
+        row.RegionCode = regionCode;
+        if (tenantId is { } id) row.TenantId = id;
+        vm.Rows.Add(row);
+        return row;
+    }
+
+    private static string[] VisibleTitles(DataGrid grid)
+    {
+        var list = new List<string>();
+        foreach (dynamic item in grid.Items)
+            if (item != CollectionView.NewItemPlaceholder)
+                list.Add((string)item.Title);
+        return list.ToArray();
+    }
+
+    private static (Assembly Assembly, UserControl View) LoadLiveView(NativeFixture fixture)
+    {
+        var compilation = fixture.Compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, cancellationToken: TestContext.Current.CancellationToken));
+        using var pe = new MemoryStream();
+        var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+        pe.Position = 0;
+        var asm = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromStream(pe);
+        var asmName = asm.GetName().Name!;
+        var xaml = Regex.Replace(fixture.Result.PreparedXaml, "\\s+x:Class=\"[^\"]+\"", string.Empty);
+        xaml = xaml.Replace("clr-namespace:NativePrepareFixture\"", $"clr-namespace:NativePrepareFixture;assembly={asmName}\"");
+        using var sr = new StringReader(xaml);
+        using var xr = System.Xml.XmlReader.Create(sr);
+        var schema = XamlReader.GetWpfSchemaContext();
+        using var xamlReader = new System.Xaml.XamlXmlReader(xr, schema, new System.Xaml.XamlXmlReaderSettings { LocalAssembly = asm });
+        return (asm, (UserControl)XamlReader.Load(xamlReader));
+    }
+
+    private static void PumpDispatcher(int milliseconds)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            frame.Continue = false;
+        };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void RunOnSta(Action action)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { action(); }
+            catch (Exception ex) { failure = ex; }
+            finally
+            {
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                if (!dispatcher.HasShutdownStarted)
+                    dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 }

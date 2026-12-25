@@ -18,6 +18,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal List<ColumnQuery>? ReadColumnQueries(XamlObjectNode grid, INamedTypeSymbol? host, BindingContext context)
     {
         if (grid.XmlTypeName != "DataGrid" || !WpfDataGridRowType.IsStockGrid(host, context)) return null;
+        var probeMarker = context.NativePathQuery is { ProbeMember: { } marker, Members: not null } ? marker : null;
         List<ColumnQuery>? result = null;
         foreach (var child in grid.ChildObjects) Read(child);
         foreach (var property in grid.PropertyElements)
@@ -30,10 +31,16 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (column.XmlTypeName != "Column") return;
             foreach (var option in column.PropertyAssignments)
             {
-                if (option.XmlNamespace.Length != 0 || option.PropertyName is not ("Sort" or "Searchable" or "Filter")) continue;
+                var isProbe = probeMarker is not null && option.XmlNamespace.Length == 0 && option.PropertyName == probeMarker;
+                if (!isProbe && (option.XmlNamespace.Length != 0 || option.PropertyName is not ("Sort" or "Searchable" or "Filter"))) continue;
                 if (!IsCompactColumn(column, context)) return;
                 var bind = column.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "Bind", XmlNamespace.Length: 0 });
                 if (bind is null) return; // The regular column diagnostic points at the missing Bind.
+                if (isProbe)
+                {
+                    (result ??= new()).Add(new(option, bind, column));
+                    continue;
+                }
                 if (option.PropertyName != "Filter" &&
                     attributes.TryGetValue((option.Line, option.Column), out var matches) && matches.Length == 1)
                     matches[0].Remove();
@@ -43,6 +50,51 @@ internal sealed partial class WpfNativeMarkupRewriter
                     (result ??= new()).Add(new(option, bind, column));
             }
         }
+    }
+
+    private static bool IsFilterableScalar(ITypeSymbol type)
+    {
+        var unwrapped = WpfExpressionPaths.UnwrapNullable(type);
+        if (unwrapped.TypeKind == TypeKind.Enum) return true;
+        switch (unwrapped.SpecialType)
+        {
+            case SpecialType.System_String:
+            case SpecialType.System_Boolean:
+            case SpecialType.System_Char:
+            case SpecialType.System_SByte:
+            case SpecialType.System_Byte:
+            case SpecialType.System_Int16:
+            case SpecialType.System_UInt16:
+            case SpecialType.System_Int32:
+            case SpecialType.System_UInt32:
+            case SpecialType.System_Int64:
+            case SpecialType.System_UInt64:
+            case SpecialType.System_Decimal:
+            case SpecialType.System_Single:
+            case SpecialType.System_Double:
+            case SpecialType.System_DateTime:
+                return true;
+        }
+        return unwrapped is INamedTypeSymbol { Arity: 0, Name: "Guid" or "DateTimeOffset" or "TimeSpan" or "DateOnly" or "TimeOnly" } named &&
+            named.ContainingNamespace.ToDisplayString() == "System";
+    }
+
+    private static IPropertySymbol? FindFilterableProperty(INamedTypeSymbol row, string path)
+    {
+        var property = TypeMemberFinder.FindProperty(row, path);
+        if (property is not { IsStatic: false, IsIndexer: false, CanBeReferencedByName: true,
+                GetMethod.DeclaredAccessibility: Accessibility.Public, Type.IsRefLikeType: false })
+            return null;
+        return IsFilterableScalar(property.Type) ? property : null;
+    }
+
+    private static void OfferColumnFilterCompletion(ColumnQuery probe, INamedTypeSymbol row, WpfNativePathQuery query)
+    {
+        if (!"Filter".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) ||
+            probe.Column.PropertyAssignments.Any(p => p.XmlNamespace.Length == 0 && p.PropertyName == "Filter"))
+            return;
+        if (FindFilterableProperty(row, probe.Bind.Value.Trim()) is not null)
+            query.Members!.Add("Filter");
     }
 
     // WPF sorts against the row. A whole lookup object usually has no ordering,
@@ -90,8 +142,9 @@ internal sealed partial class WpfNativeMarkupRewriter
     private bool AddColumnQueries(List<ColumnQuery> columns, List<XamlPropertyAssignment> options,
         INamedTypeSymbol host, INamedTypeSymbol row, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, List<(string Name, bool Descending)> sort,
-        List<string> members, List<string> filters, XElement grid)
+        List<string> members, List<WpfNativeColumnFilter> filters, XElement grid)
     {
+        WpfPendingBindingValidationException? pendingValidation = null;
         foreach (var column in columns)
         {
             var option = column.Option;
@@ -133,13 +186,18 @@ internal sealed partial class WpfNativeMarkupRewriter
                 continue;
             }
 
-            if (column.Column.PropertyAssignments.Any(a => a.PropertyName == "Lookup" && a.XmlNamespace.Length == 0) &&
-                column.Column.PropertyAssignments.Any(a => a.PropertyName == "SelectedValuePath" && a.XmlNamespace.Length == 0))
-                return Error(option, "cannot search or filter a key-backed Lookup column; Bind holds the key rather than the displayed label.");
-            if (TypeMemberFinder.FindProperty(row, path)?.Type.SpecialType != SpecialType.System_String)
-                return Error(option, "requires Bind to name a string property directly on the row.");
+            var hasLookup =
+                column.Column.PropertyAssignments.Any(a => a.PropertyName == "Lookup" && a.XmlNamespace.Length == 0);
+            var isKeyLookup = hasLookup &&
+                column.Column.PropertyAssignments.Any(a => a.PropertyName == "SelectedValuePath" && a.XmlNamespace.Length == 0);
             if (option.PropertyName == "Searchable")
             {
+                if (isKeyLookup)
+                    return Error(option, "cannot search a key-backed Lookup column; Bind holds the key rather than the displayed label.");
+                var searchableProp = TypeMemberFinder.FindProperty(row, path);
+                if (searchableProp is not { IsStatic: false, IsIndexer: false, CanBeReferencedByName: true,
+                        GetMethod.DeclaredAccessibility: Accessibility.Public, Type.SpecialType: SpecialType.System_String })
+                    return Error(option, "requires Bind to name a string property directly on the row.");
                 if (!bool.TryParse(option.Value, out _)) return Error(option, "requires True or False.");
                 if (options.Any(a => a.PropertyName == "Items.SearchMembers"))
                     return Error(option, "cannot be combined with SearchMembers on its grid.");
@@ -150,16 +208,49 @@ internal sealed partial class WpfNativeMarkupRewriter
                 continue;
             }
 
+            var filterProp = FindFilterableProperty(row, path);
+            if (filterProp is null)
+                return Error(option, "requires Bind to name a readable string, enum, Boolean, or scalar property directly on the row.");
+
+            WpfNativeColumnFilterKind kind;
+            ITypeSymbol expectedType;
+            string valueType;
+            bool rowIsNullable;
+            if (filterProp.Type.SpecialType == SpecialType.System_String)
+            {
+                kind = hasLookup ? WpfNativeColumnFilterKind.StringExact : WpfNativeColumnFilterKind.StringContains;
+                expectedType = filterProp.Type;
+                valueType = "string";
+                rowIsNullable = false;
+            }
+            else
+            {
+                kind = WpfNativeColumnFilterKind.ValueExact;
+                expectedType = WpfExpressionPaths.UnwrapNullable(filterProp.Type);
+                valueType = expectedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                rowIsNullable = filterProp.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+            }
+
             // DataGridColumn is outside the tree. Put each typed filter on the grid,
             // retaining the original attribute location for diagnostics and navigation.
             var property = "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document)
                 + ".ColumnFilter" + filters.Count;
             var target = new XAttribute(XName.Get(property, "clr-namespace:" + context.Document.ClassNamespace), "");
-            if (!BindSearch(option, host, context.WithXmlNamespaces(column.Column.XmlNamespaces), bindings, target))
-                return false;
+            try
+            {
+                if (!BindSearch(option, host, context.WithXmlNamespaces(column.Column.XmlNamespaces), bindings, target, expectedType))
+                    return false;
+            }
+            catch (WpfPendingBindingValidationException pending) when (
+                ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+            {
+                pendingValidation ??= pending;
+                continue;
+            }
             if (!IsDesignerPreview) grid.Add(target);
-            filters.Add(path);
+            filters.Add(new WpfNativeColumnFilter(path, kind, valueType, rowIsNullable));
         }
+        if (pendingValidation is not null) throw pendingValidation;
         return true;
 
         bool Error(XamlPropertyAssignment option, string reason)

@@ -10,6 +10,7 @@ using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Emission;
 using TypedXaml.Wpf.Core.Framework;
 
 namespace TypedXaml.Wpf.Core.Native;
@@ -18,6 +19,28 @@ internal sealed partial class WpfNativeMarkupRewriter
 {
     private sealed record LookupColumn(XName Name, XAttribute Choices, int Id, string? ReadKey, string? ReadLabel, string? SortPath);
     private Dictionary<XElement, LookupColumn>? lookupColumns;
+    private string? formatConverterName;
+
+    private string EnsureFormatConverter(BindingContext context)
+    {
+        if (formatConverterName is null)
+        {
+            var id = WpfNativeBindingCompiler.Identity(context.Document);
+            formatConverterName = "__WXSG_Format_" + id;
+            if (lookupColumns is null)
+            {
+                var name = XName.Get("__WXSG_Lookup_" + id, "clr-namespace:" + context.Document.ClassNamespace);
+                lookupColumns = new()
+                {
+                    [root] = new LookupColumn(name, new XAttribute("ChoicesBinding", ""), -1, null, null, null)
+                };
+            }
+        }
+        var qualified = string.IsNullOrEmpty(context.Document.ClassNamespace)
+            ? formatConverterName
+            : string.Join(".", context.Document.ClassNamespace.Split('.').Select(CodeGenUtilities.EscapeIdentifier)) + "." + formatConverterName;
+        return CodeGenUtilities.QualifyType(qualified);
+    }
 
     private bool TryPrepareLookupColumn(XamlObjectNode column, XElement element, ITypeSymbol rowValue,
         BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, Action<string> fail)
@@ -97,7 +120,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         var name = XName.Get("__WXSG_Lookup_" + WpfNativeBindingCompiler.Identity(context.Document),
             "clr-namespace:" + context.Document.ClassNamespace);
         lookupColumns ??= new();
-        lookupColumns.Add(element, new LookupColumn(name, choices, lookupColumns.Count, readKey, readLabel,
+        lookupColumns.Add(element, new LookupColumn(name, choices, lookupColumns.Values.Count(c => c.Id >= 0), readKey, readLabel,
             AcceptsSort(sortType) ? sortPath : null));
         if (!IsDesignerPreview) RegisterColumn(lookup, expression, choices, bindings);
         return true;

@@ -1878,24 +1878,77 @@ internal static partial class WpfNativeDirectBindingEmitter
         type?.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double or SpecialType.System_DateTime ||
         IsTemporalFormattable(type);
 
-    private static bool TryExtractDirectFormat(string format, out string spec)
+    private static bool TryParseSingleCompositeFormat(string format, out string prefix, out string? spec, out string suffix)
     {
+        prefix = string.Empty;
+        spec = null;
+        suffix = string.Empty;
         if (format.IndexOf('{') < 0 && format.IndexOf('}') < 0)
         {
             spec = format;
             return true;
         }
-        if (format.StartsWith("{0:", StringComparison.Ordinal) && format.EndsWith("}", StringComparison.Ordinal))
+        var pre = new StringBuilder();
+        var suf = new StringBuilder();
+        var target = pre;
+        var found = false;
+        for (var i = 0; i < format.Length; i++)
         {
-            var inner = format.Substring(3, format.Length - 4);
-            if (inner.IndexOf('{') < 0 && inner.IndexOf('}') < 0)
+            var ch = format[i];
+            if (ch == '{')
             {
-                spec = inner;
-                return true;
+                if (i + 1 < format.Length && format[i + 1] == '{')
+                {
+                    target.Append('{');
+                    i++;
+                    continue;
+                }
+                if (found) return false;
+                if (i + 2 >= format.Length || format[i + 1] != '0') return false;
+                var next = format[i + 2];
+                if (next == '}')
+                {
+                    found = true;
+                    spec = null;
+                    i += 2;
+                    target = suf;
+                    continue;
+                }
+                if (next != ':') return false;
+                var close = format.IndexOf('}', i + 3);
+                if (close < 0) return false;
+                var inner = format.Substring(i + 3, close - (i + 3));
+                if (inner.IndexOf('{') >= 0) return false;
+                found = true;
+                spec = inner.Length == 0 ? null : inner;
+                i = close;
+                target = suf;
+                continue;
             }
+            if (ch == '}')
+            {
+                if (i + 1 < format.Length && format[i + 1] == '}')
+                {
+                    target.Append('}');
+                    i++;
+                    continue;
+                }
+                return false;
+            }
+            target.Append(ch);
         }
-        spec = string.Empty;
-        return false;
+        if (!found) return false;
+        prefix = pre.ToString();
+        suffix = suf.ToString();
+        return true;
+    }
+
+    private static string WrapComposite(string prefix, string core, string suffix)
+    {
+        var result = core;
+        if (prefix.Length > 0) result = SymbolDisplay.FormatLiteral(prefix, true) + " + " + result;
+        if (suffix.Length > 0) result = result + " + " + SymbolDisplay.FormatLiteral(suffix, true);
+        return result;
     }
 
     private static void EmitAssignment(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry, string valueExpr, string cultureExpr)
@@ -1926,25 +1979,36 @@ internal static partial class WpfNativeDirectBindingEmitter
                 else
                 {
                     var format = entry.StringFormat!;
-                    if (TryExtractDirectFormat(format, out var directSpec) &&
-                        IsDirectFormattable(nullableUnderlying ?? leafType))
+                    var effectiveType = nullableUnderlying ?? leafType;
+                    if (TryParseSingleCompositeFormat(format, out var prefix, out var directSpec, out var suffix) &&
+                        (IsDirectFormattable(effectiveType) ||
+                         (directSpec is null && (effectiveType.SpecialType is SpecialType.System_String or SpecialType.System_Boolean || effectiveType.TypeKind == TypeKind.Enum))))
                     {
-                        var specLiteral = SymbolDisplay.FormatLiteral(directSpec, true);
-                        if (isNullableValueType)
+                        var emptyComposite = entry.TargetNullValue is not null ? nullVal : SymbolDisplay.FormatLiteral(prefix + suffix, true);
+                        string FormatCore(string expr)
                         {
-                            var emptyOrNull = entry.TargetNullValue is not null ? nullVal : "\"\"";
-                            sb.Append(valueExpr).Append(" is { } __nv ? __nv.ToString(")
-                                .Append(specLiteral).Append(", ").Append(cultureExpr).Append(") : ").Append(emptyOrNull).AppendLine(";");
+                            if (effectiveType.SpecialType == SpecialType.System_String) return expr;
+                            if (effectiveType.SpecialType == SpecialType.System_Boolean || effectiveType.TypeKind == TypeKind.Enum)
+                                return expr + ".ToString()";
+                            return directSpec is null
+                                ? $"{expr}.ToString({cultureExpr})"
+                                : $"{expr}.ToString({SymbolDisplay.FormatLiteral(directSpec, true)}, {cultureExpr})";
+                        }
+
+                        if (isNullableValueType || effectiveType.SpecialType == SpecialType.System_String)
+                        {
+                            sb.Append(valueExpr).Append(" is { } __nv ? ")
+                                .Append(WrapComposite(prefix, FormatCore("__nv"), suffix))
+                                .Append(" : ").Append(emptyComposite).AppendLine(";");
                         }
                         else
                         {
-                            sb.Append(valueExpr).Append(".ToString(")
-                                .Append(specLiteral).Append(", ").Append(cultureExpr).AppendLine(");");
+                            sb.Append(WrapComposite(prefix, FormatCore(valueExpr), suffix)).AppendLine(";");
                         }
                     }
                     else
                     {
-                        var fmt = format.Contains("{0", StringComparison.Ordinal) ? format : "{0:" + format + "}";
+                        var fmt = format.IndexOf('{') >= 0 ? format : "{0:" + format + "}";
                         if (canBeNull && entry.TargetNullValue is not null)
                             sb.Append(valueExpr).Append(" is null ? ").Append(nullVal).Append(" : ");
                         sb.Append("string.Format(").Append(cultureExpr).Append(", ")

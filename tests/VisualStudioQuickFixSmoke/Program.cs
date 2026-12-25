@@ -940,7 +940,7 @@ internal static partial class Program
         await CheckAttribute(grid34, """<DataGrid ItemsSource="{Bind Rows}" Sea|><Column Bind="LabelCode" Searchable="False"/></DataGrid>""", "Search", "SearchMembers");
 
         var temporalModel = ModelSource.Replace("public bool CanReturn => true;",
-            "public bool CanReturn => true; public System.DateTime Due { get; set; } public ViewModel Draft { get; }");
+            "public bool CanReturn => true; public System.DateTime Due { get; set; } public RecordStatus RowStatus { get; set; } public ViewModel Draft { get; }");
         var grid34Temporal = grid34.Solution.WithDocumentText(sourceId, SourceText.From(temporalModel)).GetProject(projectId)!;
         var compactTemporal = compact.Solution.WithDocumentText(sourceId, SourceText.From(temporalModel)).GetProject(projectId)!;
         const string dueFormatted = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Format="yyyy-MM-dd" Edi| /></DataGrid>""";
@@ -955,6 +955,69 @@ internal static partial class Program
         await CheckFormHover(grid34Temporal, dueBoth, "Editable", "enums, dates and times");
         await CheckFormHover(compactTemporal, dueBoth, "Editable", null);
 
+        // Verify 3.5 Column.ClipboardContentBinding hover, completion, navigation, rename, and typed Column.Filter support.
+        const string clipboardAttrProbe = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Cli| /></DataGrid>""";
+        await CheckAttribute(grid34Temporal, clipboardAttrProbe, "ClipboardContentBinding");
+        await CheckAttribute(compactTemporal, clipboardAttrProbe);
+        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind LabelText}" Cli| /></DataGrid>""");
+        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><local:Column Bind="LabelCode" Cli| /></DataGrid>""");
+        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind |}" /></DataGrid>""",
+            "CanReturn", "Draft", "Due", "LabelCode", "LabelText", "RowStatus");
+        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind La|}" /></DataGrid>""",
+            "LabelCode", "LabelText");
+        await CheckAttribute(compactTemporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind La|}" /></DataGrid>""");
+        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind Draft.Na|}" /></DataGrid>""",
+            "Name");
+        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind La|}" /></DataGrid>""",
+            "LabelCode", "LabelText");
+        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind La|}" /></DataGrid.Columns></DataGrid>""",
+            "LabelCode", "LabelText");
+        const string clipboardColumn = """<DataGrid ItemsSource="{Bind Rows}"><Column Header="Code" Bind="LabelCode" Format="G" ClipboardContentBinding="{Bind LabelText}"/></DataGrid>""";
+        await CheckFormHover(grid34Temporal, clipboardColumn, "ClipboardContentBinding", "Lookup and Format columns copy displayed or formatted text automatically.");
+        await CheckFormHover(compactTemporal, clipboardColumn, "ClipboardContentBinding", null);
+        await CheckFormHover(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column AutoHeader="True" Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" DisplayMemberPath="LabelText" ClipboardContentBinding="{Binding LabelText}"/></DataGrid>""",
+            "ClipboardContentBinding", "Column.ClipboardContentBinding");
+        await CheckFormHover(grid34Temporal, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind LabelText}"/></DataGrid.Columns></DataGrid>""",
+            "ClipboardContentBinding", "Column.ClipboardContentBinding");
+        await CheckFormHover(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><DataGrid.Columns><DataGridTextColumn Binding="{Bind LabelCode}" ClipboardContentBinding="{Bind LabelText}"/></DataGrid.Columns></DataGrid>""",
+            "ClipboardContentBinding", null);
+
+        var clipboardPage = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", clipboardColumn);
+        var clipPropPos = clipboardPage.IndexOf("ClipboardContentBinding=\"{Bind LabelText}\"", StringComparison.Ordinal) + "ClipboardContentBinding=\"{Bind ".Length;
+        var clipDef = await XamlBindingNavigation.FindDefinitionAsync(new[] { grid34Temporal }, new[] { projectPath },
+            path, clipboardPage, new TextSpan(clipPropPos + 1, 0), token);
+        var clipTip = await XamlPropertyQuickInfoProvider.FindAsync(new[] { grid34Temporal }, new[] { projectPath },
+            path, clipboardPage, clipPropPos + 1, token);
+        Require(clipDef is not null && clipDef.Text.ToString(clipDef.Span) == "LabelText" &&
+            clipTip is { } clipHover && clipHover.Span == new TextSpan(clipPropPos, "LabelText".Length) &&
+            clipHover.Content.Contains("CheckoutRow.LabelText"),
+            "Expected definition and hover inside Column.ClipboardContentBinding, got " + clipTip?.Content);
+        var clipColors = await XamlExpressionColors.FindAsync(new[] { grid34Temporal }, new[] { projectPath },
+            path, SourceText.From(clipboardPage), token);
+        Require(clipColors.Any(c => clipboardPage.Substring(c.Span.Start, c.Span.Length) == "LabelText"),
+            "Column.ClipboardContentBinding {Bind ...} should be expression-colored.");
+
+        // Typed Column.Filter hover & completion on enum, Boolean, scalar, and key-backed lookup columns.
+        await CheckFormHover(grid34Temporal, grid34Full, "Filter", "enum, Boolean, scalar, or key-backed lookup");
+        foreach (var (columnAttrs, filterPrefix, expectedVm) in new[]
+        {
+            ("""Bind="RowStatus" """, "Sta|", new[] { "Status" }),
+            ("""Bind="CanReturn" """, "Can|", new[] { "CanEdit" }),
+            ("""Bind="Due" """, "Disp|", new[] { "DisplayText", "DisplayTitle" }),
+            ("""Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" DisplayMemberPath="LabelText" """, "Disp|", new[] { "DisplayText", "DisplayTitle" })
+        })
+        {
+            var attrProbe = $$"""<DataGrid ItemsSource="{Bind Rows}"><Column {{columnAttrs}}Fil| /></DataGrid>""";
+            await CheckAttribute(grid34Temporal, attrProbe, "Filter");
+            await CheckAttribute(compactTemporal, attrProbe);
+            var valueProbe = $$"""<DataGrid ItemsSource="{Bind Rows}"><Column {{columnAttrs}}Filter="{Bind {{filterPrefix}}}" /></DataGrid>""";
+            await CheckAttribute(grid34Temporal, valueProbe, expectedVm);
+            await CheckAttribute(compactTemporal, valueProbe);
+            var filterHoverMarkup = $$"""<DataGrid ItemsSource="{Bind Rows}"><Column {{columnAttrs}}Filter="{Bind Name}" /></DataGrid>""";
+            await CheckFormHover(grid34Temporal, filterHoverMarkup, "Filter", "enum, Boolean, scalar, or key-backed lookup");
+            await CheckFormHover(compactTemporal, filterHoverMarkup, "Filter", null);
+        }
+
         foreach (var (proj, body, from, to) in new[]
         {
             (grid34, """<DataGrid tx:DataGrid.RememberLayout="Checkout.Loans"/>""", "tx:DataGrid.RememberLayout", (string?)"RememberLayout"),
@@ -964,7 +1027,8 @@ internal static partial class Program
             (grid34, """<DataGrid tx:Items.Virtualize="True"/>""", "tx:Items.Virtualize", "Virtualize"),
             (grid34, """<DataGrid ItemsSource="{Bind Rows}" tx:Items.Search="{Bind Name}"><Column Bind="LabelCode" Searchable="True"/></DataGrid>""", "tx:Items.Search", "Search"),
             (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Lookup="{tx:Bind Rows}" SelectedValuePath="LabelCode"/></DataGrid>""", "tx:Bind", "Bind"),
-            (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Filter="{tx:Bind Name}"/></DataGrid>""", "tx:Bind", "Bind")
+            (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Filter="{tx:Bind Name}"/></DataGrid>""", "tx:Bind", "Bind"),
+            (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind LabelText}"/></DataGrid>""", "tx:Bind", "Bind")
         })
         {
             var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", body);
@@ -982,6 +1046,7 @@ internal static partial class Program
         foreach (var (broken, typo, repairedToken) in new[]
         {
             ("""<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCod" Editable="True"/></DataGrid>""", "LabelCod", "LabelCode"),
+            ("""<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind LabelTex}"/></DataGrid>""", "LabelTex", "LabelText"),
             ("""<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Filter="{Bind Naem}"/></DataGrid>""", "Naem", "Name"),
             ("""<DataGrid ItemsSource="{Bind Rows}" Search="{Bind Naem}"><Column Bind="LabelCode" Searchable="True"/></DataGrid>""", "Naem", "Name")
         })

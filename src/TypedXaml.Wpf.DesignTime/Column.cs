@@ -18,15 +18,26 @@ public sealed class Column : System.Windows.Controls.DataGridTextColumn
     /// <summary>Include this string property in the grid's Search.</summary>
     public bool Searchable { get; set; }
 
-    /// <summary>Text bound to the grid view model to filter this string column.</summary>
+    /// <summary>Value bound to the grid view model to filter this string, enum, Boolean, scalar, or key-backed lookup column.</summary>
     public static readonly System.Windows.DependencyProperty FilterProperty =
-        System.Windows.DependencyProperty.Register(nameof(Filter), typeof(string), typeof(Column));
+        System.Windows.DependencyProperty.Register(nameof(Filter), typeof(object), typeof(Column));
 
-    /// <summary>Text bound to the grid view model to filter this string column.</summary>
-    public string? Filter
+    /// <summary>Value bound to the grid view model to filter this string, enum, Boolean, scalar, or key-backed lookup column.</summary>
+    public object? Filter
     {
-        get => (string?)GetValue(FilterProperty);
+        get => GetValue(FilterProperty);
         set => SetValue(FilterProperty, value);
+    }
+
+    /// <summary>Override the binding used when copying cells from this column to the clipboard. Lookup and Format columns copy displayed or formatted text automatically.</summary>
+    public static readonly System.Windows.DependencyProperty ClipboardContentBindingProperty =
+        System.Windows.DependencyProperty.Register(nameof(ClipboardContentBinding), typeof(System.Windows.Data.BindingBase), typeof(Column));
+
+    /// <summary>Override the binding used when copying cells from this column to the clipboard. Lookup and Format columns copy displayed or formatted text automatically.</summary>
+    public override System.Windows.Data.BindingBase? ClipboardContentBinding
+    {
+        get => (System.Windows.Data.BindingBase?)GetValue(ClipboardContentBindingProperty);
+        set => SetValue(ClipboardContentBindingProperty, value);
     }
 
     /// <summary>Split the final property name into words for the WPF header.</summary>

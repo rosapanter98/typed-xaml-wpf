@@ -14,9 +14,20 @@ internal static partial class WpfNativeDirectBindingEmitter
         public string NextProperty => Entry.Steps[HopIndex + 1].PropertyName;
     }
 
-    // Keep the generated identity scans bounded. A writer or gap ends a run:
-    // sharing across it could reorder callbacks and cancel a pending edit.
-    private static IEnumerable<List<Hop>> ReaderGroups(List<Hop> hops)
+    // Keep the generated identity scans bounded. Only a writer ends a run:
+    // sharing across a writer could reorder callbacks and cancel a pending edit,
+    // while unrelated readers in between are unaffected by this prefix.
+    private static bool HasWriterBetween(
+        IReadOnlyList<WpfNativeDirectBindingPlanner.DirectEntry> entries, int previousEntryIndex, int nextEntryIndex)
+    {
+        for (var i = previousEntryIndex + 1; i < nextEntryIndex; i++)
+            if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None)
+                return true;
+        return false;
+    }
+
+    private static IEnumerable<List<Hop>> ReaderGroups(
+        List<Hop> hops, IReadOnlyList<WpfNativeDirectBindingPlanner.DirectEntry> entries)
     {
         foreach (var prefix in hops.Where(h => h.Entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.None)
                      .GroupBy(h => h.Prefix, StringComparer.Ordinal))
@@ -24,7 +35,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             var run = new List<Hop>(8);
             foreach (var hop in prefix)
             {
-                if (run.Count == 8 || (run.Count > 0 && run[run.Count - 1].EntryIndex + 1 != hop.EntryIndex))
+                if (run.Count == 8 || (run.Count > 0 && HasWriterBetween(entries, run[run.Count - 1].EntryIndex, hop.EntryIndex)))
                 {
                     if (run.Count >= 2) yield return run;
                     run = new List<Hop>(8);
@@ -38,11 +49,13 @@ internal static partial class WpfNativeDirectBindingEmitter
     // Within a session, readers can share a listener for the same intermediate.
     // Keep individual slots: a getter can fail, return different objects, or change
     // the source during notification. Writers retain their independent lifetimes.
-    private static Dictionary<string, string>? EmitSharedHops(StringBuilder sb, string indent, string observation, List<Hop> hops)
+    private static Dictionary<string, string>? EmitSharedHops(
+        StringBuilder sb, string indent, string observation, List<Hop> hops,
+        IReadOnlyList<WpfNativeDirectBindingPlanner.DirectEntry> entries)
     {
         if (hops.Count < 2) return null;
         Dictionary<string, string>? setters = null;
-        foreach (var group in ReaderGroups(hops))
+        foreach (var group in ReaderGroups(hops, entries))
         {
             var first = group[0].FieldName;
             var setter = "Set" + first;

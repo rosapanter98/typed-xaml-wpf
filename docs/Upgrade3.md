@@ -139,6 +139,28 @@ immediately. Wildcards and custom event arguments get their own deliveries.
 Remove `TypedXamlBatchWorkerText` or set it to `false` and rebuild to restore
 one callback per matching event.
 
+### Coalesce worker updates across views in 3.4 (experimental)
+
+For grids and item templates with high-frequency worker notifications across
+many realized rows, opt in per project to coalesce `Dispatcher.BeginInvoke`
+calls and per-listener property bursts on a shared per-dispatcher queue.
+Leave this off if every intermediate worker read or its order relative to
+other dispatcher callbacks matters.
+
+```xml
+<PropertyGroup>
+  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+  <TypedXamlSharedDispatcherQueue>true</TypedXamlSharedDispatcherQueue>
+</PropertyGroup>
+```
+
+While a drain is queued on a dispatcher, worker notifications across views
+and templates share that drain and coalesce repeated updates per property
+on each listener. UI-thread notifications still run synchronously, and
+custom `PropertyChangedEventArgs` subclasses keep their own deliveries.
+Remove `TypedXamlSharedDispatcherQueue` or set it to `false` and rebuild to
+restore per-notification dispatcher callbacks.
+
 ### Select by nullable value in 3.2
 
 With both direct binding options enabled, the compiler can handle a

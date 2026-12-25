@@ -225,6 +225,11 @@
     </PropertyGroup>
     <Error Code="TX0304" Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlBatchWorkerText)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_BATCH_WORKER_TEXT($|[;,\s])'))"
            Text="TypedXamlBatchWorkerText could not set its compiler symbol. Set DefineConstants in the project instead of locking it on the command line." />
+    <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlSharedDispatcherQueue)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE($|[;,\s])'))">
+      <DefineConstants>$(DefineConstants);TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE</DefineConstants>
+    </PropertyGroup>
+    <Error Code="TX0304" Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlSharedDispatcherQueue)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE($|[;,\s])'))"
+           Text="TypedXamlSharedDispatcherQueue could not set its compiler symbol. Set DefineConstants in the project instead of locking it on the command line." />
   </Target>
 
   <Target Name="_TypedXamlValidateOptions" BeforeTargets="PrepareForBuild;_WxsgSelectNativeXaml;_WxsgSelectNativeDesignTimeXaml"
@@ -269,6 +274,7 @@
       <_TypedXamlSupportsAdvancedForms>true</_TypedXamlSupportsAdvancedForms>
       <_TypedXamlSupportsCollectionViews>true</_TypedXamlSupportsCollectionViews>
       <_TypedXamlSupportsCollections25>true</_TypedXamlSupportsCollections25>
+      <_TypedXamlSupportsGrid34>true</_TypedXamlSupportsGrid34>
       <_TypedXamlSupportsColumnEditors>true</_TypedXamlSupportsColumnEditors>
       <_TypedXamlSupportsEditableColumns>true</_TypedXamlSupportsEditableColumns>
       <_TypedXamlSupportsButtonStyles>true</_TypedXamlSupportsButtonStyles>
@@ -277,7 +283,7 @@
       <TypedXamlDesignTimeTargetFrameworks>$([System.String]::Copy('$(TargetFrameworks)').Replace(';', ','))</TypedXamlDesignTimeTargetFrameworks>
     </PropertyGroup>
     <ItemGroup>
-      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews;_TypedXamlSupportsCollections25;_TypedXamlSupportsColumnEditors;_TypedXamlSupportsEditableColumns;_TypedXamlSupportsButtonStyles" />
+      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews;_TypedXamlSupportsCollections25;_TypedXamlSupportsGrid34;_TypedXamlSupportsColumnEditors;_TypedXamlSupportsEditableColumns;_TypedXamlSupportsButtonStyles" />
       <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlAutomaticSelection" Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />

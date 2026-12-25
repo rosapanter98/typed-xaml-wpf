@@ -203,20 +203,31 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.AppendLine("""
                 internal sealed class LanguageObserver : global::System.Windows.DependencyObject
                 {
+                    private static readonly global::System.Windows.PropertyPath TargetLanguagePath =
+                        new global::System.Windows.PropertyPath(global::System.Windows.FrameworkElement.LanguageProperty);
                     private static readonly global::System.Windows.DependencyProperty LanguageProperty =
                         global::System.Windows.DependencyProperty.Register("Language", typeof(global::System.Windows.Markup.XmlLanguage),
-                            typeof(LanguageObserver), new global::System.Windows.PropertyMetadata(null, (d, _) => ((LanguageObserver)d).refresh?.Invoke()));
+                            typeof(LanguageObserver), new global::System.Windows.PropertyMetadata(null, OnLanguageChanged));
                     private readonly global::System.Action? refresh;
+                    internal global::System.Globalization.CultureInfo? Culture { get; private set; }
 
-                    internal LanguageObserver(global::System.Windows.FrameworkElement target, global::System.Action update)
+                    private static void OnLanguageChanged(global::System.Windows.DependencyObject d, global::System.Windows.DependencyPropertyChangedEventArgs e)
+                    {
+                        var observer = (LanguageObserver)d;
+                        observer.Culture = e.NewValue is global::System.Windows.Markup.XmlLanguage language ? language.GetSpecificCulture() : null;
+                        observer.refresh?.Invoke();
+                    }
+
+                    internal LanguageObserver(global::System.Windows.DependencyObject target, global::System.Action update)
                     {
                         global::System.Windows.Data.BindingOperations.SetBinding(this, LanguageProperty,
                             new global::System.Windows.Data.Binding
                             {
                                 Source = target,
-                                Path = new global::System.Windows.PropertyPath(global::System.Windows.FrameworkElement.LanguageProperty),
+                                Path = TargetLanguagePath,
                                 Mode = global::System.Windows.Data.BindingMode.OneWay
                             });
+                        Culture ??= (target.GetValue(global::System.Windows.FrameworkElement.LanguageProperty) as global::System.Windows.Markup.XmlLanguage)?.GetSpecificCulture();
                         refresh = update;
                     }
                 }
@@ -229,6 +240,10 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.AppendLine("""
                 internal sealed class RangeObserver : global::System.Windows.DependencyObject
                 {
+                    private static readonly global::System.Windows.PropertyPath MinimumPath =
+                        new global::System.Windows.PropertyPath(global::System.Windows.Controls.Primitives.RangeBase.MinimumProperty);
+                    private static readonly global::System.Windows.PropertyPath MaximumPath =
+                        new global::System.Windows.PropertyPath(global::System.Windows.Controls.Primitives.RangeBase.MaximumProperty);
                     private static readonly global::System.Windows.DependencyProperty MinimumProperty =
                         global::System.Windows.DependencyProperty.Register("Minimum", typeof(double), typeof(RangeObserver));
                     private static readonly global::System.Windows.DependencyProperty MaximumProperty =
@@ -238,18 +253,18 @@ internal static partial class WpfNativeDirectBindingEmitter
                     internal RangeObserver(global::System.Windows.Controls.Primitives.RangeBase target)
                     {
                         this.target = target;
-                        Observe(MinimumProperty, global::System.Windows.Controls.Primitives.RangeBase.MinimumProperty);
-                        Observe(MaximumProperty, global::System.Windows.Controls.Primitives.RangeBase.MaximumProperty);
+                        Observe(MinimumProperty, MinimumPath);
+                        Observe(MaximumProperty, MaximumPath);
                     }
 
                     internal bool IsChanging => !target.Minimum.Equals(GetValue(MinimumProperty)) ||
                         !target.Maximum.Equals(GetValue(MaximumProperty));
 
-                    private void Observe(global::System.Windows.DependencyProperty property, global::System.Windows.DependencyProperty source) =>
+                    private void Observe(global::System.Windows.DependencyProperty property, global::System.Windows.PropertyPath path) =>
                         global::System.Windows.Data.BindingOperations.SetBinding(this, property, new global::System.Windows.Data.Binding
                         {
                             Source = target,
-                            Path = new global::System.Windows.PropertyPath(source),
+                            Path = path,
                             Mode = global::System.Windows.Data.BindingMode.OneWay
                         });
                 }
@@ -402,6 +417,7 @@ internal static partial class WpfNativeDirectBindingEmitter
     }
 
     private const string BatchWorkerTextSymbol = "TYPEDXAML_WPF_BATCH_WORKER_TEXT";
+    private const string SharedDispatcherQueueSymbol = "TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE";
 
     private static bool CanBatchWorkerText(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
         entry.OneTime || (!entry.IsExpression && !entry.ReadLength && entry.Steps.Length == 1 &&
@@ -417,14 +433,238 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.AppendLine($$"""
             internal sealed class {{name}} : global::System.Windows.IWeakEventListener
             {
-                internal global::System.ComponentModel.INotifyPropertyChanged? Source { get; private set; }
+                private volatile global::System.ComponentModel.INotifyPropertyChanged? source;
+                internal global::System.ComponentModel.INotifyPropertyChanged? Source => source;
                 private readonly global::System.Windows.Threading.Dispatcher dispatcher;
                 private volatile object? target;
                 private readonly BindingQueue queue;
                 private global::System.ComponentModel.PropertyChangedEventHandler? changed;
                 private volatile global::System.Windows.Threading.DispatcherOperationCallback? deliver;
 
-            #if {{BatchWorkerTextSymbol}}
+            #if {{SharedDispatcherQueueSymbol}}
+                private readonly SharedQueue sharedQueue;
+                private long pendingMask;
+
+                private readonly struct WorkItem
+                {
+                    internal readonly {{name}} Owner;
+                    internal readonly int Route;
+                    internal readonly global::System.ComponentModel.PropertyChangedEventArgs? Raw;
+
+                    internal WorkItem({{name}} owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
+                    {
+                        Owner = owner;
+                        Route = route;
+                        Raw = raw;
+                    }
+                }
+
+                // Experimental opt-in: coalesce Dispatcher.BeginInvoke calls AND per-observation
+                // route bursts across all observations sharing a Dispatcher.
+                private sealed class SharedQueue
+                {
+                    private const int CoalescedRoute = -3;
+                    private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Threading.Dispatcher, SharedQueue> Queues = new();
+
+                    private sealed class DrainRun
+                    {
+                        internal readonly SharedQueue Owner;
+                        internal readonly global::System.EventHandler Aborted;
+
+                        internal DrainRun(SharedQueue owner)
+                        {
+                            Owner = owner;
+                            Aborted = (_, _) => owner.OnAborted(this);
+                        }
+
+                        internal static readonly global::System.Windows.Threading.DispatcherOperationCallback Callback = static state =>
+                        {
+                            var run = (DrainRun)state;
+                            run.Owner.Drain(run);
+                            return null!;
+                        };
+                    }
+
+                    private readonly global::System.WeakReference<global::System.Windows.Threading.Dispatcher> ownerDispatcher;
+                    private readonly global::System.Collections.Concurrent.ConcurrentQueue<WorkItem> items = new();
+                    private DrainRun? activeRun;
+
+                    private SharedQueue(global::System.Windows.Threading.Dispatcher dispatcher) =>
+                        ownerDispatcher = new(dispatcher);
+
+                    internal static SharedQueue For(global::System.Windows.Threading.Dispatcher dispatcher) =>
+                        Queues.GetValue(dispatcher, static d => new SharedQueue(d));
+
+                    private static long OrMask(ref long location, long bit)
+                    {
+            #if NET5_0_OR_GREATER
+                        return global::System.Threading.Interlocked.Or(ref location, bit);
+            #else
+                        while (true)
+                        {
+                            long observed = global::System.Threading.Volatile.Read(ref location);
+                            long next = observed | bit;
+                            // Always execute an atomic RMW so prior plain VM writes are visible to Drain.
+                            if (global::System.Threading.Interlocked.CompareExchange(ref location, next, observed) == observed)
+                                return observed;
+                        }
+            #endif
+                    }
+
+                    internal void Post({{name}} owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
+                    {
+                        if (owner.dispatcher.HasShutdownStarted) { Clear(); return; }
+                        if (raw is null && (route == BindingQueue.All || (uint)route < 63))
+                        {
+                            long bit = route == BindingQueue.All ? long.MinValue : (1L << route);
+                            if (OrMask(ref owner.pendingMask, bit) == 0)
+                            {
+                                items.Enqueue(new WorkItem(owner, CoalescedRoute, null));
+                                Schedule(owner.dispatcher, allowSyncRetry: true);
+                            }
+                            else if (global::System.Threading.Volatile.Read(ref activeRun) is null)
+                            {
+                                Schedule(owner.dispatcher, allowSyncRetry: true);
+                            }
+                            return;
+                        }
+                        items.Enqueue(new WorkItem(owner, route, raw));
+                        Schedule(owner.dispatcher, allowSyncRetry: true);
+                    }
+
+                    private void Clear()
+                    {
+                        while (items.TryDequeue(out var dropped))
+                        {
+                            if (dropped.Route == CoalescedRoute)
+                                global::System.Threading.Interlocked.Exchange(ref dropped.Owner.pendingMask, 0);
+                        }
+                    }
+
+                    private void Schedule(global::System.Windows.Threading.Dispatcher dispatcher, bool allowSyncRetry)
+                    {
+                        // Full fence prevents StoreLoad reordering between ConcurrentQueue.Enqueue and activeRun read.
+                        global::System.Threading.Thread.MemoryBarrier();
+                        if (global::System.Threading.Volatile.Read(ref activeRun) is not null) return;
+                        var next = new DrainRun(this);
+                        if (global::System.Threading.Interlocked.CompareExchange(ref activeRun, next, null) is not null) return;
+                        if (dispatcher.HasShutdownStarted)
+                        {
+                            global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, next);
+                            Clear();
+                            return;
+                        }
+                        global::System.Windows.Threading.DispatcherOperation operation;
+                        try
+                        {
+                            operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, DrainRun.Callback, next);
+                        }
+                        catch
+                        {
+                            global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, next);
+                            throw;
+                        }
+                        operation.Aborted += next.Aborted;
+                        if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                        {
+                            global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, next);
+                            if (dispatcher.HasShutdownStarted) Clear();
+                            else if (allowSyncRetry && !items.IsEmpty) Schedule(dispatcher, allowSyncRetry: false);
+                        }
+                    }
+
+                    private void OnAborted(DrainRun run)
+                    {
+                        if (global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, run) != run) return;
+                        if (!ownerDispatcher.TryGetTarget(out var d) || d.HasShutdownStarted)
+                        {
+                            Clear();
+                            return;
+                        }
+                        if (!items.IsEmpty)
+                        {
+                            try { Schedule(d, allowSyncRetry: false); }
+                            catch { }
+                        }
+                    }
+
+                    private void Drain(DrainRun run)
+                    {
+                        // Release the gate before invoking user code so nested DispatcherFrames
+                        // (e.g. ShowDialog) never freeze or deadlock subsequent worker updates.
+                        global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, run);
+                        try
+                        {
+                            int processed = 0;
+                            while (processed < 256 && items.TryDequeue(out var item))
+                            {
+                                processed++;
+                                if (item.Route == CoalescedRoute)
+                                {
+                                    long mask = global::System.Threading.Interlocked.Exchange(ref item.Owner.pendingMask, 0);
+                                    if (mask == 0 || item.Owner.target is null) continue;
+                                    if (mask < 0)
+                                    {
+                                        item.Owner.Deliver(BindingQueue.All);
+                                    }
+                                    else
+                                    {
+                                        long remaining = mask;
+                                        try
+                                        {
+            #if NETCOREAPP3_0_OR_GREATER
+                                            while (remaining != 0 && item.Owner.target is not null)
+                                            {
+                                                int routeIndex = global::System.Numerics.BitOperations.TrailingZeroCount((ulong)remaining);
+                                                remaining &= remaining - 1;
+                                                item.Owner.Deliver(routeIndex);
+                                            }
+            #else
+                                            int routeIndex = 0;
+                                            while (remaining != 0 && routeIndex < 63 && item.Owner.target is not null)
+                                            {
+                                                long bit = 1L << routeIndex;
+                                                if ((remaining & bit) != 0)
+                                                {
+                                                    remaining &= ~bit;
+                                                    item.Owner.Deliver(routeIndex);
+                                                }
+                                                routeIndex++;
+                                            }
+            #endif
+                                        }
+                                        catch
+                                        {
+                                            if (remaining != 0 && item.Owner.target is not null)
+                                            {
+                                                if (OrMask(ref item.Owner.pendingMask, remaining) == 0)
+                                                    items.Enqueue(new WorkItem(item.Owner, CoalescedRoute, null));
+                                            }
+                                            throw;
+                                        }
+                                    }
+                                }
+                                else if (item.Raw is not null) item.Owner.DeliverRaw(item.Raw);
+                                else item.Owner.Deliver(item.Route);
+                            }
+                        }
+                        finally
+                        {
+                            if (!items.IsEmpty)
+                            {
+                                if (!ownerDispatcher.TryGetTarget(out var d) || d.HasShutdownStarted) Clear();
+                                else
+                                {
+                                    try { Schedule(d, allowSyncRetry: false); }
+                                    catch { }
+                                }
+                            }
+                        }
+                    }
+                }
+            #endif
+
+            #if {{BatchWorkerTextSymbol}} && !{{SharedDispatcherQueueSymbol}}
                 internal bool BatchWorkerText { get; set; }
                 private TextRefresh? refresh;
 
@@ -601,10 +841,13 @@ internal static partial class WpfNativeDirectBindingEmitter
                     global::System.ComponentModel.INotifyPropertyChanged source,
                     object target, BindingQueue queue)
                 {
-                    Source = source;
+                    this.source = source;
                     dispatcher = view.Dispatcher;
                     this.target = target;
                     this.queue = queue;
+            #if {{SharedDispatcherQueueSymbol}}
+                    sharedQueue = SharedQueue.For(dispatcher);
+            #endif
                 }
 
                 bool global::System.Windows.IWeakEventListener.ReceiveWeakEvent(global::System.Type managerType, object sender, global::System.EventArgs e)
@@ -665,11 +908,11 @@ internal static partial class WpfNativeDirectBindingEmitter
                     target = null;
                     // A delayed dispatcher operation retains the registration. Release
                     // the old model now, even if that operation remains inactive.
-                    if (Source is not { } source) return;
-                    Source = null;
+                    if (source is not { } current) return;
+                    source = null;
                     if (changed is not { } handler) return;
                     changed = null;
-                    Remove(source, handler);
+                    Remove(current, handler);
                 }
 
                 private void Remove(global::System.ComponentModel.INotifyPropertyChanged source,
@@ -685,7 +928,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     // Handlers use the registration identity to reject retired deliveries.
                     if (dispatcher.CheckAccess())
                     {
-            #if {{BatchWorkerTextSymbol}}
+            #if {{BatchWorkerTextSymbol}} && !{{SharedDispatcherQueueSymbol}}
                         if (BatchWorkerText) global::System.Threading.Interlocked.Exchange(ref refresh, null);
             #endif
                         DeliverRaw(e);
@@ -697,15 +940,22 @@ internal static partial class WpfNativeDirectBindingEmitter
                     if (e.GetType() != typeof(global::System.ComponentModel.PropertyChangedEventArgs))
                     {
                         // A virtual PropertyName can execute user code. Read it on the UI thread.
-            #if {{BatchWorkerTextSymbol}}
+            #if {{BatchWorkerTextSymbol}} && !{{SharedDispatcherQueueSymbol}}
                         if (BatchWorkerText) global::System.Threading.Interlocked.Exchange(ref refresh, null);
             #endif
+            #if {{SharedDispatcherQueueSymbol}}
+                        sharedQueue.Post(this, -1, e);
+            #else
                         dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= DeliverRaw, e);
+            #endif
                         return;
                     }
 
                     int route = queue.Match(e.PropertyName);
                     if (route == -1) return;
+            #if {{SharedDispatcherQueueSymbol}}
+                    sharedQueue.Post(this, route, null);
+            #else
             #if {{BatchWorkerTextSymbol}}
                     if (BatchWorkerText)
                     {
@@ -714,6 +964,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     }
             #endif
                     queue.Enqueue(this, route);
+            #endif
                 }
 
                 // Resolve the recipient only at delivery, so even A -> B -> A retires old work.
@@ -736,17 +987,19 @@ internal static partial class WpfNativeDirectBindingEmitter
     private static bool FollowsLanguage(WpfNativeDirectBindingPlanner.DirectEntry entry)
     {
         if (entry.FormatNumber) return true;
-        if (entry.OneTime || entry.TargetPropertyType.SpecialType != SpecialType.System_String || !IsFrameworkElement(entry.TargetOwnerType)) return false;
+        if (entry.OneTime || entry.TargetPropertyType.SpecialType != SpecialType.System_String || !IsFrameworkElementOrContent(entry.TargetOwnerType)) return false;
         var type = entry.IsExpression ? entry.ExpressionResultType : entry.Steps[entry.Steps.Length - 1].PropertyType;
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) type = nullable.TypeArguments[0];
         return entry.StringFormat is not null && type?.SpecialType != SpecialType.System_String ||
-            type?.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_DateTime;
+            type?.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_DateTime ||
+            IsTemporalFormattable(type) ||
+            type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }, Name: "TimeSpan" };
     }
 
-    private static bool IsFrameworkElement(INamedTypeSymbol type)
+    private static bool IsFrameworkElementOrContent(INamedTypeSymbol type)
     {
         for (var current = type; current is not null; current = current.BaseType)
-            if (current.ToDisplayString() == "System.Windows.FrameworkElement") return true;
+            if (current.ToDisplayString() is "System.Windows.FrameworkElement" or "System.Windows.FrameworkContentElement") return true;
         return false;
     }
 
@@ -987,7 +1240,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         }
         else sb.Append(indent).AppendLine("            Unsubscribe();");
         if (hasSnapshot)
-            sb.Append(indent).AppendLine("            if (!attached) snapshotSource = null;");
+            sb.Append(indent).AppendLine("            if (!attached) snapshotSource?.SetTarget(null!);");
         if (hasAnyTwoWay)
             sb.Append(indent).AppendLine("            if (dataContext is not null) emptyContext = false;");
         sb.Append(indent).AppendLine("            if (!attached || global::System.Object.ReferenceEquals(dataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource)) return;");
@@ -996,7 +1249,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("                ResolveTargets();");
         sb.Append(indent).AppendLine("                AwaitNames();");
         if (hasSnapshot)
-            sb.Append(indent).AppendLine("                snapshotSource = null;");
+            sb.Append(indent).AppendLine("                snapshotSource?.SetTarget(null!);");
         if (hasAnyTwoWay)
         {
             // Mounting a view again without a model must keep what the user entered, as WPF does.
@@ -1025,7 +1278,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("                var registration = inpc = new(view, notifier, this, sourceQueue);");
             if (observed.Length == 1 && entries.All(CanBatchWorkerText))
             {
-                sb.AppendLine("#if " + BatchWorkerTextSymbol);
+                sb.AppendLine("#if " + BatchWorkerTextSymbol + " && !" + SharedDispatcherQueueSymbol);
                 sb.Append(indent).AppendLine("                registration.BatchWorkerText = true;");
                 sb.AppendLine("#endif");
             }
@@ -1039,7 +1292,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         {
             // Reparenting without a DataContext change must retain the OneTime values.
             sb.Append(indent).AppendLine("            bool refresh = snapshotSource is null || !snapshotSource.TryGetTarget(out var last) || !ReferenceEquals(last, typed);");
-            sb.Append(indent).AppendLine("            if (refresh) snapshotSource = new(typed);");
+            sb.Append(indent).AppendLine("            if (refresh) { if (snapshotSource is null) snapshotSource = new(typed); else snapshotSource.SetTarget(typed); }");
             sb.Append(indent).AppendLine("            UpdateAll(includeOneTime: refresh, reconnecting: !refresh);");
         }
         else
@@ -1047,7 +1300,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
 
-        var sharedHops = EmitSharedHops(sb, indent + "        ", observation, hopFields);
+        var sharedHops = EmitSharedHops(sb, indent + "        ", observation, hopFields, entries);
         sb.Append(indent).AppendLine("        protected override void Unsubscribe()");
         sb.Append(indent).AppendLine("        {");
         var hasWriteOwner = entries.Any(NeedsWriteOwner);
@@ -1415,7 +1668,7 @@ internal static partial class WpfNativeDirectBindingEmitter
     }
 
     // WPF converts a binding result with the target's Language, not the thread culture.
-    private const string TargetCulture = "((global::System.Windows.Markup.XmlLanguage)__target.GetValue(global::System.Windows.FrameworkElement.LanguageProperty)).GetSpecificCulture()";
+    private const string TargetCulture = "((__target.GetValue(global::System.Windows.FrameworkElement.LanguageProperty) as global::System.Windows.Markup.XmlLanguage)?.GetSpecificCulture() ?? global::System.Globalization.CultureInfo.InvariantCulture)";
     private const string TransferFailure = "catch (global::System.Exception error) when (CanRecover(error))";
 
     private static void EmitUpdateBody(StringBuilder sb, string indent, int entryIndex,
@@ -1425,6 +1678,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         // Only a newer read of this binding should invalidate its result.
         if (!entry.OneTime)
             sb.Append(indent).Append("int __version = unchecked(++_readVersion_").Append(entryIndex).AppendLine(");");
+        var cultureExpr = FollowsLanguage(entry) ? $"(_language_{entryIndex}?.Culture ?? {TargetCulture})" : TargetCulture;
         if (entry.IsExpression)
         {
             sb.Append(indent).AppendLine("var __context = __src;");
@@ -1440,15 +1694,20 @@ internal static partial class WpfNativeDirectBindingEmitter
             if (entry.TargetPropertyType.SpecialType == SpecialType.System_String)
             {
                 var rt = entry.ExpressionResultType;
+                var nullableRt = rt is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nrt ? nrt.TypeArguments[0] : null;
                 if (rt?.SpecialType == SpecialType.System_String)
                     sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(" ?? \"\";");
-                else if (rt?.SpecialType == SpecialType.System_Boolean)
+                else if (rt?.SpecialType == SpecialType.System_Boolean || rt?.TypeKind == TypeKind.Enum)
                     sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(".ToString();");
-                else if (rt?.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double or SpecialType.System_DateTime)
-                    sb.Append(indent).Append("    __exprValue = ").Append(expr).Append(".ToString(").Append(TargetCulture).AppendLine(");");
+                else if (IsDirectFormattable(rt))
+                    sb.Append(indent).Append("    __exprValue = ").Append(expr).Append(".ToString(").Append(cultureExpr).AppendLine(");");
+                else if (nullableRt?.SpecialType == SpecialType.System_Boolean || nullableRt?.TypeKind == TypeKind.Enum)
+                    sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(" is { } __nv ? __nv.ToString() : \"\";");
+                else if (IsDirectFormattable(nullableRt))
+                    sb.Append(indent).Append("    __exprValue = ").Append(expr).Append(" is { } __nv ? __nv.ToString(").Append(cultureExpr).AppendLine(") : \"\";");
                 else
                     sb.Append(indent).Append("    __exprValue = global::System.Convert.ToString((object?)").Append(expr).Append(", ")
-                        .Append(TargetCulture).AppendLine(") ?? \"\";");
+                        .Append(cultureExpr).AppendLine(") ?? \"\";");
             }
             else
             {
@@ -1564,7 +1823,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("}");
         }
         else
-            EmitAssignment(sb, indent, entry, "__value");
+            EmitAssignment(sb, indent, entry, "__value", cultureExpr);
 
         void Read(int index, string owner, string local)
         {
@@ -1612,10 +1871,40 @@ internal static partial class WpfNativeDirectBindingEmitter
     private static string Id(string name) =>
         SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
 
-    private static void EmitAssignment(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry, string valueExpr)
+    private static bool IsTemporalFormattable(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }, Name: "DateTimeOffset" or "DateOnly" or "TimeOnly" };
+
+    private static bool IsDirectFormattable(ITypeSymbol? type) =>
+        type?.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double or SpecialType.System_DateTime ||
+        IsTemporalFormattable(type);
+
+    private static bool TryExtractDirectFormat(string format, out string spec)
+    {
+        if (format.IndexOf('{') < 0 && format.IndexOf('}') < 0)
+        {
+            spec = format;
+            return true;
+        }
+        if (format.StartsWith("{0:", StringComparison.Ordinal) && format.EndsWith("}", StringComparison.Ordinal))
+        {
+            var inner = format.Substring(3, format.Length - 4);
+            if (inner.IndexOf('{') < 0 && inner.IndexOf('}') < 0)
+            {
+                spec = inner;
+                return true;
+            }
+        }
+        spec = string.Empty;
+        return false;
+    }
+
+    private static void EmitAssignment(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry, string valueExpr, string cultureExpr)
     {
         var leafType = entry.Steps[entry.Steps.Length - 1].PropertyType;
-        var isNullableValueType = leafType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
+        var nullableUnderlying = leafType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableType
+            ? nullableType.TypeArguments[0]
+            : null;
+        var isNullableValueType = nullableUnderlying is not null;
         var canBeNull = !leafType.IsValueType || isNullableValueType;
         var targetIsString = entry.TargetPropertyType.SpecialType == SpecialType.System_String;
         if (targetIsString)
@@ -1632,16 +1921,35 @@ internal static partial class WpfNativeDirectBindingEmitter
                 {
                     sb.Append(valueExpr).Append(".ToString(")
                         .Append(entry.StringFormat is null ? "null" : SymbolDisplay.FormatLiteral(entry.StringFormat, true))
-                        .AppendLine(", ((global::System.Windows.FrameworkElement)__target).Language.GetSpecificCulture());");
+                        .Append(", ").Append(cultureExpr).AppendLine(");");
                 }
                 else
                 {
                     var format = entry.StringFormat!;
-                    var fmt = format.Contains("{0", StringComparison.Ordinal) ? format : "{0:" + format + "}";
-                    if (canBeNull && entry.TargetNullValue is not null)
-                        sb.Append(valueExpr).Append(" is null ? ").Append(nullVal).Append(" : ");
-                    sb.Append("string.Format(((global::System.Windows.Markup.XmlLanguage)__target.GetValue(global::System.Windows.FrameworkElement.LanguageProperty)).GetSpecificCulture(), ")
-                        .Append(SymbolDisplay.FormatLiteral(fmt, true)).Append(", (object?)").Append(valueExpr).AppendLine(");");
+                    if (TryExtractDirectFormat(format, out var directSpec) &&
+                        IsDirectFormattable(nullableUnderlying ?? leafType))
+                    {
+                        var specLiteral = SymbolDisplay.FormatLiteral(directSpec, true);
+                        if (isNullableValueType)
+                        {
+                            var emptyOrNull = entry.TargetNullValue is not null ? nullVal : "\"\"";
+                            sb.Append(valueExpr).Append(" is { } __nv ? __nv.ToString(")
+                                .Append(specLiteral).Append(", ").Append(cultureExpr).Append(") : ").Append(emptyOrNull).AppendLine(";");
+                        }
+                        else
+                        {
+                            sb.Append(valueExpr).Append(".ToString(")
+                                .Append(specLiteral).Append(", ").Append(cultureExpr).AppendLine(");");
+                        }
+                    }
+                    else
+                    {
+                        var fmt = format.Contains("{0", StringComparison.Ordinal) ? format : "{0:" + format + "}";
+                        if (canBeNull && entry.TargetNullValue is not null)
+                            sb.Append(valueExpr).Append(" is null ? ").Append(nullVal).Append(" : ");
+                        sb.Append("string.Format(").Append(cultureExpr).Append(", ")
+                            .Append(SymbolDisplay.FormatLiteral(fmt, true)).Append(", (object?)").Append(valueExpr).AppendLine(");");
+                    }
                 }
                 sb.Append(indent).AppendLine("}");
                 sb.Append(indent).AppendLine("catch (global::System.FormatException)");
@@ -1665,20 +1973,30 @@ internal static partial class WpfNativeDirectBindingEmitter
                         .Append(" = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
                 }
             }
-            else if (leafType.SpecialType == SpecialType.System_Boolean)
+            else if (leafType.SpecialType == SpecialType.System_Boolean || leafType.TypeKind == TypeKind.Enum)
             {
                 sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
                     .Append(" = ").Append(valueExpr).AppendLine(".ToString();");
             }
-            else if (leafType.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double or SpecialType.System_DateTime)
+            else if (IsDirectFormattable(leafType))
             {
                 sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
-                    .Append(" = ").Append(valueExpr).Append(".ToString(").Append(TargetCulture).AppendLine(");");
+                    .Append(" = ").Append(valueExpr).Append(".ToString(").Append(cultureExpr).AppendLine(");");
+            }
+            else if (nullableUnderlying?.SpecialType == SpecialType.System_Boolean || nullableUnderlying?.TypeKind == TypeKind.Enum)
+            {
+                sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
+                    .Append(" = ").Append(valueExpr).Append(" is { } __nv ? __nv.ToString() : ").Append(nullVal).AppendLine(";");
+            }
+            else if (IsDirectFormattable(nullableUnderlying))
+            {
+                sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
+                    .Append(" = ").Append(valueExpr).Append(" is { } __nv ? __nv.ToString(").Append(cultureExpr).Append(") : ").Append(nullVal).AppendLine(";");
             }
             else
             {
                 sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = (object?)").Append(valueExpr)
-                    .Append(" is { } __boxed ? global::System.Convert.ToString(__boxed, ").Append(TargetCulture).Append(") ?? \"\" : ")
+                    .Append(" is { } __boxed ? global::System.Convert.ToString(__boxed, ").Append(cultureExpr).Append(") ?? \"\" : ")
                     .Append(nullVal).AppendLine(";");
             }
         }

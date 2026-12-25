@@ -234,11 +234,13 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 private bool pending;
                 private bool detached;
                 private global::System.ComponentModel.INotifyPropertyChanged subscribedView;
+                private global::System.Windows.Threading.DispatcherOperation pendingOperation;
 
                 private void DetachFilter()
                 {
                     detached = true;
                     pending = false;
+                    pendingOperation = null;
                     ReadFilter = null;
                     if (subscribedView != null)
                     {
@@ -257,7 +259,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     if (view is global::System.ComponentModel.IEditableCollectionView editing &&
                         (editing.IsEditingItem || editing.IsAddingNew))
                     {
-                        if (view is global::System.ComponentModel.INotifyPropertyChanged changes)
+                        if (subscribedView == null && view is global::System.ComponentModel.INotifyPropertyChanged changes)
                         {
                             pending = true;
                             subscribedView = changes;
@@ -281,19 +283,33 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     {
                         op = Source.Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
                             new global::System.Action(Resume));
+                        pendingOperation = op;
                     }
                     catch
                     {
+                        pendingOperation = null;
                         pending = false;
                         throw;
                     }
-                    op.Aborted += (_, __) => pending = false;
-                    if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                    op.Aborted += (_, __) =>
+                    {
+                        if (global::System.Object.ReferenceEquals(pendingOperation, op))
+                        {
+                            pendingOperation = null;
+                            pending = false;
+                        }
+                    };
+                    if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted &&
+                        global::System.Object.ReferenceEquals(pendingOperation, op))
+                    {
+                        pendingOperation = null;
                         pending = false;
+                    }
                 }
 
                 private void Resume()
                 {
+                    pendingOperation = null;
                     pending = false;
                     Update();
                 }

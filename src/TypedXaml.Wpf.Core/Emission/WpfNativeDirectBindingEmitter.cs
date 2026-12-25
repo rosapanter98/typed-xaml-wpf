@@ -520,16 +520,16 @@ internal static partial class WpfNativeDirectBindingEmitter
                             if (OrMask(ref owner.pendingMask, bit) == 0)
                             {
                                 items.Enqueue(new WorkItem(owner, CoalescedRoute, null));
-                                Schedule(owner.dispatcher, allowSyncRetry: true);
+                                Schedule(owner.dispatcher, retriesRemaining: 2);
                             }
                             else if (global::System.Threading.Volatile.Read(ref activeRun) is null)
                             {
-                                Schedule(owner.dispatcher, allowSyncRetry: true);
+                                Schedule(owner.dispatcher, retriesRemaining: 2);
                             }
                             return;
                         }
                         items.Enqueue(new WorkItem(owner, route, raw));
-                        Schedule(owner.dispatcher, allowSyncRetry: true);
+                        Schedule(owner.dispatcher, retriesRemaining: 2);
                     }
 
                     private void Clear()
@@ -541,7 +541,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                         }
                     }
 
-                    private void Schedule(global::System.Windows.Threading.Dispatcher dispatcher, bool allowSyncRetry)
+                    private void Schedule(global::System.Windows.Threading.Dispatcher dispatcher, int retriesRemaining)
                     {
                         // Full fence prevents StoreLoad reordering between ConcurrentQueue.Enqueue and activeRun read.
                         global::System.Threading.Thread.MemoryBarrier();
@@ -569,7 +569,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                         {
                             global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, next);
                             if (dispatcher.HasShutdownStarted) Clear();
-                            else if (allowSyncRetry && !items.IsEmpty) Schedule(dispatcher, allowSyncRetry: false);
+                            else if (retriesRemaining > 0 && !items.IsEmpty) Schedule(dispatcher, retriesRemaining - 1);
                         }
                     }
 
@@ -583,7 +583,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                         }
                         if (!items.IsEmpty)
                         {
-                            try { Schedule(d, allowSyncRetry: false); }
+                            try { Schedule(d, retriesRemaining: 1); }
                             catch { }
                         }
                     }
@@ -655,7 +655,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                                 if (!ownerDispatcher.TryGetTarget(out var d) || d.HasShutdownStarted) Clear();
                                 else
                                 {
-                                    try { Schedule(d, allowSyncRetry: false); }
+                                    try { Schedule(d, retriesRemaining: 1); }
                                     catch { }
                                 }
                             }
@@ -875,15 +875,20 @@ internal static partial class WpfNativeDirectBindingEmitter
                 {
                     // An add accessor can replace the model before it returns.
                     if (Source is not { } source) return;
+                    bool added = false;
                     try
                     {
                         if (handler.Target is Pending link) PendingManager.Current.Add(link, this);
                         else source.PropertyChanged += handler;
+                        added = true;
                     }
                     finally
                     {
-                        if (Source is null) Remove(source, handler);
-                        else changed = handler;
+                        if (added)
+                        {
+                            if (Source is null) Remove(source, handler);
+                            else changed = handler;
+                        }
                     }
                 }
 
@@ -991,9 +996,12 @@ internal static partial class WpfNativeDirectBindingEmitter
         var type = entry.IsExpression ? entry.ExpressionResultType : entry.Steps[entry.Steps.Length - 1].PropertyType;
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) type = nullable.TypeArguments[0];
         return entry.StringFormat is not null && type?.SpecialType != SpecialType.System_String ||
-            type?.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_DateTime ||
+            type?.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_DateTime or SpecialType.System_Object ||
             IsTemporalFormattable(type) ||
-            type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }, Name: "TimeSpan" };
+            type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }, Name: "TimeSpan" } ||
+            (type is not null && type.SpecialType is not (SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Boolean or SpecialType.System_String) &&
+             type.TypeKind != TypeKind.Enum &&
+             type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormattable"));
     }
 
     private static bool IsFrameworkElementOrContent(INamedTypeSymbol type)
@@ -1878,7 +1886,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         type?.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double or SpecialType.System_DateTime ||
         IsTemporalFormattable(type);
 
-    private static bool TryParseSingleCompositeFormat(string format, out string prefix, out string? spec, out string suffix)
+    internal static bool TryParseSingleCompositeFormat(string format, out string prefix, out string? spec, out string suffix)
     {
         prefix = string.Empty;
         spec = null;

@@ -20,8 +20,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     private readonly record struct SummaryPathSegment(
         string Member,
         bool IsNullableValue,
-        bool IsReference,
-        bool IsArrayLength);
+        bool IsReference);
 
     private sealed record ColumnSummary(
         int Slot,
@@ -172,7 +171,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (unwrappedCurrent is IArrayTypeSymbol && member == "Length")
             {
                 var intType = context.Compilation.GetSpecialType(SpecialType.System_Int32);
-                segments[i] = new SummaryPathSegment(member, IsNullableValue: false, IsReference: false, IsArrayLength: true);
+                segments[i] = new SummaryPathSegment(member, IsNullableValue: false, IsReference: false);
                 current = intType;
                 continue;
             }
@@ -181,22 +180,23 @@ internal sealed partial class WpfNativeMarkupRewriter
                 : null;
             var nextType = property?.Type ?? valueType;
             var isNullable = nextType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
-            segments[i] = new SummaryPathSegment(member, isNullable, nextType.IsReferenceType, IsArrayLength: false);
+            segments[i] = new SummaryPathSegment(member, isNullable, !nextType.IsValueType);
             current = nextType;
         }
 
         var unwrapped = WpfExpressionPaths.UnwrapNullable(valueType);
         var leafIsNullable = valueType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
-        var leafIsReference = valueType.IsReferenceType;
+        var leafIsReference = !valueType.IsValueType;
         var accumulator = kind switch
         {
             ColumnSummaryKind.Sum => unwrapped.SpecialType switch
             {
-                SpecialType.System_Decimal or SpecialType.System_UInt64 => "decimal",
+                SpecialType.System_Decimal or SpecialType.System_Int64 or SpecialType.System_UInt64 => "decimal",
                 SpecialType.System_Single or SpecialType.System_Double => "double",
                 _ => "long"
             },
-            ColumnSummaryKind.Avg => unwrapped.SpecialType == SpecialType.System_Decimal ? "decimal" : "double",
+            ColumnSummaryKind.Avg => unwrapped.SpecialType is SpecialType.System_Decimal or SpecialType.System_Int64 or SpecialType.System_UInt64
+                ? "decimal" : "double",
             _ => string.Empty
         };
 
@@ -241,7 +241,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         column.Add(new XElement(wpf + "DataGridColumn.HeaderTemplate",
             new XElement(wpf + "DataTemplate",
                 new XElement(wpf + "StackPanel",
-                    new XElement(wpf + "TextBlock", new XAttribute("Text", "{" + wpfQual + "Binding}")),
+                    new XElement(wpf + "ContentPresenter", new XAttribute("Content", "{" + wpfQual + "Binding}")),
                     new XElement(wpf + "TextBlock",
                         new XAttribute("Text", summaryBinding),
                         new XAttribute("Opacity", "0.72"),
@@ -347,7 +347,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 private sealed class SummaryState
                 {
                     private readonly global::System.Windows.Controls.DataGrid grid;
-                    private bool attached;
+                    private volatile bool attached;
                     private int refreshPending;
                     private int editRefreshPending;
                     private global::System.Action refreshCallback;
@@ -407,14 +407,12 @@ internal sealed partial class WpfNativeMarkupRewriter
 
                     private void OnCellEditEnding(object sender, global::System.Windows.Controls.DataGridCellEditEndingEventArgs args)
                     {
-                        if (args.EditAction == global::System.Windows.Controls.DataGridEditAction.Commit)
-                            ScheduleEditUpdate();
+                        ScheduleEditUpdate();
                     }
 
                     private void OnRowEditEnding(object sender, global::System.Windows.Controls.DataGridRowEditEndingEventArgs args)
                     {
-                        if (args.EditAction == global::System.Windows.Controls.DataGridEditAction.Commit)
-                            ScheduleEditUpdate();
+                        ScheduleEditUpdate();
                     }
 
                     private void ScheduleEditUpdate()
@@ -517,40 +515,69 @@ internal sealed partial class WpfNativeMarkupRewriter
             case ColumnSummaryKind.Sum:
                 cases.Append("                ").Append(summary.AccumulatorType).Append(" sum = ")
                     .Append(ZeroLiteral(summary.AccumulatorType)).AppendLine(";");
-                cases.AppendLine("                foreach (var item in items)");
-                cases.AppendLine("                {");
-                EmitRowRead(cases, summary, out var sumVal);
-                cases.Append("                    sum += ").Append(sumVal).AppendLine(";");
-                cases.AppendLine("                }");
+                if (summary.AccumulatorType == "decimal")
+                {
+                    cases.AppendLine("                try");
+                    cases.AppendLine("                {");
+                    cases.AppendLine("                    foreach (var item in items)");
+                    cases.AppendLine("                    {");
+                    EmitRowRead(cases, summary, out var sumVal);
+                    cases.Append("                        sum += ").Append(sumVal).AppendLine(";");
+                    cases.AppendLine("                    }");
+                    cases.AppendLine("                }");
+                    cases.AppendLine("                catch (global::System.OverflowException) { return string.Empty; }");
+                }
+                else
+                {
+                    cases.AppendLine("                foreach (var item in items)");
+                    cases.AppendLine("                {");
+                    EmitRowRead(cases, summary, out var sumVal);
+                    cases.Append("                    sum += ").Append(sumVal).AppendLine(";");
+                    cases.AppendLine("                }");
+                }
                 cases.Append("                return FormatValue(sum, ").Append(formatLiteral).AppendLine(", culture);");
                 break;
 
             case ColumnSummaryKind.Avg:
-                cases.Append("                ").Append(summary.AccumulatorType).Append(" sum = ")
+                cases.Append("                ").Append(summary.AccumulatorType).Append(" avg = ")
                     .Append(ZeroLiteral(summary.AccumulatorType)).AppendLine(";");
                 cases.AppendLine("                int count = 0;");
                 cases.AppendLine("                foreach (var item in items)");
                 cases.AppendLine("                {");
                 EmitRowRead(cases, summary, out var avgVal);
-                cases.Append("                    sum += ").Append(avgVal).AppendLine(";");
                 cases.AppendLine("                    count++;");
+                if (summary.AccumulatorType == "decimal")
+                    cases.Append("                    avg += ((decimal)").Append(avgVal).AppendLine(" - avg) / count;");
+                else
+                    cases.Append("                    avg += ((double)").Append(avgVal).AppendLine(" - avg) / count;");
                 cases.AppendLine("                }");
-                cases.Append("                return count == 0 ? string.Empty : FormatValue(sum / count, ")
+                cases.Append("                return count == 0 ? string.Empty : FormatValue(avg, ")
                     .Append(formatLiteral).AppendLine(", culture);");
                 break;
 
             case ColumnSummaryKind.Min:
             case ColumnSummaryKind.Max:
                 var op = summary.Kind == ColumnSummaryKind.Min ? "< 0" : "> 0";
+                var isFloat = summary.UnwrappedValueType is "float" or "global::System.Single";
+                var isDouble = summary.UnwrappedValueType is "double" or "global::System.Double";
+                var isString = summary.UnwrappedValueType is "string" or "global::System.String";
                 cases.AppendLine("                bool hasValue = false;");
                 cases.Append("                ").Append(summary.UnwrappedValueType).Append(" best = default(")
                     .Append(summary.UnwrappedValueType).AppendLine(");");
                 cases.AppendLine("                foreach (var item in items)");
                 cases.AppendLine("                {");
                 EmitRowRead(cases, summary, out var cmpVal);
-                cases.Append("                    if (!hasValue || global::System.Collections.Generic.Comparer<")
-                    .Append(summary.UnwrappedValueType).Append(">.Default.Compare(").Append(cmpVal)
-                    .Append(", best) ").Append(op).AppendLine(")");
+                if (isFloat)
+                    cases.Append("                    if (float.IsNaN(").Append(cmpVal).AppendLine(")) continue;");
+                else if (isDouble)
+                    cases.Append("                    if (double.IsNaN(").Append(cmpVal).AppendLine(")) continue;");
+                if (isString)
+                    cases.Append("                    if (!hasValue || string.Compare(").Append(cmpVal)
+                        .Append(", best, culture, global::System.Globalization.CompareOptions.None) ").Append(op).AppendLine(")");
+                else
+                    cases.Append("                    if (!hasValue || global::System.Collections.Generic.Comparer<")
+                        .Append(summary.UnwrappedValueType).Append(">.Default.Compare(").Append(cmpVal)
+                        .Append(", best) ").Append(op).AppendLine(")");
                 cases.AppendLine("                    {");
                 cases.Append("                        best = ").Append(cmpVal).AppendLine(";");
                 cases.AppendLine("                        hasValue = true;");
@@ -576,7 +603,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 .Append('.').Append(CodeGenUtilities.EscapeIdentifier(seg.Member)).AppendLine(";");
             if (seg.IsReference)
             {
-                cases.Append("                    if (").Append(varName).AppendLine(" == null) continue;");
+                cases.Append("                    if (global::System.Object.ReferenceEquals(").Append(varName).AppendLine(", null)) continue;");
                 receiver = varName;
             }
             else if (seg.IsNullableValue)
@@ -599,7 +626,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
         else if (summary.LeafIsReference)
         {
-            cases.AppendLine("                    if (v == null) continue;");
+            cases.AppendLine("                    if (global::System.Object.ReferenceEquals(v, null)) continue;");
             valueExpr = "v";
         }
         else

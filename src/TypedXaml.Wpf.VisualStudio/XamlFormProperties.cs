@@ -17,13 +17,14 @@ internal static class XamlFormProperties
     // A newer VSIX may serve projects that use different versions of the compiler.
     // The owner matters: TextBox.Label predates ComboBox.Label and DatePicker.Label.
     internal static bool IsColumnOption(string name) =>
-        name is "AutoHeader" or "Editable" or "Format" or "Sort" or "Searchable" or "Filter" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding";
+        name is "AutoHeader" or "Editable" or "Format" or "Sort" or "Searchable" or "Filter" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding" or "Summary";
 
     internal static bool Supports(Project project, string? property)
     {
         var capability = property switch
         {
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
+            "Column.Summary" => "_TypedXamlSupportsGrid35",
             "Column.Sort" or "Column.Searchable" or "Column.Filter" or "Column.ClipboardContentBinding" or "DataGrid.ShowValidation" or "DataGrid.RememberLayout" => "_TypedXamlSupportsGrid34",
             "Column.Editable" => "_TypedXamlSupportsEditableColumns",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
@@ -76,6 +77,7 @@ internal static class XamlFormProperties
         "Column.Searchable" => "Include this string column in the grid’s Search. Omit SearchMembers on the grid.",
         "Column.Filter" => "Bind a value on the grid view model to filter this string, enum, Boolean, scalar, or key-backed lookup column. A row must match every active filter.",
         "Column.ClipboardContentBinding" => "Override the binding used when copying cells from this column to the clipboard. Lookup and Format columns copy displayed or formatted text automatically.",
+        "Column.Summary" => "Display a live column aggregate below the header: Count, Sum, Avg, Average, Min, or Max. Formats with Format and cannot be combined with HeaderTemplate.",
         "Column.Editable" when !grid34 => "Set True to edit a writable string, number or Boolean property on the row. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Editable" => "Infer an editor for a writable row path, including enums, dates and times. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Lookup" when !grid34 => "Use a collection from {StaticResource ...} as choices for a WPF combo box column. Editing is enabled by default.",

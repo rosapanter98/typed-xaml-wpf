@@ -949,12 +949,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         if (format.IndexOf('{') < 0 && format.IndexOf('}') < 0) return isFormattable;
         // Single-placeholder composite format with non-brace prefix (e.g. "Total: {0:N2} kr", "Status: {0}")
         if (format.StartsWith("{", StringComparison.Ordinal)) return false;
-        var open = format.IndexOf("{0", StringComparison.Ordinal);
-        if (open < 0 || format.IndexOf('{', open + 2) >= 0) return false;
-        var close = format.IndexOf('}', open + 2);
-        if (close < 0 || format.IndexOf('}', close + 1) >= 0) return false;
-        if (close == open + 2) return true; // {0}
-        return format[open + 2] == ':' && isFormattable;
+        if (!Emission.WpfNativeDirectBindingEmitter.TryParseSingleCompositeFormat(format, out _, out var directSpec, out _)) return false;
+        return directSpec is null || isFormattable;
     }
 
     private static bool IsObsoleteError(ISymbol member) =>

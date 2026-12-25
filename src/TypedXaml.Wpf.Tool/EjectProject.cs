@@ -28,7 +28,7 @@ internal static partial class Program
         File.Copy(Path.Combine(AppContext.BaseDirectory, "Eject.targets"), targets);
         Console.WriteLine("Building the Native project to export its prepared WPF inputs.");
         await BuildEjectionProjectAsync(project, typedBuild,
-            [$"-p:CustomAfterMicrosoftCommonTargets={targets}", $"-p:TypedXamlEjectProject={project}"],
+            [$"-p:CustomAfterMicrosoftCommonTargets={targets}", $"-p:TypedXamlEjectProject={project}", "-p:TypedXamlHotReload=false"],
             "The Native build failed. No ejection edits were written.", token);
 
         var exports = ReadEjectionExports(Path.Combine(run.Workspace, "eject-reports"), typedBuild, project);

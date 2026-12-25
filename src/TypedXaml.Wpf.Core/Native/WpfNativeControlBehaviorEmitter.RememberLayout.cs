@@ -169,7 +169,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                                 }
                             }
                         }
-                        finally { try { global::System.IO.File.Delete(temporary); } catch (global::System.IO.IOException) { } }
+                        finally { try { global::System.IO.File.Delete(temporary); } catch (global::System.Exception error) when (Unavailable(error)) { } }
                     }
                     catch (global::System.Exception error) when (Unavailable(error)) { }
                 }

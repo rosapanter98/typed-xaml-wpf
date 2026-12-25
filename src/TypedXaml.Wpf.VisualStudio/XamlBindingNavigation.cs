@@ -74,25 +74,25 @@ internal static class XamlBindingNavigation
 
     internal static ImmutableArray<WpfBindingPropertyReference> PropertyReferences(XamlFileInput input,
         Compilation compilation, GeneratorOptions options, Project project, CancellationToken token) =>
-        GetPage(input, compilation, options, project, token).References;
+        GetPage(input, compilation, options, project, token, includeExplanations: false).References;
 
     internal static Page GetPage(XamlFileInput input, Compilation compilation, GeneratorOptions options,
-        Project project, CancellationToken token)
+        Project project, CancellationToken token, bool includeExplanations = true)
     {
         token.ThrowIfCancellationRequested();
         var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
         var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
         var deferredImages = XamlFormProperties.Supports(project, "Image.Phase");
         var global = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
-        var directBindings = WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindings");
+        var directBindings = includeExplanations && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindings");
         var report = directBindings && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindingsReport");
         var twoWay = directBindings && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectTwoWayBindings");
         var slot = PagesByCompilation.GetOrCreateValue(compilation);
         var page = Volatile.Read(ref slot.Value);
         if (page is not null && page.Input == input && page.Options == options &&
             page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties &&
-            page.DeferredImages == deferredImages && page.DirectBindings == directBindings &&
-            page.Report == report && page.TwoWay == twoWay)
+            page.DeferredImages == deferredImages &&
+            (!includeExplanations || (page.DirectBindings == directBindings && page.Report == report && page.TwoWay == twoWay)))
             return page;
 
         var explanations = directBindings ? ImmutableArray.CreateBuilder<WpfBindingExplanation>() : null;

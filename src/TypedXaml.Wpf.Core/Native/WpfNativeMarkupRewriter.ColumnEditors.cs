@@ -214,14 +214,16 @@ internal sealed partial class WpfNativeMarkupRewriter
             protected override global::System.Windows.FrameworkElement GenerateElement(
                 global::System.Windows.Controls.DataGridCell cell, object item)
             {
-                var path = ((global::System.Windows.Data.Binding)SelectedItemBinding).Path;
-                if (display == null || display.Path != path)
-                    display = new global::System.Windows.Data.Binding
-                    {
-                        Path = path, Mode = global::System.Windows.Data.BindingMode.OneWay
-                    };
                 var text = new {{label}}();
-                text.SetBinding(global::System.Windows.Controls.TextBlock.TextProperty, display);
+                if (SelectedItemBinding is global::System.Windows.Data.Binding binding && binding.Path != null)
+                {
+                    if (display == null || display.Path != binding.Path)
+                        display = new global::System.Windows.Data.Binding
+                        {
+                            Path = binding.Path, Mode = global::System.Windows.Data.BindingMode.OneWay
+                        };
+                    text.SetBinding(global::System.Windows.Controls.TextBlock.TextProperty, display);
+                }
                 return text;
             }
         }
@@ -304,11 +306,11 @@ internal sealed partial class WpfNativeMarkupRewriter
             private sealed class EditValue : global::System.Windows.Data.IValueConverter
             {
                 private static readonly string[] DateTimeFormats =
-                    new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-ddTHH:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss", "yyyy-MM-dd H:mm", "yyyy-MM-dd" };
+                    new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-ddTHH:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss", "yyyy-MM-dd H:mm", "yyyy-MM-ddTHH:mm", "yyyy-MM-dd" };
                 private static readonly string[] DateTimeOffsetFormats =
-                    new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF zzz", "yyyy-MM-ddTHH:mm:ss.FFFFFFF zzz", "yyyy-MM-dd H:mm:ss.FFFFFFF zzz", "yyyy-MM-dd HH:mm:ss.FFFFFFFK", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", "yyyy-MM-dd H:mm:ss zzz", "yyyy-MM-dd H:mm zzz" };
+                    new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF zzz", "yyyy-MM-ddTHH:mm:ss.FFFFFFF zzz", "yyyy-MM-dd H:mm:ss.FFFFFFF zzz", "yyyy-MM-dd HH:mm:ss.FFFFFFFK", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", "yyyy-MM-dd H:mm:ss zzz", "yyyy-MM-dd H:mm zzz", "yyyy-MM-dd H:mm:ssK", "yyyy-MM-dd H:mmK", "yyyy-MM-ddTHH:mmK" };
                 private static readonly string[] DateTimeOffsetLocalFormats =
-                    new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-ddTHH:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss", "yyyy-MM-dd H:mm", "yyyy-MM-dd" };
+                    new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-ddTHH:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss", "yyyy-MM-dd H:mm", "yyyy-MM-ddTHH:mm", "yyyy-MM-dd" };
         {{(types.Contains("TimeOnly") ? "        private static readonly string[] TimeOnlyFormats = new[] { \"HH:mm:ss.FFFFFFF\", \"H:mm:ss.FFFFFFF\", \"H:mm:ss\", \"H:mm\" };" : "")}}
                 private object original;
 
@@ -359,6 +361,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             private sealed class CalendarState
             {
                 internal global::System.Windows.Controls.DatePicker Picker;
+                internal global::System.Windows.RoutedEventHandler Opened;
+                internal global::System.EventHandler<global::System.Windows.Controls.SelectionChangedEventArgs> Changed;
                 internal bool Syncing;
             }
 
@@ -405,8 +409,13 @@ internal sealed partial class WpfNativeMarkupRewriter
                     }
                     if (!global::System.Object.ReferenceEquals(state.Picker, picker))
                     {
+                        if (state.Picker != null)
+                        {
+                            if (state.Opened != null) state.Picker.CalendarOpened -= state.Opened;
+                            if (state.Changed != null) state.Picker.SelectedDateChanged -= state.Changed;
+                        }
                         state.Picker = picker;
-                        picker.CalendarOpened += (s, e) =>
+                        state.Opened = (s, e) =>
                         {
                             state.Syncing = true;
                             try
@@ -415,13 +424,15 @@ internal sealed partial class WpfNativeMarkupRewriter
                             }
                             finally { state.Syncing = false; }
                         };
-                        picker.SelectedDateChanged += (s, e) =>
+                        state.Changed = (s, e) =>
                         {
                             if (state.Syncing || !picker.SelectedDate.HasValue) return;
                             var date = picker.SelectedDate.Value;
                             TryReadDatePrefix(box.Text, out _, out var suffix);
                             box.SetCurrentValue(global::System.Windows.Controls.TextBox.TextProperty, date.ToString("yyyy-MM-dd", Invariant) + suffix);
                         };
+                        picker.CalendarOpened += state.Opened;
+                        picker.SelectedDateChanged += state.Changed;
                     }
                     state.Syncing = true;
                     try

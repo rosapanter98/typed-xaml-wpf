@@ -18,7 +18,7 @@ namespace TypedXaml.Wpf.Core.Native;
 internal sealed partial class WpfNativeMarkupRewriter
 {
     private List<(XElement Column, XAttribute Source, XAttribute Binding, bool IsReadOnly,
-        bool Check, bool ThreeState, bool Direct, bool SetAutoGenerate)>? compactColumns;
+        bool Check, bool ThreeState, bool Direct, bool SetAutoGenerate, bool IsCompiledClipboard)>? compactColumns;
 
     // Only offer a snapshot for a DataGrid whose columns actually passed the compact binder.
     internal bool HasPreviewColumnsAt(int line) => compactColumns?.Any(item =>
@@ -239,6 +239,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 return;
             var clipboard = column.PropertyAssignments.FirstOrDefault(p =>
                 p.PropertyName == "ClipboardContentBinding" && p.XmlNamespace.Length == 0);
+            var isCompiledClipboard = false;
             if (clipboard is not null)
             {
                 if (clipboard.Condition is not null)
@@ -249,13 +250,18 @@ internal sealed partial class WpfNativeMarkupRewriter
                 var clipboardContext = context.WithXmlNamespaces(column.XmlNamespaces);
                 if (WpfCompiledBinding.IsDirectMarker(clipboard.Value, clipboardContext))
                 {
+                    isCompiledClipboard = true;
                     var columnType = WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement",
                             context.Compilation, out var frameworkElement) && frameworkElement is not null
                         ? frameworkElement.ContainingAssembly.GetTypeByMetadataName("System.Windows.Controls.DataGridColumn") ??
                           frameworkElement.ContainingAssembly.ResolveForwardedType("System.Windows.Controls.DataGridColumn")
                         : null;
-                    if (columnType is null ||
-                        !WpfCompiledBinding.TryBindNativeColumn(clipboard, column, columnType,
+                    if (columnType is null)
+                    {
+                        Fail("ClipboardContentBinding requires System.Windows.Controls.DataGridColumn.");
+                        return;
+                    }
+                    if (!WpfCompiledBinding.TryBindNativeColumn(clipboard, column, columnType,
                             clipboardContext.WithDataType(rowType), out var clipboardExpression, out _, out var clipboardKind))
                         return;
                     if (!IsDesignerPreview)
@@ -312,7 +318,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             var target = new XAttribute(targetName, "{Binding " + path + ", Mode=" + (writes ? "TwoWay" : "OneWay") + "}");
             RegisterColumn(bind, expression, target, bindings, editable: writes);
             (compactColumns ??= new()).Add((element, matches[0], target, isReadOnly,
-                check && !lookup && !editor, nullable && !lookup && !editor, container is null, auto is null));
+                check && !lookup && !editor, nullable && !lookup && !editor, container is null, auto is null, isCompiledClipboard));
         }
         catch (WpfPendingBindingValidationException pending) when (
             ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
@@ -380,7 +386,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (compactColumns is null) return;
         XNamespace wpf = WpfXmlNamespaces.Presentation;
         var groups = new Dictionary<XElement, XElement>();
-        foreach (var (column, source, target, isReadOnly, check, nullable, direct, setAutoGenerate) in compactColumns)
+        foreach (var (column, source, target, isReadOnly, check, nullable, direct, setAutoGenerate, isCompiledClipboard) in compactColumns)
         {
             var grid = direct ? column.Parent! : column.Parent!.Parent!;
             if (setAutoGenerate) grid.SetAttributeValue("AutoGenerateColumns", "False");
@@ -405,9 +411,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 column.SetAttributeValue("IsReadOnly", isReadOnly ? "True" : "False");
             var format = column.Attribute("Format");
             format?.Remove();
-            if (IsDesignerPreview && column.Attribute("ClipboardContentBinding") is { } previewClipboard &&
-                previewClipboard.Value.IndexOf("Bind", StringComparison.Ordinal) >= 0 &&
-                !previewClipboard.Value.TrimStart().StartsWith("{Binding", StringComparison.Ordinal))
+            if (IsDesignerPreview && isCompiledClipboard && column.Attribute("ClipboardContentBinding") is { } previewClipboard)
                 previewClipboard.Remove();
             if (lookup is not null) ApplyLookupColumn(column, lookup, target);
             else if (editor is not null)

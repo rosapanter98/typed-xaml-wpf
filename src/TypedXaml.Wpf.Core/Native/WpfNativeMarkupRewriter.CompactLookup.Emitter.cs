@@ -25,6 +25,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 public int LookupId { get; set; } = -1;
                 private global::System.Windows.Controls.DataGrid owner;
                 private global::System.Windows.Data.Binding selection;
+                private global::System.Windows.Data.Binding selectionSource;
                 private global::System.Windows.Data.BindingBase clipboardBinding;
                 private global::System.Action refreshCallback;
                 private global::System.EventHandler abortCallback;
@@ -63,10 +64,10 @@ internal sealed partial class WpfNativeMarkupRewriter
 
                 private void EnsureSelection()
                 {
-                    if (selection != null) return;
                     var binding = (SelectedValueBinding ?? SelectedItemBinding) as global::System.Windows.Data.Binding;
-                    if (binding == null) return;
-                    selection = new global::System.Windows.Data.Binding
+                    if (global::System.Object.ReferenceEquals(selectionSource, binding)) return;
+                    selectionSource = binding;
+                    selection = binding == null ? null : new global::System.Windows.Data.Binding
                     {
                         Path = binding.Path,
                         Mode = global::System.Windows.Data.BindingMode.OneWay,
@@ -109,7 +110,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     if (owner != null)
                         global::System.Collections.Specialized.CollectionChangedEventManager.RemoveHandler(owner.Columns, ColumnsChanged);
                     owner = DataGridOwner;
-                    if (owner == null)
+                    if (owner == null || ChoicesBinding == null)
                     {
                         global::System.Windows.Data.BindingOperations.ClearBinding(this, ItemsSourceProperty);
                         return;
@@ -309,6 +310,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                     {
                         if (propertyName == "LookupIndex")
                             text.GetBindingExpression(global::System.Windows.Controls.TextBlock.TextProperty)?.UpdateTarget();
+                        else if (propertyName == "SelectedValueBinding" || propertyName == "SelectedItemBinding")
+                        {
+                            EnsureSelection();
+                            if (selection != null)
+                                text.SetBinding(global::System.Windows.Controls.TextBlock.TextProperty, selection);
+                            else
+                                global::System.Windows.Data.BindingOperations.ClearBinding(text, global::System.Windows.Controls.TextBlock.TextProperty);
+                        }
                     }
                     else if (cell.Content is Editor editor)
                     {
@@ -345,7 +354,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                     editor.Selection = SelectedValueBinding == null
                         ? global::System.Windows.Controls.Primitives.Selector.SelectedItemProperty
                         : global::System.Windows.Controls.Primitives.Selector.SelectedValueProperty;
-                    editor.SetBinding(editor.Selection, SelectedValueBinding ?? SelectedItemBinding);
+                    var editBinding = SelectedValueBinding ?? SelectedItemBinding;
+                    if (editBinding != null) editor.SetBinding(editor.Selection, editBinding);
                     return editor;
                 }
 
@@ -369,7 +379,12 @@ internal sealed partial class WpfNativeMarkupRewriter
                         var dirty = hasPending || binding.IsDirty;
                         var value = hasPending ? pending : GetValue(Selection);
                         var parentBinding = binding.ParentBinding;
+                        var oneWayToSource = parentBinding != null &&
+                            parentBinding.Mode == global::System.Windows.Data.BindingMode.OneWayToSource;
                         var immediate = parentBinding != null &&
+                            parentBinding.Mode != global::System.Windows.Data.BindingMode.OneWay &&
+                            parentBinding.Mode != global::System.Windows.Data.BindingMode.OneTime &&
+                            args.Action != global::System.Collections.Specialized.NotifyCollectionChangedAction.Add &&
                             (parentBinding.UpdateSourceTrigger == global::System.Windows.Data.UpdateSourceTrigger.PropertyChanged ||
                              (parentBinding.UpdateSourceTrigger == global::System.Windows.Data.UpdateSourceTrigger.Default && binding.BindingGroup == null));
                         refreshing = true;
@@ -389,7 +404,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                                     binding = GetBindingExpression(Selection);
                                 }
                             }
-                            if (dirty)
+                            if (dirty || oneWayToSource)
                             {
                                 SetCurrentValue(Selection, value);
                                 if (global::System.Object.Equals(GetValue(Selection), value))
@@ -402,7 +417,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                                 hasPending = true;
                                 pending = value;
                             }
-                            binding?.UpdateTarget();
+                            if (!oneWayToSource) binding?.UpdateTarget();
                         }
                         finally { refreshing = false; }
                     }

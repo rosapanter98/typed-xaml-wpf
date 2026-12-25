@@ -87,17 +87,33 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             }
             // Lookup paths and column filter bindings became typed in 3.4. Older
             // compilers still accept the original static-resource column options.
-            if (!attributeName && caret > 0 && caret <= text.Length &&
-                !WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
-                    "_TypedXamlSupportsGrid34") && TagAt(text, caret) == "Column")
+            if (!attributeName && caret > 0 && caret <= text.Length && TagAt(text, caret) == "Column")
             {
-                var offset = text.LastIndexOf('<', caret - 1) + 1;
+                var offset = text.LastIndexOf('<', caret - 1, Math.Min(65536, caret)) + 1;
                 var tag = text.Substring(offset, caret - offset);
                 if (TryFindAttributeQuote(tag, out var quote) && quote > 0 &&
-                    AttributeName(tag.Substring(0, quote)) is { } attr &&
-                    (attr is "Filter" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding" ||
-                     attr == "Lookup" && !tag.Substring(quote + 1).TrimStart().StartsWith("{StaticResource", StringComparison.Ordinal)))
-                    return null;
+                    AttributeName(tag.Substring(0, quote)) is { } attr)
+                {
+                    if (attr == "Summary")
+                    {
+                        if (!XamlFormProperties.Supports(project, "Column.Summary")) return null;
+                        var wordStart = caret;
+                        var wordEnd = caret;
+                        while (wordStart > 0 && char.IsLetter(text[wordStart - 1])) wordStart--;
+                        while (wordEnd < text.Length && char.IsLetter(text[wordEnd])) wordEnd++;
+                        var prefix = text.Substring(wordStart, caret - wordStart);
+                        var values = ImmutableArray.Create("Average", "Avg", "Count", "Max", "Min", "Sum")
+                            .Where(v => v.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                            .ToImmutableArray();
+                        return values.IsEmpty ? null : new WpfBindingMemberCompletion(
+                            Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(wordStart, wordEnd), values);
+                    }
+                    if (!WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+                            "_TypedXamlSupportsGrid34") &&
+                        (attr is "Filter" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding" ||
+                         attr == "Lookup" && !tag.Substring(quote + 1).TrimStart().StartsWith("{StaticResource", StringComparison.Ordinal)))
+                        return null;
+                }
             }
             var current = attributeName || caret < 0 ? null :
                 XamlTemplatePartEditor.Find(project, s.Input, s.Compilation, s.Options,
@@ -387,6 +403,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 return !typedCharacter || tag.Substring(start + 1).Equals("PART_", StringComparison.OrdinalIgnoreCase);
             if (name.EndsWith("TargetName", StringComparison.Ordinal) &&
                 name.Length > 10 && char.IsWhiteSpace(name[name.Length - 11]) && TagName(name, 0, name.Length) == "Set")
+                return !typedCharacter || start == tag.Length - 1;
+            if (name.EndsWith("Summary", StringComparison.Ordinal) &&
+                name.Length > 7 && char.IsWhiteSpace(name[name.Length - 8]) && TagName(name, 0, name.Length) == "Column")
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith("Is", StringComparison.Ordinal) &&
                 name.Length > 2 && char.IsWhiteSpace(name[name.Length - 3]) && TagName(name, 0, name.Length) == "Case")

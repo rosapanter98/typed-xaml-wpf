@@ -127,6 +127,7 @@ public sealed partial class FileDropZone : Control
     /// <summary>Programmatically accepts a batch of files, applying <see cref="Accept"/> and <see cref="AllowMultiple"/>.</summary>
     public void AcceptFiles(IReadOnlyList<string> paths)
     {
+        ArgumentNullException.ThrowIfNull(paths);
         var filtered = FilterFiles(paths, Accept, AllowMultiple);
         if (filtered.Count > 0) PublishFiles(filtered);
     }

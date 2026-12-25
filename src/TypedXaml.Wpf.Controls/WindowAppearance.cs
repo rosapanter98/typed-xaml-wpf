@@ -65,6 +65,7 @@ public static class WindowAppearance
         private readonly Window window;
         private Theme? trackedTheme;
         private EventHandler? themeChangedHandler;
+        private bool appliedBackdrop;
         private bool appliedBackdropBackground;
         private bool syncedTitleBar;
         private Color? originalCompositionBackground;
@@ -127,6 +128,7 @@ public static class WindowAppearance
             {
                 if (DwmSetWindowAttribute(handle, DwmwaSystemBackdropType, ref dwmBackdrop, sizeof(int)) == 0)
                 {
+                    appliedBackdrop = true;
                     if (HwndSource.FromHwnd(handle)?.CompositionTarget is { } target)
                     {
                         originalCompositionBackground ??= target.BackgroundColor;
@@ -139,8 +141,9 @@ public static class WindowAppearance
                     }
                 }
             }
-            else
+            else if (appliedBackdrop)
             {
+                appliedBackdrop = false;
                 _ = DwmSetWindowAttribute(handle, DwmwaSystemBackdropType, ref dwmBackdrop, sizeof(int));
                 RestoreBackground();
             }

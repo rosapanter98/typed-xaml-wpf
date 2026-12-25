@@ -36,6 +36,12 @@ public partial class SurfacesGallery : UserControl
         UpdateLayout();
         if (Options.IsExpanded || Edit.IsVisible) throw new InvalidOperationException("Collapsed content is visible.");
         Options.IsExpanded = true;
+        UpdateLayout();
+        if (!Edit.Focus()) throw new InvalidOperationException("Focusable action inside ExpandableSection.");
+        Options.IsExpanded = false;
+        UpdateLayout();
+        if (!header.IsKeyboardFocused) throw new InvalidOperationException("Collapsing ExpandableSection must restore focus to its header.");
+        Options.IsExpanded = true;
         Save.Focus();
         foreach (var mode in new[] { PaletteMode.Light, PaletteMode.Dark, PaletteMode.HighContrast })
         {

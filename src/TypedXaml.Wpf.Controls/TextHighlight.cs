@@ -8,8 +8,6 @@ namespace TypedXaml.Wpf.Controls;
 /// <summary>Highlights matching search substrings inside a stock WPF <see cref="TextBlock"/>.</summary>
 public static class TextHighlight
 {
-    private static readonly SolidColorBrush DefaultBrush = CreateDefaultBrush();
-
     public static readonly DependencyProperty TextProperty = DependencyProperty.RegisterAttached(
         "Text", typeof(string), typeof(TextHighlight), new PropertyMetadata(null, OnChanged));
 
@@ -33,13 +31,6 @@ public static class TextHighlight
 
     public static bool GetIgnoreCase(TextBlock element) => (bool)element.GetValue(IgnoreCaseProperty);
     public static void SetIgnoreCase(TextBlock element, bool value) => element.SetValue(IgnoreCaseProperty, value);
-
-    private static SolidColorBrush CreateDefaultBrush()
-    {
-        var brush = new SolidColorBrush(Color.FromArgb(90, 234, 179, 8));
-        brush.Freeze();
-        return brush;
-    }
 
     private static void OnChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {

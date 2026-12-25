@@ -22,22 +22,51 @@ internal sealed class PendingDateInput
     {
         this.picker = picker;
         this.changed = changed;
-        picker.DateValidationError += (_, args) =>
-        {
-            // Enter and the calendar button also reject text, without a focus change.
-            rejected = args.Text;
-            picker.Dispatcher.InvokeAsync(RestoreRejected, DispatcherPriority.Normal);
-        };
-        picker.SelectedDateChanged += (_, _) =>
-        {
-            rejected = null;
-            Update();
-        };
-        picker.Loaded += (_, _) =>
+        picker.DateValidationError += OnDateValidationError;
+        picker.SelectedDateChanged += OnSelectedDateChanged;
+        picker.Loaded += OnLoaded;
+        if (picker.IsLoaded)
         {
             picker.ApplyTemplate();
             Attach();
-        };
+        }
+        else if (picker.Template != null)
+        {
+            Attach();
+        }
+    }
+
+    internal void Detach()
+    {
+        picker.DateValidationError -= OnDateValidationError;
+        picker.SelectedDateChanged -= OnSelectedDateChanged;
+        picker.Loaded -= OnLoaded;
+        if (input != null)
+        {
+            input.TextChanged -= OnTextChanged;
+            input.LostFocus -= OnLostFocus;
+            input = null;
+        }
+        rejected = null;
+    }
+
+    private void OnDateValidationError(object? sender, DatePickerDateValidationErrorEventArgs args)
+    {
+        // Enter and the calendar button also reject text, without a focus change.
+        rejected = args.Text;
+        picker.Dispatcher.InvokeAsync(RestoreRejected, DispatcherPriority.Normal);
+    }
+
+    private void OnSelectedDateChanged(object? sender, SelectionChangedEventArgs args)
+    {
+        rejected = null;
+        Update();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs args)
+    {
+        picker.ApplyTemplate();
+        Attach();
     }
 
     internal bool HasPendingInput { get; private set; }

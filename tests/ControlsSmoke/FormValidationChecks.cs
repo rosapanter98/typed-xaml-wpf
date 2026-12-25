@@ -83,6 +83,8 @@ internal static class FormValidationChecks
                 form.Errors.Single().Message == "Directory unavailable", "Failed lookup is reported and can be retried");
             form.Validator = (_, _) => Task.FromResult<IEnumerable<FormError>>([]);
             Check(await form.ValidateAsync() && !form.HasErrors, "Retry succeeds");
+            form.Validator = (_, _) => Task.FromResult<IEnumerable<FormError>>(null!);
+            Check(await form.ValidateAsync() && !form.HasErrors, "Null validator result is treated as no errors");
 
             using var cancellation = new CancellationTokenSource();
             form.Validator = async (_, token) =>

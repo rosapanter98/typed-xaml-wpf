@@ -58,12 +58,15 @@ public sealed partial class FilePathBox : Control
             }
             case FilePathMode.SaveFile:
             {
+                var fileName = !string.IsNullOrWhiteSpace(Path) && !Directory.Exists(Path)
+                    ? System.IO.Path.GetFileName(Path)
+                    : string.Empty;
                 var dialog = new SaveFileDialog
                 {
                     Title = DialogTitle ?? "Save file",
                     Filter = Filter ?? "All files (*.*)|*.*",
                     InitialDirectory = initialDir ?? string.Empty,
-                    FileName = !string.IsNullOrWhiteSpace(Path) ? System.IO.Path.GetFileName(Path) : string.Empty
+                    FileName = fileName
                 };
                 return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
             }
@@ -99,15 +102,33 @@ public sealed partial class FilePathBox : Control
 
     private void OnPreviewDragOver(object sender, DragEventArgs e)
     {
-        if (!AllowDropPath || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (!IsEnabled || !AllowDropPath || (e.AllowedEffects & DragDropEffects.Copy) == 0) return;
+        try
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or System.Runtime.InteropServices.ExternalException)
+        {
+            return;
+        }
         e.Effects = DragDropEffects.Copy;
         e.Handled = true;
     }
 
     private void OnDrop(object sender, DragEventArgs e)
     {
-        if (!AllowDropPath || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files)
+        if (!IsEnabled || !AllowDropPath || (e.AllowedEffects & DragDropEffects.Copy) == 0) return;
+        string[]? files;
+        try
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            files = e.Data.GetData(DataFormats.FileDrop) as string[];
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or System.Runtime.InteropServices.ExternalException)
+        {
+            return;
+        }
+        if (files is { Length: > 0 })
         {
             var candidate = files[0];
             if (Mode == FilePathMode.Folder && File.Exists(candidate))

@@ -148,6 +148,9 @@
                         <Trigger Property="IsKeyboardFocusWithin" Value="True">
                             <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {local:ThemeKey Focus}}"/>
                         </Trigger>
+                        <Trigger Property="Validation.HasError" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {local:ThemeKey Error}}"/>
+                        </Trigger>
                         <MultiTrigger>
                             <MultiTrigger.Conditions>
                                 <Condition SourceName="PART_TextBox" Property="Text" Value=""/>

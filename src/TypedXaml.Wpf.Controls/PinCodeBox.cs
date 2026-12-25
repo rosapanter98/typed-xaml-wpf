@@ -70,6 +70,7 @@ public sealed partial class PinCodeBox : Control
 
     partial void OnDigitsOnlyChanged(bool value)
     {
+        UpdateCellNames();
         Project();
     }
 
@@ -108,10 +109,10 @@ public sealed partial class PinCodeBox : Control
                 Margin = new Thickness(i == 0 ? 0 : 8, 0, 0, 0),
                 Tag = index
             };
-            AutomationProperties.SetName(box, $"{(DigitsOnly ? "Digit" : "Character")} {i + 1} of {buffer.Length}");
-            box.SetResourceReference(BackgroundProperty, new ThemeKeyExtension("Surface").ProvideValue(null!));
-            box.SetResourceReference(BorderBrushProperty, new ThemeKeyExtension("Border").ProvideValue(null!));
-            box.SetResourceReference(ForegroundProperty, new ThemeKeyExtension("Text").ProvideValue(null!));
+            AutomationProperties.SetName(box, CellLabel(i));
+            box.SetResourceReference(BackgroundProperty, Theme.Key("Surface"));
+            box.SetResourceReference(BorderBrushProperty, Theme.Key("Border"));
+            box.SetResourceReference(ForegroundProperty, Theme.Key("Text"));
             box.PreviewTextInput += OnCellPreviewTextInput;
             box.PreviewKeyDown += OnCellPreviewKeyDown;
             box.GotKeyboardFocus += OnCellGotKeyboardFocus;
@@ -214,11 +215,28 @@ public sealed partial class PinCodeBox : Control
     private void OnCellPaste(object sender, DataObjectPastingEventArgs e)
     {
         e.CancelCommand();
-        if (e.DataObject.GetDataPresent(DataFormats.UnicodeText) &&
-            e.DataObject.GetData(DataFormats.UnicodeText) is string text)
+        if (!IsEnabled) return;
+        try
         {
-            ApplyCodeText(text);
+            string? text = null;
+            if (e.DataObject.GetDataPresent(DataFormats.UnicodeText))
+                text = e.DataObject.GetData(DataFormats.UnicodeText) as string;
+            else if (e.DataObject.GetDataPresent(DataFormats.Text))
+                text = e.DataObject.GetData(DataFormats.Text) as string;
+            if (text is not null)
+                ApplyCodeText(text);
         }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or System.Runtime.InteropServices.ExternalException)
+        {
+        }
+    }
+
+    private string CellLabel(int index) => $"{(DigitsOnly ? "Digit" : "Character")} {index + 1} of {buffer.Length}";
+
+    private void UpdateCellNames()
+    {
+        for (var i = 0; i < cells.Count; i++)
+            AutomationProperties.SetName(cells[i], CellLabel(i));
     }
 
     private void ApplyCodeText(string text)

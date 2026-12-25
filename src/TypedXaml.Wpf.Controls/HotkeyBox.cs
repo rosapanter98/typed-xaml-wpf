@@ -62,7 +62,7 @@ public sealed partial class HotkeyBox : Control
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (!IsEnabled) return;
+        if (!IsEnabled || !IsKeyboardFocused) return;
 
         var key = e.Key switch
         {

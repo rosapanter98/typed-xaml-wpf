@@ -138,9 +138,13 @@ internal static class SpecializedChecks
             Require(retiredUpdates == 0, "Retired views must unsubscribe on retemplate and source changes");
             Require(input.IsReadOnly && !Part<ButtonBase>(collection, "PART_Add").IsEnabled, "read-only collection");
 
+            int retiredPendingEvents = 0;
+            date.PendingChanged += (_, _) => retiredPendingEvents++;
+            var retiredDateInput = Part<DatePickerTextBox>(calendar, "PART_TextBox");
             date.Template = null;
             calendar.SelectedDate = DateTime.Today;
-            Require(date.Value == null, "detached date ignored");
+            retiredDateInput.Text = "nonsense";
+            Require(date.Value == null && retiredPendingEvents == 0, "detached date and pending input ignored");
             color.Template = null;
             palette.SelectedIndex = 1;
             Require(color.SelectedColor == Color.FromRgb(26, 42, 62), "detached palette ignored");

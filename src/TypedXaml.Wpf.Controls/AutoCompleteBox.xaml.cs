@@ -194,10 +194,13 @@ public sealed partial class AutoCompleteBox : Control
 
     private void ResultClicked(object sender, MouseButtonEventArgs args)
     {
-        if (Results != null && ItemsControl.ContainerFromElement(Results, (DependencyObject)args.OriginalSource) is ListBoxItem row)
+        if (Results != null && args.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(Results, source) is ListBoxItem row)
         {
+            var item = Results.ItemContainerGenerator.ItemFromContainer(row);
+            if (item == DependencyProperty.UnsetValue) return;
             args.Handled = true;
-            Choose(Results.ItemContainerGenerator.ItemFromContainer(row));
+            Choose(item);
         }
     }
 

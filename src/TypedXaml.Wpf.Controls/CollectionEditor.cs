@@ -122,15 +122,20 @@ public sealed partial class CollectionEditor : Control, IPendingInputEditor
     {
         if (updating) return;
         // Follow the edited row, so text that is still being typed lands in the right place.
-        if (args.Action == NotifyCollectionChangedAction.Add && args.NewStartingIndex >= 0 && args.NewStartingIndex <= editingIndex)
-            editingIndex += args.NewItems!.Count;
-        else if (args.Action == NotifyCollectionChangedAction.Remove && args.OldStartingIndex >= 0 &&
-                 args.OldStartingIndex + args.OldItems!.Count <= editingIndex)
-            editingIndex -= args.OldItems.Count;
-        else if (args.Action == NotifyCollectionChangedAction.Move)
-            editingIndex = args.OldStartingIndex == editingIndex ? args.NewStartingIndex
-                : editingIndex - (args.OldStartingIndex < editingIndex ? 1 : 0) +
-                  (args.NewStartingIndex <= editingIndex - (args.OldStartingIndex < editingIndex ? 1 : 0) ? 1 : 0);
+        if (editingIndex >= 0)
+        {
+            if (args.Action == NotifyCollectionChangedAction.Add && args.NewStartingIndex >= 0 &&
+                args.NewItems is { Count: > 0 } added && args.NewStartingIndex <= editingIndex)
+                editingIndex += added.Count;
+            else if (args.Action == NotifyCollectionChangedAction.Remove && args.OldStartingIndex >= 0 &&
+                     args.OldItems is { Count: > 0 } removed && args.OldStartingIndex + removed.Count <= editingIndex)
+                editingIndex -= removed.Count;
+            else if (args.Action == NotifyCollectionChangedAction.Move &&
+                     args.OldStartingIndex >= 0 && args.NewStartingIndex >= 0)
+                editingIndex = args.OldStartingIndex == editingIndex ? args.NewStartingIndex
+                    : editingIndex - (args.OldStartingIndex < editingIndex ? 1 : 0) +
+                      (args.NewStartingIndex <= editingIndex - (args.OldStartingIndex < editingIndex ? 1 : 0) ? 1 : 0);
+        }
         // The list box can still report the old index here.
         UpdateEditor(sameRow: original != null && Items?.SelectedItem as string == original && editingIndex >= 0 &&
             editingIndex < ItemsSource?.Count && Equals(ItemsSource[editingIndex], original));

@@ -45,10 +45,18 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
         FocusableProperty.OverrideMetadata(typeof(DateTimePicker), new FrameworkPropertyMetadata(false));
 
     partial void OnValueChanged(DateTime? value) => Refresh();
+    partial void OnPartsDetaching()
+    {
+        typedDate?.Detach();
+        typedDate = null;
+        typedPicker = null;
+    }
+
     partial void OnPartsApplied()
     {
         if (!ReferenceEquals(typedPicker, Date))
         {
+            typedDate?.Detach();
             typedPicker = Date;
             typedDate = Date == null ? null : new PendingDateInput(Date, () => PendingChanged?.Invoke(this, EventArgs.Empty));
         }

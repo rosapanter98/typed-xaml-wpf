@@ -188,9 +188,14 @@ internal static class ExtrasChecks
         panel.Children.Add(hotkey);
         Pump(window);
         var clear = (Button)hotkey.Template.FindName("PART_ClearButton", hotkey);
-        Require(clear.IsVisible, "Configured hotkeys can be cleared");
+        Require(clear.IsVisible && System.Windows.Automation.AutomationProperties.GetName(clear) == "Clear shortcut",
+            "Configured hotkeys can be cleared with an accessible label");
         clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Require(hotkey.Gesture == null && hotkey.DisplayText == "" && !clear.IsVisible, "Clearing a hotkey restores the placeholder");
+        hotkey.DisplayText = null!;
+        Pump(window);
+        Require(!clear.IsVisible && ((FrameworkElement)hotkey.Template.FindName("PlaceholderText", hotkey)).IsVisible,
+            "Null DisplayText shows placeholder and hides clear button");
 
         var freshPin = new PinCodeBox { Length = 4 };
         Require(freshPin.Code is null, "Setting PinCodeBox.Length does not coerce null Code to empty string");
@@ -219,6 +224,11 @@ internal static class ExtrasChecks
             "Masking leaves no undo history containing visible digits");
         pin.Length = 2;
         Require(cells.Children.Count == 2 && pin.Code == "12", "Shrinking PinCodeBox.Length detaches stale cells safely");
+        Require(System.Windows.Automation.AutomationProperties.GetName(cells.Children[0]) == "Digit 1 of 2",
+            "DigitsOnly=true labels cells as digits");
+        pin.DigitsOnly = false;
+        Require(System.Windows.Automation.AutomationProperties.GetName(cells.Children[0]) == "Character 1 of 2",
+            "Toggling DigitsOnly updates cell automation names");
 
         var transition = new TransitionContentControl { Transition = ContentTransition.SlideUp, Content = "First", ContentStringFormat = "Item: {0}" };
         transition.Content = "Second";
@@ -306,6 +316,25 @@ internal static class ExtrasChecks
 
         avatar.DisplayName = "\uD83D\uDE00 User";
         Require(avatar.Initials == "\uD83D\uDE00U", "Avatar preserves surrogate pairs when computing initials");
+        avatar.DisplayName = "Ada\tLovelace";
+        Require(avatar.Initials == "AL", "Avatar splits DisplayName on any whitespace");
+
+        var nullDropRejected = false;
+        try { dropZone.AcceptFiles(null!); }
+        catch (ArgumentNullException) { nullDropRejected = true; }
+        Require(nullDropRejected, "FileDropZone.AcceptFiles rejects null");
+
+        var themedTabs = new TabControl { Style = (Style)window.FindResource(Theme.Key("TabControl")) };
+        themedTabs.Items.Add(new TabItem { Header = "One", Content = "Body" });
+        panel.Children.Add(themedTabs);
+        var themedScroll = new System.Windows.Controls.Primitives.ScrollBar { Style = (Style)window.FindResource(Theme.Key("ScrollBar")) };
+        panel.Children.Add(themedScroll);
+        Pump(window);
+        Require(themedTabs.Template.FindName("PART_SelectedContentHost", themedTabs) is ContentPresenter,
+            "Tx.TabControl defines PART_SelectedContentHost");
+        var scrollTrack = (System.Windows.Controls.Primitives.Track)themedScroll.Template.FindName("PART_Track", themedScroll);
+        Require(scrollTrack.DecreaseRepeatButton is not null && scrollTrack.IncreaseRepeatButton is not null,
+            "Tx.ScrollBar defines track paging repeat buttons");
 
         var masked = new MaskedTextBox { Mask = "00-00", Text = "12-34" };
         masked.Text = "1-34";

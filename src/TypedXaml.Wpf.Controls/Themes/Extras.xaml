@@ -88,7 +88,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type ui:TagInput}">
-                    <Border Background="{TemplateBinding Background}"
+                    <Border x:Name="Frame" Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="{DynamicResource {ui:ThemeKey Radius}}"
@@ -129,6 +129,7 @@
                                 <TextBox x:Name="PART_Input" MinWidth="110" BorderThickness="0" Background="Transparent"
                                          Foreground="{TemplateBinding Foreground}"
                                          CaretBrush="{DynamicResource {ui:ThemeKey Text}}"
+                                         AutomationProperties.Name="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"
                                          Padding="4,2"
                                          VerticalAlignment="Center"/>
                             </Grid>
@@ -137,6 +138,12 @@
                     <ControlTemplate.Triggers>
                         <Trigger SourceName="PART_Input" Property="Text" Value="">
                             <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Focus}}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.6"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -203,10 +210,19 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {ui:ThemeKey Hover}}"/>
                         </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {ui:ThemeKey Selected}}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Focus}}"/>
+                        </Trigger>
                         <Trigger Property="IsCopied" Value="True">
                             <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
                             <Setter TargetName="DefaultContent" Property="Visibility" Value="Collapsed"/>
                             <Setter TargetName="CopiedLabel" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.6"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -229,6 +245,7 @@
                                 Style="{DynamicResource {ui:ThemeKey Button}}"/>
                         <TextBox x:Name="PART_PathBox"
                                  Text="{Binding Path, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 AutomationProperties.Name="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"
                                  ui:Input.Hint="{TemplateBinding Placeholder}"
                                  Style="{DynamicResource {ui:ThemeKey TextBox}}"/>
                     </DockPanel>
@@ -265,7 +282,7 @@
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="ListBoxItem">
-                                <Border x:Name="Pill" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                <Border x:Name="Pill" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
                                     <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
                                 </Border>
@@ -280,6 +297,9 @@
                                     <Trigger Property="IsSelected" Value="True">
                                         <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
+                                    </Trigger>
+                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                        <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Focus}}"/>
                                     </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
@@ -468,6 +488,9 @@
                                         <Setter TargetName="Num" Property="Text" Value="✓"/>
                                         <Setter TargetName="Num" Property="Foreground" Value="{DynamicResource {ui:ThemeKey Success}}"/>
                                     </DataTrigger>
+                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                        <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Focus}}"/>
+                                    </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
                         </Button.Template>
@@ -613,6 +636,10 @@
                             <Setter TargetName="DashedFrame" Property="Stroke" Value="{DynamicResource {ui:ThemeKey Accent}}" />
                             <Setter TargetName="DashedFrame" Property="StrokeThickness" Value="2" />
                         </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="DashedFrame" Property="Stroke" Value="{DynamicResource {ui:ThemeKey Focus}}" />
+                            <Setter TargetName="DashedFrame" Property="StrokeThickness" Value="2" />
+                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.55" />
                         </Trigger>
@@ -673,6 +700,7 @@
                                     Foreground="{DynamicResource {ui:ThemeKey Muted}}"
                                     Focusable="False"
                                     Visibility="Collapsed"
+                                    AutomationProperties.Name="Clear shortcut"
                                     ToolTip="Clear shortcut" />
                         </Grid>
                     </Border>
@@ -680,11 +708,6 @@
                         <Trigger Property="IsRecording" Value="True">
                             <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}" />
                             <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
-                        </Trigger>
-                        <Trigger Property="DisplayText" Value="">
-                            <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible" />
-                            <Setter TargetName="Keycap" Property="Visibility" Value="Collapsed" />
-                            <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Collapsed" />
                         </Trigger>
                         <MultiTrigger>
                             <MultiTrigger.Conditions>
@@ -694,6 +717,13 @@
                             <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Visible" />
                         </MultiTrigger>
                         <Trigger Property="DisplayText" Value="">
+                            <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="Keycap" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="DisplayText" Value="{x:Null}">
+                            <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="Keycap" Property="Visibility" Value="Collapsed" />
                             <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Collapsed" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
@@ -813,6 +843,7 @@
                         <ContentPresenter x:Name="PART_Pane1Host" Content="{TemplateBinding Pane1}" />
                         <GridSplitter x:Name="PART_Splitter"
                                       Background="Transparent"
+                                      AutomationProperties.Name="Resize panes"
                                       ShowsPreview="False">
                             <GridSplitter.Template>
                                 <ControlTemplate TargetType="{x:Type GridSplitter}">
@@ -828,6 +859,9 @@
                                         </Trigger>
                                         <Trigger Property="IsDragging" Value="True">
                                             <Setter TargetName="Bar" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}" />
+                                        </Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <Setter TargetName="Bar" Property="Background" Value="{DynamicResource {ui:ThemeKey Focus}}" />
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>

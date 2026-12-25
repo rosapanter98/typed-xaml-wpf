@@ -282,9 +282,16 @@ public sealed class Theme : ResourceDictionary
         {
             lock (Watchers)
             {
-                foreach (var item in Watchers)
-                    if (item.TryGetTarget(out var theme) && (!accentOnly || theme.useSystemAccent) && !theme.dispatcher.HasShutdownStarted)
+                for (int i = Watchers.Count - 1; i >= 0; i--)
+                {
+                    if (!Watchers[i].TryGetTarget(out var theme))
+                    {
+                        Watchers.RemoveAt(i);
+                        continue;
+                    }
+                    if ((!accentOnly || theme.useSystemAccent) && !theme.dispatcher.HasShutdownStarted)
                         theme.dispatcher.InvokeAsync(theme.RefreshColors, DispatcherPriority.Background);
+                }
             }
         }
     }

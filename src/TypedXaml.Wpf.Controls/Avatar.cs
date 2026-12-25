@@ -24,7 +24,7 @@ public sealed partial class Avatar : Control
             Initials = "?";
             return;
         }
-        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var parts = name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var first = StringInfo.GetNextTextElement(parts[0]).ToUpperInvariant();
         if (parts.Length == 1)
             Initials = first;

@@ -377,8 +377,9 @@ internal static class PendingInputChecks
     {
         var resolve = typeof(FilePathBox).GetMethod("TryGetInitialDirectory", BindingFlags.NonPublic | BindingFlags.Static)!;
         var folder = System.IO.Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        var expected = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(folder));
         foreach (var path in new[] { folder, folder.Replace('\\', '/'), folder + @"\x\..", folder.Replace('\\', '/') + "/missing.txt" })
-            Require(System.IO.Path.TrimEndingDirectorySeparator((string?)resolve.Invoke(null, [path]) ?? "") == folder, "Browse opens " + path);
+            Require(System.IO.Path.TrimEndingDirectorySeparator((string?)resolve.Invoke(null, [path]) ?? "") == expected, "Browse opens " + path);
         Require((string?)resolve.Invoke(null, ["."]) == System.IO.Path.GetFullPath("."), "Browse opens a relative folder");
         Require(resolve.Invoke(null, ["http://example.invalid/a"]) is null or string, "Browse ignores text that is not a path");
     }

@@ -36,7 +36,8 @@ public static class Password
         if (args.NewValue == null)
         {
             box.IsKeyboardFocusedChanged -= FocusChanged;
-            box.PreviewKeyUp -= KeyReleased;
+            box.PreviewKeyDown -= KeyChanged;
+            box.PreviewKeyUp -= KeyChanged;
             box.ClearValue(IsCapsLockOnKey);
         }
         else if (args.OldValue == null)
@@ -49,14 +50,15 @@ public static class Password
                     Path = new PropertyPath(HintProperty), Source = box, Mode = System.Windows.Data.BindingMode.OneWay
                 });
             box.IsKeyboardFocusedChanged += FocusChanged;
-            box.PreviewKeyUp += KeyReleased;
+            box.PreviewKeyDown += KeyChanged;
+            box.PreviewKeyUp += KeyChanged;
             Refresh(box);
         }
     }
 
     private static void FocusChanged(object sender, DependencyPropertyChangedEventArgs args) => Refresh((PasswordBox)sender);
 
-    private static void KeyReleased(object sender, KeyEventArgs args)
+    private static void KeyChanged(object sender, KeyEventArgs args)
     {
         if (args.Key == Key.CapsLock) Refresh((PasswordBox)sender);
     }

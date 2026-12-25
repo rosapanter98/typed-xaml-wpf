@@ -11,7 +11,18 @@ public sealed partial class Card : HeaderedContentControl { }
 public sealed partial class Divider : Separator { }
 
 [TemplatedControl]
-public sealed partial class ExpandableSection : Expander { }
+public sealed partial class ExpandableSection : Expander
+{
+    [Part("HeaderSite")] private partial ToggleButton? HeaderSite { get; }
+    [Part("Body")] private partial FrameworkElement? Body { get; }
+
+    protected override void OnCollapsed()
+    {
+        if (Body?.IsKeyboardFocusWithin == true)
+            HeaderSite?.Focus();
+        base.OnCollapsed();
+    }
+}
 
 [TemplatedControl]
 public sealed partial class ToggleSwitch : CheckBox { }

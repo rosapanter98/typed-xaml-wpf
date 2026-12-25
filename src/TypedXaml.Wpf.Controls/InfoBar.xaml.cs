@@ -63,8 +63,8 @@ public partial class InfoBar : Control
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs args)
     {
         base.OnPropertyChanged(args);
-        if ((args.Property == MessageProperty || args.Property == IsOpenProperty) && IsOpen && IsLoaded &&
-            AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+        if ((args.Property == MessageProperty || args.Property == SeverityProperty || args.Property == IsOpenProperty) &&
+            IsOpen && IsLoaded && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
             UIElementAutomationPeer.CreatePeerForElement(this)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 }

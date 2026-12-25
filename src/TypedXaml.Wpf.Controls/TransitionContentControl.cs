@@ -27,6 +27,7 @@ public sealed partial class TransitionContentControl : ContentControl
     public TransitionContentControl()
     {
         Focusable = false;
+        Unloaded += (_, _) => StopAnimations();
         PresentationSource.AddSourceChangedHandler(this, OnSourceChanged);
     }
 
@@ -58,13 +59,14 @@ public sealed partial class TransitionContentControl : ContentControl
     {
         StopAnimations();
         if (ContentHost is not { } host || !IsLoaded || Transition == ContentTransition.None ||
-            DurationMilliseconds <= 0 || !SystemParameters.ClientAreaAnimation)
+            DurationMilliseconds <= 0 || !SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast)
             return;
 
         var duration = new Duration(TimeSpan.FromMilliseconds(Math.Clamp(DurationMilliseconds, 16, 2000)));
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
 
-        var fade = new DoubleAnimation(0, host.Opacity, duration) { EasingFunction = ease };
+        var targetOpacity = host.GetAnimationBaseValue(OpacityProperty) is double baseOpacity ? baseOpacity : 1.0;
+        var fade = new DoubleAnimation(0, targetOpacity, duration) { EasingFunction = ease };
         activeFade = fade.CreateClock();
         activeFade.Completed += OnFadeCompleted;
         host.ApplyAnimationClock(OpacityProperty, activeFade, HandoffBehavior.Compose);

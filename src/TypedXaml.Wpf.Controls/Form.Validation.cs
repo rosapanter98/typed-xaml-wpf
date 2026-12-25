@@ -101,7 +101,7 @@ public sealed partial class Form
         {
             // WaitAsync also releases the caller when a provider ignores its cancellation token.
             var result = await validate(model, request.Token).WaitAsync(request.Token);
-            var snapshot = result.ToArray();
+            var snapshot = result?.ToArray() ?? [];
             request.Token.ThrowIfCancellationRequested();
             if (validation != request) return false;
             validatorErrors = snapshot;

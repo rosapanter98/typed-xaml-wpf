@@ -33,6 +33,8 @@ public sealed partial class TagInput : Control
         CommandBindings.Add(new CommandBinding(RemoveTagCommand, OnRemoveTagExecuted, OnRemoveTagCanExecute));
     }
 
+    partial void OnTagsChanged(IList? value) => CommandManager.InvalidateRequerySuggested();
+
     private void OnRemoveTagCanExecute(object sender, CanExecuteRoutedEventArgs e)
     {
         e.CanExecute = Tags is { IsReadOnly: false, IsFixedSize: false };
@@ -68,8 +70,10 @@ public sealed partial class TagInput : Control
 
     public bool RemoveTag(object? item)
     {
-        if (item is null || Tags is not { } list || list.IsReadOnly || list.IsFixedSize || !list.Contains(item)) return false;
-        RemoveAt(list, list.IndexOf(item));
+        if (item is null || Tags is not { } list || list.IsReadOnly || list.IsFixedSize) return false;
+        var index = list.IndexOf(item);
+        if (index < 0) return false;
+        RemoveAt(list, index);
         return true;
     }
 

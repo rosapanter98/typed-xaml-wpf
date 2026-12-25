@@ -327,13 +327,15 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         {
             if (debounceMs > 0 || updateTrigger is not null)
                 return Reject("one-way-trigger", "An update trigger on a one-way binding uses WPF.");
-            // Keep compound formats, nullable values and type converters on WPF.
-            // Direct numeric formatting observes the inherited Language separately.
+            // Direct numeric, temporal, enum, nullable, and single-placeholder composite formatting.
+            // Culture-sensitive formats observe the inherited Language separately.
             formatNumber = effectiveMode == "OneWay" && targetProp.Type.SpecialType == SpecialType.System_String &&
                 CanFormatNumber(leaf.PropertyType.SpecialType, stringFormat) &&
                 InheritsFrom(targetOwner, "System.Windows.FrameworkElement");
+            var canDirectFormat = targetProp.Type.SpecialType == SpecialType.System_String &&
+                CanDirectFormatString(leaf.PropertyType, stringFormat, effectiveMode, targetOwner);
             // Preserve direct-only paths (e.g. a plain DTO without change notifications).
-            if (!formatNumber && (effectiveMode == "OneTime" || steps.All(s => s.Notifies)) &&
+            if (!formatNumber && !canDirectFormat && (effectiveMode == "OneTime" || steps.All(s => s.Notifies)) &&
                 (stringFormat is not null || leaf.PropertyType.SpecialType == SpecialType.System_Object ||
                  targetProp.Type.SpecialType == SpecialType.System_String &&
                  leaf.PropertyType.SpecialType is not (SpecialType.System_String or SpecialType.System_Boolean or
@@ -908,6 +910,51 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         return format.Length > 0 && !format.Contains("{") && !format.Contains("}") &&
             source is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or
                 SpecialType.System_Int32 or SpecialType.System_Int64;
+    }
+
+    private static bool HasTypeConverterAttribute(ITypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+            if (current.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.ComponentModel.TypeConverterAttribute"))
+                return true;
+        return false;
+    }
+
+    private static bool IsTemporalType(ITypeSymbol type) =>
+        type.SpecialType == SpecialType.System_DateTime ||
+        type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }, Name: "DateTimeOffset" or "DateOnly" or "TimeOnly" };
+
+    private static bool CanDirectFormatString(ITypeSymbol source, string? format, string effectiveMode, INamedTypeSymbol targetOwner)
+    {
+        var underlying = source is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            ? nullable.TypeArguments[0]
+            : source;
+        if (format is null)
+        {
+            if (underlying.TypeKind == TypeKind.Enum)
+                return !HasTypeConverterAttribute(underlying);
+            if (underlying.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32 or SpecialType.System_Int64)
+                return true;
+            if (effectiveMode == "OneWay" &&
+                (underlying.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single || IsTemporalType(underlying)))
+                return InheritsFrom(targetOwner, "System.Windows.FrameworkElement");
+            return false;
+        }
+        if (format.Length == 0 || format.IndexOf('\\') >= 0) return false;
+        if (effectiveMode != "OneWay" || !InheritsFrom(targetOwner, "System.Windows.FrameworkElement")) return false;
+        var isFormattable = underlying.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double || IsTemporalType(underlying);
+        var isPlain = underlying.SpecialType is SpecialType.System_String or SpecialType.System_Boolean ||
+            (underlying.TypeKind == TypeKind.Enum && !HasTypeConverterAttribute(underlying));
+        if (!isFormattable && !isPlain) return false;
+        if (format.IndexOf('{') < 0 && format.IndexOf('}') < 0) return isFormattable;
+        // Single-placeholder composite format with non-brace prefix (e.g. "Total: {0:N2} kr", "Status: {0}")
+        if (format.StartsWith("{", StringComparison.Ordinal)) return false;
+        var open = format.IndexOf("{0", StringComparison.Ordinal);
+        if (open < 0 || format.IndexOf('{', open + 2) >= 0) return false;
+        var close = format.IndexOf('}', open + 2);
+        if (close < 0 || format.IndexOf('}', close + 1) >= 0) return false;
+        if (close == open + 2) return true; // {0}
+        return format[open + 2] == ':' && isFormattable;
     }
 
     private static bool IsObsoleteError(ISymbol member) =>

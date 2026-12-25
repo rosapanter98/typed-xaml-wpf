@@ -97,6 +97,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (!Has(name) && name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
                     members.Add(name);
             }
+            if (!HasHeaderTemplate(column)) Offer("Summary");
             // Column queries require a private view of the original typed source.
             // Only direct string members participate in the text predicates.
             if (grid.PropertyAssignments.Any(p => p is { XmlNamespace.Length: 0, PropertyName: "ItemsSource" } &&
@@ -132,6 +133,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             formatProbe = marker;
         }
+        if (!TryParseColumnSummary(column, context, out var summaryKind, out var summaryAssignment))
+            return;
         var bind = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "Bind" && p.XmlNamespace.Length == 0);
         if (bind is null || bind.Condition is not null ||
             !attributes.TryGetValue((bind.Line, bind.Column), out var matches) || matches.Length != 1 ||
@@ -140,9 +143,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
                 (a.Name.NamespaceName.Length != 0 || a.Name.LocalName != formatProbe &&
                  a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "Editable" or "IsReadOnly" or
-                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter" or "ClipboardContentBinding"))))
+                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter" or "ClipboardContentBinding" or "Summary"))))
         {
-            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, Searchable, Filter and ClipboardContentBinding.");
+            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, Searchable, Filter, ClipboardContentBinding and Summary.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
@@ -231,6 +234,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                 Fail("Format requires a read-only text column or an editable date or time.");
                 return;
             }
+            if (summaryKind is { } resolvedSummary &&
+                !TryPrepareColumnSummary(element, rowType, path, type, resolvedSummary, summaryAssignment!, format, context))
+                return;
             var clipboard = column.PropertyAssignments.FirstOrDefault(p =>
                 p.PropertyName == "ClipboardContentBinding" && p.XmlNamespace.Length == 0);
             if (clipboard is not null)
@@ -425,6 +431,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     column.Add(new XElement(wpf + "DataGridTextColumn.EditingElementStyle", new XElement(TextEditor.Style)));
             }
             if (nullable) column.SetAttributeValue("IsThreeState", "True");
+            ApplyColumnSummary(column, grid);
             if (!direct) continue;
             if (!groups.TryGetValue(grid, out var group))
             {

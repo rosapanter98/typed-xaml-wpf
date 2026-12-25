@@ -62,4 +62,7 @@ public sealed class Column : System.Windows.Controls.DataGridTextColumn
 
     /// <summary>Cell editing template resource. The data context is the row.</summary>
     public System.Windows.DataTemplate? Editor { get; set; }
+
+    /// <summary>Live column summary displayed below the column header: Sum, Count, Avg, Average, Min, or Max.</summary>
+    public string? Summary { get; set; }
 }

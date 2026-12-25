@@ -77,7 +77,10 @@ applies pending search and filter changes after commit or cancellation. Other
 controls keep their view of the collection.
 Use either column `Searchable` or grid `SearchMembers`. Set `Sort` to
 `Ascending` or `Descending` on one or more columns, in priority order,
-or declare `SortBy` on the grid.
+or declare `SortBy` on the grid. Add `Summary="Count"`, `"Sum"`, `"Avg"`,
+`"Min"`, or `"Max"` on a column to display a live aggregate in its header
+that updates automatically as rows are filtered, added, removed, or edited
+and formats with the column's `Format`.
 [See the search boxes and two filters](../samples/EquipmentCheckout/Verification/GridQuery34.xaml).
 
 ## Remember the layout

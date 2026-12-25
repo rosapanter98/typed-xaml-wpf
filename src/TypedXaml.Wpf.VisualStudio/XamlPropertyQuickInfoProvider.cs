@@ -71,14 +71,15 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 var content = property.ToDisplayString(Signature);
                 var summary = Summary(property.GetDocumentationCommentXml(cancellationToken: token));
                 if (summary.Length > 0) content += Environment.NewLine + summary;
-                if (decision is not null) content += Environment.NewLine + decision.Message;
+                if (decision is not null)
+                    content += Environment.NewLine + FormatDecision(decision, bindingPage.Report);
                 if (bindingPage.Report && WpfRefreshDetails.ForProperty(property) is { } refresh &&
                     decision?.Message.Contains(refresh) != true)
                     content += Environment.NewLine + refresh;
                 current = (hits[0].Span, content);
             }
             else if (hits.Length == 0 && decision is not null)
-                current = (decision.Span, decision.Message);
+                current = (decision.Span, FormatDecision(decision, bindingPage.Report));
             else if (hits.Length == 0 && XamlTemplateEditor.Hover(project, page.Input, page.Compilation,
                 page.Options, position, token) is { } template)
                 current = template;
@@ -87,6 +88,28 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
             common = current;
         }
         return common;
+    }
+
+    internal static string FormatDecision(WpfBindingExplanation decision, bool detailedReport)
+    {
+        if (detailedReport) return decision.Message;
+        if (string.Equals(decision.Engine, "Direct", StringComparison.Ordinal))
+        {
+            return decision.ReasonCode switch
+            {
+                "direct-one-way" => "Direct binding (OneWay)",
+                "direct-two-way" => "Direct binding (TwoWay)",
+                "direct-one-time" => "Direct binding (OneTime)",
+                "direct-expression" => "Direct binding (expression)",
+                "direct-element-name" => "Direct binding (element name)",
+                _ => "Direct binding"
+            };
+        }
+
+        const string marker = " binding. ";
+        var index = decision.Message.IndexOf(marker, StringComparison.Ordinal);
+        var reason = index >= 0 ? decision.Message.Substring(index + marker.Length).Trim() : decision.Message;
+        return reason.Length > 0 ? "WPF binding: " + reason : "WPF binding";
     }
 
     internal static string Summary(string? xml)
@@ -128,8 +151,14 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 // Avoid starting semantic analysis when hovering ordinary WPF elements or text.
                 var start = point.Position;
                 while (start > 0 && point.Position - start < 65536 && snapshot[start - 1] != '<') start--;
+                var probeEnd = point.Position;
+                while (probeEnd < snapshot.Length && probeEnd - point.Position < 64 &&
+                    !char.IsWhiteSpace(snapshot[probeEnd]) && snapshot[probeEnd] is not ('"' or '\'' or '}' or '>'))
+                    probeEnd++;
+                if (probeEnd < snapshot.Length && char.IsWhiteSpace(snapshot[probeEnd]))
+                    probeEnd++;
                 if (!XamlBindingMemberCompletionProvider.InTypedAttribute(
-                        snapshot.GetText(start, point.Position - start), typedCharacter: false) &&
+                        snapshot.GetText(start, probeEnd - start), typedCharacter: false) &&
                     XamlFormProperties.PropertySpan(snapshot.GetText(start, Math.Min(snapshot.Length - start,
                         point.Position - start + 128)), point.Position - start) is null) return null;
 

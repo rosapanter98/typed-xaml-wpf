@@ -38,8 +38,10 @@ namespace NativeFrameworkSmoke
         }
     }
 
-    internal static class Program
+    internal static partial class Program
     {
+        static partial void CheckFormattedNumbers();
+
         [STAThread]
         private static int Main()
         {
@@ -77,6 +79,7 @@ namespace NativeFrameworkSmoke
                 Pump();
                 if (!save.IsEnabled || model.Saves != 1)
                     throw new InvalidOperationException("The command did not recover after the save.");
+                CheckFormattedNumbers();
                 Console.WriteLine("Detached net481 binding and guarded async save passed.");
                 return 0;
             }

@@ -1,0 +1,17 @@
+<UserControl x:Class="EquipmentCheckout.Verification.Grid35Probe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:verify="clr-namespace:EquipmentCheckout.Verification"
+             x:DataType="verify:Grid35Model">
+  <Grid Rows="Auto,*">
+    <StackPanel tx:Form.IsDirty="{Bind IsDirty}">
+      <TextBox x:Name="Borrower" Text="{Bind Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    </StackPanel>
+    <DataGrid x:Name="Loans" Row="1" ItemsSource="{Bind Loans}" CanUserAddRows="False">
+      <Column Bind="Equipment" />
+      <Column Bind="Quantity" Editable="True" Summary="Sum" Format="0 'units'" />
+      <Column Bind="Returned" Filter="{Bind ReturnedFilter}" />
+    </DataGrid>
+  </Grid>
+</UserControl>

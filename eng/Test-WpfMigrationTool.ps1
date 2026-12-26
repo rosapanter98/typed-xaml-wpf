@@ -17,6 +17,7 @@ if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $O
 }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 $dotnet = 'dotnet'
+$gridRulesVerified = $false
 $consumerDotNet = $null
 if ($PSBoundParameters.ContainsKey('ConsumerDotNetRoot')) {
     if (!$ConsumerSdk -or ![IO.Path]::IsPathFullyQualified($ConsumerDotNetRoot)) {
@@ -53,6 +54,54 @@ function Run-DotNet([string]$Step, [string[]]$Arguments, [int]$ExpectedExit = 0)
         throw "$Step returned $exitCode instead of $ExpectedExit. See $log."
     }
     return (Get-Content -LiteralPath $log -Raw)
+}
+
+function Test-GridRulesExample([string]$Rules, [string]$Version, [string]$ConfigFile) {
+    $grid = [regex]::Match($Rules, '(?s)<DataGrid\s.*?</DataGrid>')
+    if (!$grid.Success) { throw 'Missing complete DataGrid example in ai-rules output.' }
+    [xml]$example = $grid.Value
+    if (!$example.SelectSingleNode('/DataGrid/Column[@Filter and @Summary="Sum" and @Editable="True" and @Format]')) {
+        throw 'The ai-rules grid must exercise formatted numeric editing, filtering and summation together.'
+    }
+
+    $app = New-Item -ItemType Directory -Path (Join-Path $OutputRoot 'rules grid')
+    $project = Join-Path $app.FullName 'GridExample.csproj'
+    @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF></PropertyGroup>
+  <ItemGroup><PackageReference Include="TypedXaml.Wpf" Version="$Version" /></ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $project
+    @"
+<UserControl x:Class="GridExample.Editor" DataType="local:Model"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:GridExample">
+$($grid.Value)
+</UserControl>
+"@ | Set-Content -LiteralPath (Join-Path $app.FullName 'Editor.xaml')
+    @'
+namespace GridExample;
+public partial class Editor : System.Windows.Controls.UserControl { }
+public sealed class Model : System.ComponentModel.INotifyPropertyChanged
+{
+    public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged { add {} remove {} }
+    public Loan[] Loans { get; } = [];
+    public Supplier[] Suppliers { get; } = [];
+    public string Search { get; set; }
+    public int? QuantityFilter { get; set; }
+}
+public sealed record Supplier(int Id, string Name);
+public sealed class Loan
+{
+    public string Equipment { get; set; }
+    public System.DateOnly Due { get; set; }
+    public int Quantity { get; set; }
+    public int SupplierId { get; set; }
+}
+'@ | Set-Content -LiteralPath (Join-Path $app.FullName 'Editor.xaml.cs')
+    $null = Run-DotNet 'build-rules-grid' @('build',$project,'-c','Release','-nr:false',
+        '-p:UseSharedCompilation=false',"-p:RestoreConfigFile=$ConfigFile")
 }
 
 function Test-CompactProjectSettings([string]$Version, [string]$ConfigFile) {
@@ -1060,6 +1109,10 @@ internal static class Program
             if ([version]($libraryVersion.Split('-')[0]) -ge [version]'2.0.0') {
                 Test-CompactProjectSettings $libraryVersion $runtimeConfig
             }
+            if ([version]($libraryVersion.Split('-')[0]) -ge [version]'3.5.0') {
+                Test-GridRulesExample $rules $libraryVersion $runtimeConfig
+                $gridRulesVerified = $true
+            }
             $beforeEjection = Read-SourceSnapshot
             $nativeReport = Run-DotNet 'analyze-migrated-native' @('typed-xaml','analyze',$primaryProject,'--compact-preview','--scratch',$scratch)
             if ($nativeReport -notmatch 'Compact syntax preview \(read-only\)' -or $nativeReport -notmatch 'potential conflicts') {
@@ -1424,7 +1477,7 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
     }
 
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
-        ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
+        ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash; GridRulesExampleBuilt = $gridRulesVerified
         ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; ResourceInventoryReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
         NativeRenamePreview = $renamePreviewChecked
         NativeProjectMigration = $nativeMigrationChecked; EjectionSharedSiblingProtected = $nativeMigrationChecked

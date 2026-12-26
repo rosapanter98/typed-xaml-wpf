@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis.Text;
 using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Emission;
 using XamlToCSharpGenerator.Core.Models;
 using static TypedXaml.Wpf.Core.Native.WpfNativeDirectBindingPlanner;
 
@@ -47,22 +48,26 @@ internal sealed record WpfBindingExplanation(TextSpan Span, LinePositionSpan Loc
     {
         if (entry.NamedSource is { } name)
             return new("direct-element-name", $"Text changes on {name} refresh the target in the same namescope.");
+        var language = WpfNativeDirectBindingEmitter.FollowsLanguage(entry)
+            ? " Changes to the target's Language refresh the formatted value." : "";
         if (entry.IsExpression)
         {
             var inputs = entry.ExpressionObservedProperties;
-            return new("direct-expression", inputs.IsDefaultOrEmpty
+            var expression = inputs.IsDefaultOrEmpty
                 ? "Generated C# evaluates the expression without property subscriptions."
-                : $"Generated C# reevaluates the expression on changes to {string.Join(", ", inputs)}.");
+                : $"Generated C# reevaluates the expression on changes to {string.Join(", ", inputs)}.";
+            return new("direct-expression", expression + language);
         }
         var path = string.Join(".", entry.Steps.Select(step => step.PropertyName));
+        var visibility = entry.BoolToVisibility ? " True maps to Visible and false to Collapsed." : "";
         if (entry.OneTime)
-            return new("direct-one-time", $"Generated C# reads {path} without watching property changes.");
+            return new("direct-one-time", $"Generated C# reads {path} without watching property changes." + visibility);
 
         var (code, description) = entry.TwoWay != TwoWayKind.None
             ? ("direct-two-way", entry.DebounceMilliseconds > 0
                 ? $"Generated C# reads {path} and writes edits back on {string.Join(" or ", ChangeEvents(entry.TwoWay))} ({entry.DebounceMilliseconds}ms debounce)."
                 : $"Generated C# reads {path} and writes edits back on {string.Join(" or ", ChangeEvents(entry.TwoWay))}.")
-            : ("direct-one-way", $"Generated C# reads {path} and assigns the target directly.");
+            : ("direct-one-way", $"Generated C# reads {path} and assigns the target directly." + visibility + language);
         if (WpfRefreshDetails.ForProperty(entry.Steps[entry.Steps.Length - 1].Property) is { } refresh)
             description += " " + refresh;
         return new(code, description);

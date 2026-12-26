@@ -413,6 +413,13 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 passed &= await CheckCompletionAsync("CollectionSearch", "", "SearchMembers", commitPrefix: "SearchM",
                     element: "<ListBox ItemsSource=\"{Bind Rows}\" SearchM=\"Equipment\" />");
             }
+            if (vsix >= new Version(3, 5))
+            {
+                passed &= await CheckCompletionAsync("ColumnSummary", "", "Count", commitPrefix: "Cou",
+                    element: "<DataGrid ItemsSource=\"{Bind Rows}\"><Column Bind=\"Equipment\" Summary=\"Cou\" /></DataGrid>");
+                passed &= await CheckCompletionAsync("ColumnSort", "", "Descending", commitPrefix: "Desce",
+                    element: "<DataGrid ItemsSource=\"{Bind Rows}\"><Column Bind=\"Equipment\" Sort=\"Desce\" /></DataGrid>");
+            }
             passed &= await CheckCompletionAsync("CompactStyle", "", "Padding", commitPrefix: "Pad",
                 element: "<Button><Button.Style><tx:Style TargetType=\"Button\" Pad=\"4\" /></Button.Style></Button>");
             passed &= await CheckCompletionAsync("ImplicitStyle", "", "Padding", commitPrefix: "Pad",

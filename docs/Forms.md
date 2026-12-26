@@ -1,6 +1,35 @@
 # Edit a draft in WPF
 
-Forms are part of [TypedXaml.Wpf.Controls](Controls.md). The [grid columns](#edit-grid-cells) work with the core build package alone.
+Use the core package to [track changes in stock WPF inputs](#track-unsaved-input) or [edit grid cells](#edit-grid-cells). For a draft with built-in validation, Save and Cancel, use the optional [Controls](Controls.md) form.
+
+## Track unsaved input
+
+In 3.5, bind `tx:Form.IsDirty` to a writable, non-nullable `bool` property
+on a notifying view model. The binding is two-way even in a one-way scope.
+Declare `xmlns:tx="urn:typed-xaml"` in the view.
+
+```xml
+<StackPanel tx:Form.IsDirty="{Bind IsDirty}">
+    <TextBox Text="{Bind Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    <CheckBox Content="Returned" IsChecked="{Bind Returned, Mode=TwoWay}" />
+</StackPanel>
+```
+
+The tracker compares input values with the values captured on load. Editing
+marks the form dirty immediately, even when a text binding writes on focus loss.
+Returning every input to its original value clears the flag. After a successful
+save, set `IsDirty = false` and raise `PropertyChanged` to accept the current
+values. This also works while the tab is unloaded. If a hidden tab briefly
+loses its data context and reconnects to the same unsaved draft, the original
+baseline still applies. Binding a different draft starts a new baseline.
+Your code still owns validation, persistence and undo.
+
+Use a panel, border, group box, scroll viewer, user control or window as the
+container. The tracker compares text, passwords, toggles, selections, dates
+and range inputs. It captures new inputs when they join the form and stops
+counting removed inputs. A multi-select list compares the full selection
+regardless of selection order. Nested trackers own their inputs. Grid rows,
+tree items and template parts are excluded.
 
 ## Save or discard edits
 
@@ -72,7 +101,7 @@ Confirmation defaults to on and requires a visible owner window. Cancelling or c
 
 Both options here use a static resource and default to editable. Bind a writable row property. Omit `SelectedValuePath` to store the selected object. A read-only lookup can display the same key elsewhere.
 
-Through 3.3 WPF resolves lookup item paths at runtime. The [3.4 development build](GridEditing.md#bind-a-lookup-list) adds `Lookup="{Bind Suppliers}"` from the grid's view model and checks paths on resource lists when it can infer the item type.
+In 3.5 you can [bind the lookup list](GridEditing.md#bind-a-lookup-list) with `Lookup="{Bind Suppliers}"` from the grid's view model. The compiler also checks paths on resource lists when it can infer the item type.
 
 `Editor` supplies a DataTemplate whose data context is the entire row. Bind its editor to the property you want to write. The column's `Bind` supplies the display text. Use `IEditableObject` to roll back live updates on row cancellation. See the [complete example](../samples/EquipmentCheckout/Verification/LoanColumns26.xaml).
 

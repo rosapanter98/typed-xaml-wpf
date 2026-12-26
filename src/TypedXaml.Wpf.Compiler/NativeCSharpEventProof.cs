@@ -10,6 +10,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using TypedXaml.Wpf.Build.Tasks;
 using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.Compiler;
@@ -18,19 +19,16 @@ namespace TypedXaml.Wpf.Compiler;
 internal static class NativeCSharpEventProof
 {
     private const string DelegateType = "System.Windows.RoutedEventHandler";
-    // This order is part of the proof. A generated file with different imports is not covered.
-    private static readonly ImmutableArray<string> FrameworkUsings =
-    [
-        "System", "System.Diagnostics", "System.Windows", "System.Windows.Automation",
-        "System.Windows.Controls", "System.Windows.Controls.Primitives", "System.Windows.Controls.Ribbon",
-        "System.Windows.Data", "System.Windows.Documents", "System.Windows.Ink", "System.Windows.Input",
-        "System.Windows.Markup", "System.Windows.Media", "System.Windows.Media.Animation",
-        "System.Windows.Media.Effects", "System.Windows.Media.Imaging", "System.Windows.Media.Media3D",
-        "System.Windows.Media.TextFormatting", "System.Windows.Navigation", "System.Windows.Shapes", "System.Windows.Shell"
-    ];
+    private static readonly ImmutableArray<string> FrameworkUsings = NativeCSharpLineEdits.FrameworkUsings.ToImmutableArray();
 
-    internal static ImmutableArray<string> GetUsingNames(string rootNamespace) =>
-        rootNamespace.Length == 0 ? FrameworkUsings : FrameworkUsings.Insert(0, rootNamespace);
+    internal static ImmutableArray<string> GetUsingNames(string rootNamespace)
+    {
+        if (rootNamespace.Length == 0) return FrameworkUsings;
+        // WPF sorts the complete using block ordinally. The proof fingerprints
+        // that exact sequence, including where the project namespace belongs.
+        var index = FrameworkUsings.BinarySearch(rootNamespace, StringComparer.Ordinal);
+        return index >= 0 ? FrameworkUsings : FrameworkUsings.Insert(~index, rootNamespace);
+    }
 
     internal static string GetUsingFingerprint(IEnumerable<string> usingNames) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", usingNames))));

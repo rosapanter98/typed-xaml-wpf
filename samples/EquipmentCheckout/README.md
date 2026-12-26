@@ -11,19 +11,19 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-### Check the 3.3 binding modes
+### Check the 3.5 binding modes
 
 The [loan filter](Verification/LoanFilterProbe.xaml) and [its component](Verification/LoanFilterProbe.xaml.cs) exercise collection replacement, computed text, command availability and explicit checkbox updates. Run the workflow from this directory in a fresh output folder.
 
 ```powershell
-dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.3.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
+dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.5.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
 ```
 
 Checkout opts into experimental two-way direct bindings when `TypedXamlDirectBindings=true`. In a regular app [enable both switches](../../docs/Upgrade3.md#1-opt-in-direct-bindings) for direct edits. Use `-p:TypedXamlDirectBindings=false` and a second output folder to check the default WPF path. Use `--verify` for the extended suite.
 
 ### Compare reactive models with MVVM Toolkit
 
-Build the verification configuration below with the 3.3.0 packages. Run
+Build the verification configuration below with the 3.5.0 packages. Run
 `dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-reactive`
 in a fresh process. The [benchmark](Verification/ReactiveBenchmark.cs) alternates
 the order across ten measured rounds after warmup. It checks notifications,
@@ -207,14 +207,14 @@ The byte counts cover allocations on the UI thread.
 
 ### Stress the editor on a private desktop
 
-From this folder, use PowerShell 7 on Windows with the 3.3.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
+From this folder, use PowerShell 7 on Windows with the 3.5.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
 
 ```powershell
-dotnet build -c Release -p:CheckoutPackageVersion=3.3.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
+dotnet build -c Release -p:CheckoutPackageVersion=3.5.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
 ./eng/Test-CheckoutPopups.ps1 -AppDll ./bin/Release/net11.0-windows/EquipmentCheckout.dll -Probe Stress -OutputDirectory ./artifacts/stress
 ```
 
-For the full 3.3 check, use the same verification build with `-Probe Suite`.
+For the full Checkout suite, use the same verification build with `-Probe Suite`.
 Leave `CHECKOUT_MYSQL` unset. The suite uses SQLite in the output folder,
 runs both editors and the extended binding probes, checks focus, window
 lifetime, composition and popups, then runs the stress cases below. Each
@@ -277,11 +277,16 @@ The 3.4 verification views cover [lookups](Verification/GridLookup34.xaml),
 [editors](Verification/GridEditor34Probe.xaml), [search, sort and validation](Verification/GridQuery34.xaml)
 and [saved layouts](Verification/GridLayout34Probe.xaml). Build this same
 Checkout source twice in separate Release output folders, first with package
-3.3.0 and then with your local 3.4 package. Use `-p:CheckoutIncludeVerification=true`
+3.3.0 and then with your local 3.5 package. Use `-p:CheckoutIncludeVerification=true`
 and `-p:CheckoutIncludeControls=true` for both builds. The 3.3 comparison
 uses the original supplier resource from the controls example. Keep the same
 binding flags in both builds. Point `$before` and `$after` to the respective
 `EquipmentCheckout.dll` files. The script checks which columns actually ran.
+
+With a 3.5 package, the workflow also runs the [grid and form probe](Verification/Grid35Probe.xaml).
+It edits the original number behind a formatted label and checks the displayed
+and copied values. It also verifies filtered totals after edits and model
+changes, the header's accessible name and the form's save and revert cycle.
 
 ```powershell
 $env:CHECKOUT_GRID_ROWS = '250000'
@@ -292,34 +297,41 @@ $env:CHECKOUT_STRESS_SEED = '72931'
 ```
 
 The lookup replay has a key, a whole supplier and a read-only key column.
-The 3.3 grid reads its choices from a static resource. The 3.4 grid binds to
+The 3.3 grid reads its choices from a static resource. The 3.5 grid binds to
 the view model. Stock WPF uses native `DataGridComboBoxColumn` instances.
 The enum replay uses a single status column. It compares the
-[3.3 resource](Verification/GridStatusResource.xaml) with the inferred 3.4
-editor and a stock WPF combo box column. It also checks that the 3.4 grid
+[3.3 resource](Verification/GridStatusResource.xaml) with the inferred 3.5
+editor and a stock WPF combo box column. It also checks that the 3.5 grid
 uses a text label outside edit mode.
 
 Both replays scroll, change 16 visible rows per step and commit a selection
 every fourth step. They check the labels, stored value and number of realized
 rows. Use `-Variant light` for the worker and layout measurements below.
 
-On a .NET 11 Windows development machine, six rounds of the replay above
-gave these medians. An update changes 16 visible rows. Bytes are mean
-UI-thread allocations per update, converted to KiB.
+These results are from one Windows x64 machine using .NET 11. Both Typed
+XAML builds used `-p:TypedXamlDirectBindings=true` and
+`-p:TypedXamlDirectTwoWayBindings=true` with the shared queue off.
+Each workload ran 12 rounds, two for each launch order. Times are medians
+of the 12 per-process medians. Allocation figures are medians of each
+process's mean UI-thread allocations per update.
 
-| Workload | Stock WPF | 3.3.0 | 3.4 development |
+| Workload | Stock WPF | 3.3.0 | 3.5.0 candidate |
 | --- | ---: | ---: | ---: |
-| Enum update | 2.95 ms | 2.85 ms | 1.14 ms |
-| Enum allocations | 292 KiB | 293 KiB | 156 KiB |
-| Supplier update | 4.63 ms | 4.72 ms | 3.96 ms |
-| Supplier allocations | 782 KiB | 786 KiB | 492 KiB |
-| Supplier enter edit | 1.57 ms | 1.63 ms | 1.86 ms |
-| Supplier full edit | 4.39 ms | 4.70 ms | 4.40 ms |
+| Enum update | 3.43 ms | 3.55 ms | 1.68 ms |
+| Enum update allocations | 292 KiB | 293 KiB | 156 KiB |
+| Enum scroll | 1.67 ms | 1.69 ms | 1.19 ms |
+| Enum full edit | 4.69 ms | 4.75 ms | 4.44 ms |
+| Supplier update | 6.52 ms | 6.50 ms | 4.12 ms |
+| Supplier update allocations | 782 KiB | 785 KiB | 458 KiB |
+| Supplier scroll | 2.38 ms | 2.38 ms | 1.90 ms |
+| Supplier enter edit | 1.94 ms | 2.01 ms | 2.09 ms |
+| Supplier full edit | 5.21 ms | 5.45 ms | 4.78 ms |
 
-The two Typed XAML builds enabled direct and two-way direct bindings.
-The display cells in 3.4 use text until editing starts. Opening a supplier
-editor costs more in this run, while committing the selection costs less.
-These timings include layout and dispatcher work and exclude GPU presentation.
+Compared with stock WPF, median updates took 51% less time for enum cells
+and 37% less for supplier cells. Entering a supplier edit took 0.15 ms longer,
+while a full edit took 0.44 ms less. Differences use unrounded medians.
+The probe sets the selection programmatically. Timings include layout and
+dispatcher work and exclude opening the popup and GPU presentation.
 
 ### Measure updates from a worker
 
@@ -352,7 +364,11 @@ separate direct delivery from WPF's `ContextIdle` work. `WorkerLayoutUpdates`
 counts dispatcher-wide `LayoutUpdated` notifications while draining that
 burst. Older builds leave that field blank. The template probes check the
 text between two updates at `Normal` priority and again at `Input`, while
-the WPF display column is still pending. They also verify that Undo cannot
+the WPF display column is still pending. With ordered direct bindings, the
+first callback sees only the first row's direct updates. With
+`TypedXamlSharedDispatcherQueue`, it sees the direct updates for both rows
+because the producer finishes before the dispatcher starts draining.
+The probes also verify that Undo cannot
 restore different text from a worker refresh or a previous row.
 These checks run after timing. To test direct labels with WPF editors, build with
 `-p:TypedXamlDirectBindings=true -p:TypedXamlDirectTwoWayBindings=false`.
@@ -385,7 +401,8 @@ Each step scrolls and changes two properties on 16 visible and 16 offscreen rows
 
 The sample pins [TypedXaml.Wpf 3.0.0](https://www.nuget.org/packages/TypedXaml.Wpf/3.0.0)
 so plain builds also work before a new release reaches NuGet. Use
-`-p:CheckoutPackageVersion=3.3.0` for the 3.3 checks above or
+`-p:CheckoutPackageVersion=3.5.0` for the current checks,
+`-p:CheckoutPackageVersion=3.3.0` for the previous grid comparison or
 `-p:CheckoutPackageVersion=2.10.2` to compare with the last 2.x release.
 Versions 0.10 through 2.2 use the [previous editor](Compatibility/CompiledEditor21.xaml).
 Earlier versions use the [original view](Compatibility/CompiledEditor.xaml).

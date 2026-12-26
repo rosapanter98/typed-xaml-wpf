@@ -49,7 +49,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     public override bool Equals(object obj) => obj is WatchKey other && Equals(other);
 
                     public override int GetHashCode() =>
-                        (global::System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Source) * 397) ^
+                        unchecked(global::System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Source) * 397) ^
                         global::System.StringComparer.Ordinal.GetHashCode(Name ?? string.Empty);
                 }
 
@@ -57,10 +57,23 @@ internal sealed partial class WpfNativeMarkupRewriter
                     new global::System.Collections.Generic.HashSet<WatchKey>();
                 private global::System.Collections.Generic.HashSet<WatchKey> nextWatches =
                     new global::System.Collections.Generic.HashSet<WatchKey>();
-                private global::System.Collections.Generic.Dictionary<object, object> choices =
-                    new global::System.Collections.Generic.Dictionary<object, object>();
-                private global::System.Collections.Generic.Dictionary<object, object> nextChoices =
-                    new global::System.Collections.Generic.Dictionary<object, object>();
+                // A key can move between choices with the same label while a cell is being edited.
+                private readonly struct Choice
+                {
+                    internal readonly object Item;
+                    internal readonly object Label;
+
+                    internal Choice(object item, object label)
+                    {
+                        Item = item;
+                        Label = label;
+                    }
+                }
+
+                private global::System.Collections.Generic.Dictionary<object, Choice> choices =
+                    new global::System.Collections.Generic.Dictionary<object, Choice>();
+                private global::System.Collections.Generic.Dictionary<object, Choice> nextChoices =
+                    new global::System.Collections.Generic.Dictionary<object, Choice>();
 
                 private void EnsureSelection()
                 {
@@ -205,8 +218,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                     return value;
                 }
 
-                private object ReadKey(object item)
+                private object ReadKey(object item, bool track = true)
                 {
+                    {{(keys.Length == 0 ? "" : "T Watch<T>(T source, string property) => track ? this.Watch(source, property) : source;")}}
                     switch (LookupId)
                     {
             {{keys}}
@@ -219,7 +233,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                     switch (LookupId)
                     {
             {{labels}}
-                        default: return item;
+                        // Without a display path the label comes from the item's ToString().
+                        // Any of its properties may contribute to that text.
+                        default: return Watch(item, string.Empty);
                     }
                 }
 
@@ -229,6 +245,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                     if (current == null) return false;
                     if (previous is string a && current is string b)
                         return string.Equals(a, b, global::System.StringComparison.Ordinal);
+                    if (previous is global::System.DateTimeOffset first && current is global::System.DateTimeOffset second)
+                        return first.EqualsExact(second);
                     if (previous is decimal da && current is decimal db)
                         return da == db && da.ToString(global::System.Globalization.CultureInfo.InvariantCulture) == db.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
                     return previous.GetType().IsValueType && global::System.Object.Equals(previous, current);
@@ -248,7 +266,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                             {
                                 var key = ReadKey(item);
                                 if (key != null && !nextChoices.ContainsKey(key))
-                                    nextChoices.Add(key, ReadLabel(item));
+                                    nextChoices.Add(key, new Choice(item, ReadLabel(item)));
                             }
                         }
                     }
@@ -274,7 +292,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                     {
                         foreach (var pair in nextChoices)
                         {
-                            if (!choices.TryGetValue(pair.Key, out var previous) || !SameLabel(previous, pair.Value))
+                            if (!choices.TryGetValue(pair.Key, out var previous) ||
+                                !global::System.Object.ReferenceEquals(previous.Item, pair.Value.Item) ||
+                                !SameLabel(previous.Label, pair.Value.Label))
                             {
                                 changed = true;
                                 break;
@@ -284,13 +304,16 @@ internal sealed partial class WpfNativeMarkupRewriter
                     var swapChoices = choices;
                     choices = nextChoices;
                     nextChoices = swapChoices;
+                    // A detached column might never rebuild again. Release retired keys and labels now.
+                    nextChoices.Clear();
                     if (changed) NotifyPropertyChanged("LookupIndex");
                 }
 
                 object global::System.Windows.Data.IValueConverter.Convert(object value, global::System.Type type,
                     object parameter, global::System.Globalization.CultureInfo culture)
                 {
-                    if (value == null || !choices.TryGetValue(value, out var textValue) || textValue == null) return "";
+                    if (value == null || !choices.TryGetValue(value, out var choice) || choice.Label == null) return "";
+                    var textValue = choice.Label;
                     if (textValue is string text) return text;
                     return textValue is global::System.IFormattable formattable
                         ? formattable.ToString(null, culture)
@@ -322,7 +345,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                     else if (cell.Content is Editor editor)
                     {
                         if (propertyName == "ItemsSource") editor.ItemsSource = ItemsSource;
-                        else if (propertyName != "LookupIndex") base.RefreshCellContent(element, propertyName);
+                        else if (propertyName == "LookupIndex") editor.RefreshKey(this);
+                        else base.RefreshCellContent(element, propertyName);
                     }
                 }
 
@@ -365,6 +389,46 @@ internal sealed partial class WpfNativeMarkupRewriter
                     private bool refreshing;
                     private bool hasPending;
                     private object pending;
+
+                    // A choice can change its key without raising CollectionChanged. Restore
+                    // a temporarily missing edit before resolving the row's stored key.
+                    internal void RefreshKey({{name}} column)
+                    {
+                        if (refreshing || Selection != SelectedValueProperty) return;
+                        var binding = GetBindingExpression(Selection);
+                        if (binding == null) return;
+                        var key = hasPending ? pending : SelectedValue;
+                        if (key != null && column.choices.TryGetValue(key, out var choice))
+                        {
+                            // The fallback item can acquire the pending key without changing
+                            // SelectedItem or raising SelectionChanged.
+                            if (hasPending && !global::System.Object.Equals(SelectedValue, key))
+                            {
+                                SetCurrentValue(Selection, key);
+                                if (global::System.Object.Equals(SelectedValue, key)) { hasPending = false; pending = null; }
+                                return;
+                            }
+                            // Assigning the same SelectedValue again need not change SelectedItem.
+                            // Select the new owner of the key without a transient null value.
+                            // Keep a selected duplicate when it still owns the right key. Only
+                            // Rebuild may change subscriptions for the shared choice index.
+                            if (!global::System.Object.ReferenceEquals(SelectedItem, choice.Item) &&
+                                !global::System.Object.Equals(column.ReadKey(SelectedItem, track: false), key))
+                                SetCurrentValue(SelectedItemProperty, choice.Item);
+                            return;
+                        }
+                        if (hasPending || binding.ParentBinding.Mode == global::System.Windows.Data.BindingMode.OneWayToSource) return;
+                        if (binding.IsDirty)
+                        {
+                            if (key == null) return;
+                            // The edited key disappeared. Treat this like a remove/add replacement.
+                            pending = key;
+                            hasPending = true;
+                        }
+                        refreshing = true;
+                        try { binding.UpdateTarget(); }
+                        finally { refreshing = false; }
+                    }
 
                     // A Selector can clear its selection while processing a collection change.
                     // Do not turn that transient null into a row edit, even on immediate commit.

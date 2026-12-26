@@ -91,6 +91,14 @@
     <Page Remove="Verification\Grid*34*.xaml" />
     <Compile Remove="Verification\Grid*34*.cs" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyGrid34)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.5.0'))">
+    <CheckoutVerifyGrid35>true</CheckoutVerifyGrid35>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_GRID35</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyGrid35)' != 'true'">
+    <Page Remove="Verification\Grid35Probe.xaml" />
+    <Compile Remove="Verification\Grid35Probe.xaml.cs" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true'">
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPONENTS</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>

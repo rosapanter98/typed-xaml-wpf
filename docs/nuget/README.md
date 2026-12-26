@@ -93,17 +93,29 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
-## What's new in 3.3
+## What's new in 3.5.0
 
-- See why each binding uses generated code or WPF in Visual Studio Quick Info, CLI JSON and opt-in `TX0241` reports.
-- Bind a nullable selection directly, preserve rejected edits and avoid stale updates when rows are recycled.
-- Try `TypedXamlBatchWorkerText` for fast-changing one-way text displays. It can skip intermediate reads. See the [delivery options](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#batch-worker-text-updates-in-32-experimental).
+Use compact columns to edit enums, dates, times and nested properties in a stock WPF `DataGrid`. The compiler checks lookup paths against the items in the bound list.
+
+~~~xml
+<DataGrid ItemsSource="{Bind Orders}" CanUserAddRows="False" ShowValidation="True">
+    <Column Bind="Status" Editable="True" Filter="{Bind StatusFilter}" />
+    <Column Bind="Amount" Editable="True" Format="N2" Summary="Sum" />
+    <Column Bind="SupplierId" Lookup="{Bind Suppliers}"
+            DisplayMemberPath="Name" SelectedValuePath="Id" />
+</DataGrid>
+~~~
+
+With US English formatting, an amount of `12.3456` displays and copies as `12.35`. The editor opens with `12.3456`. The header sums the unrounded amounts for all matching orders. See the [grid guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md) for column search, sorting and saved layouts.
+
+- [Track unsaved changes](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md#track-unsaved-input) on stock WPF inputs with `tx:Form.IsDirty="{Bind IsDirty}"`. Bind to a writable, non-nullable `bool` property and set it to `false` after saving.
+- Visual Studio suggests compatible column summaries, lookup paths and the `Format` attribute on editable numeric columns. It also suggests matching properties for `tx:Form.IsDirty`.
+- [Direct interpolation](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#direct-formatting-in-35) follows the target's `Language`. The experimental `TypedXamlSharedDispatcherQueue` option can combine worker updates across views and skip intermediate reads. It is off by default.
 
 ## Binding and component options
 
 - WPF still handles bindings by default. Enable `TypedXamlDirectBindings` for eligible display bindings. Experimental direct edits also require `TypedXamlDirectTwoWayBindings`.
 - Generate observable state, computed property notifications and commands with `[State]` and `[Command]`. Use `[Component]` for a view that owns its state.
-- Set `Editable="True"` on compact DataGrid columns for text, numbers and Boolean values, including nullable numbers and Booleans.
 
 ## Upgrading & Compatibility
 

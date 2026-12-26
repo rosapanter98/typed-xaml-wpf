@@ -1,4 +1,4 @@
-# Upgrading to TypedXaml.Wpf 3.3
+# Upgrading to TypedXaml.Wpf 3.5
 
 WPF bindings remain the default. Keep your view models, `DataType` declarations
 and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
@@ -10,21 +10,41 @@ The optional Controls package adds one assembly.
 | 2.x | Review [six new two-way defaults and duration input](#4-control-defaults) if you use Controls. |
 | 3.0 preview | Rebuild libraries that expose [generated task commands](#validate-a-form-and-cancel-an-async-command) and their callers. Also check the RC1 changes below. |
 | 3.0 RC1 | Review [direct edits](#1-opt-in-direct-bindings), [component data contexts](#2-reactive-component-authoring) and [Controls](#4-control-defaults). |
+| 3.0.0 through 3.3.0 | Check grid alignment, formatted edits and [direct interpolation culture](#direct-formatting-in-35). |
 
-Version 3.3.0 includes the changes developed under the 3.1 and 3.2 milestones.
-If you use 3.0.0, update the packages together. Your existing binding settings
-still work. Worker text batching remains opt-in.
+Version 3.5.0 includes the grid work from the 3.4 milestone. Update the
+packages together. Worker text batching and the shared dispatcher queue
+remain opt-in.
 
-## Install 3.3.0
+## Install 3.5.0
 
 Update the package references your WPF project already uses. If you use a local
 build, add its package folder to your NuGet sources first.
 
 ```powershell
-dotnet add package TypedXaml.Wpf --version 3.3.0
+dotnet add package TypedXaml.Wpf --version 3.5.0
 # Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.3.0
+dotnet add package TypedXaml.Wpf.Controls --version 3.5.0
 ```
+
+### Check an existing grid
+
+Generated single-line column text is now vertically centered in display
+and edit mode. Check tall rows for any padding you added to compensate for
+the old alignment. Native WPF columns and custom editing templates keep
+their own alignment.
+
+Use `<Column Bind="Rate" Editable="True" Format="N2" />` to show two
+decimal places while editing the original number. Copying a formatted
+cell or a bound lookup gives the displayed text. If a spreadsheet or
+importer expects a raw number or a key, supply an explicit
+`ClipboardContentBinding="{Binding Rate}"` or `"{Binding SupplierId}"` on
+the corresponding column.
+
+Try [filters and summaries](GridEditing.md#summarize-the-filtered-rows)
+and [tracking unsaved changes](Forms.md#track-unsaved-input) after the
+version-only upgrade works. Before rolling back to 3.3.0, revert any
+XAML that uses the new options.
 
 ---
 
@@ -139,7 +159,21 @@ immediately. Wildcards and custom event arguments get their own deliveries.
 Remove `TypedXamlBatchWorkerText` or set it to `false` and rebuild to restore
 one callback per matching event.
 
-### Coalesce worker updates across views in 3.4 (experimental)
+### Direct formatting in 3.5
+
+In 3.5, a direct display can handle composite `StringFormat`,
+interpolated strings and more Boolean-to-`Visibility` expressions. Run with
+`TypedXamlDirectBindingsReport` to check which expressions qualify.
+
+Check prices and dates if the UI thread's culture differs from the view's
+`Language`. A direct interpolation such as `{= $"{Price:N2}"}` follows the
+target's `Language`, including changes at runtime. A C# interpolation on the
+WPF expression path uses the thread culture. Pass an explicit culture to
+`string.Format` when the choice must be independent of the binding engine.
+Unformatted text bindings to `DateOnly`, `TimeOnly` and `DateTimeOffset`
+use WPF's converters to preserve their handling of midnight and minimum values.
+
+### Coalesce worker updates across views in 3.5 (experimental)
 
 For grids and item templates with high-frequency worker notifications across
 many realized rows, opt in per project to coalesce `Dispatcher.BeginInvoke`
@@ -158,8 +192,12 @@ While a drain is queued on a dispatcher, worker notifications across views
 and templates share that drain and coalesce repeated updates per property
 on each listener. UI-thread notifications still run synchronously, and
 custom `PropertyChangedEventArgs` subclasses keep their own deliveries.
-Remove `TypedXamlSharedDispatcherQueue` or set it to `false` and rebuild to
-restore per-notification dispatcher callbacks.
+For a coalesced property the first pending notification supplies the logical
+execution context, and the getter reads the current value on the dispatcher.
+The dispatcher keeps its own culture and synchronization context. A producer
+that suppresses execution context flow uses the dispatcher's context.
+The shared queue takes precedence over `TypedXamlBatchWorkerText`. Turn off
+both options and rebuild to restore one dispatcher callback per matching event.
 
 ### Select by nullable value in 3.2
 
@@ -189,7 +227,28 @@ mode through external styles or code.
 
 ### When WPF handles the binding
 
-Check [TX0241](Diagnostics.md#tx0241) for coverage per view. In 3.1 the report explains each direct or WPF decision. WPF also handles `Popup.IsOpen`, an `ItemsSource` whose selection or editable text is bound by WPF, a two-way editor with a XAML handler for the same change, such as `TextChanged`, and a two-way path through an interface or abstract class. Unnamed content inside a control that XAML defines, such as `<local:Card><TextBlock .../></local:Card>`, also uses WPF, because the content is outside the view's name scope. Give the element an `x:Name` only if that control has no XAML of its own. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates and default update triggers on derived controls. For one-way numeric text, the direct binder formats non-nullable `double`, `float` and `decimal` values, including simple formats like `StringFormat=N2`. Simple formats also work directly for `int` and `long`. A separate WPF binding observes the target’s inherited `Language` so changing it refreshes the text. For notifying models, WPF still handles composite formats, nullable formatted values, custom converters and object-valued display paths. This preserves inherited `Language`, type converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A property with its own `NameChanged` event or a registered dependency property can use WPF notifications within a checked path. For a direct text editor with a pause before writing, use `Debounce=200`.
+Check [TX0241](Diagnostics.md#tx0241) for each binding decision. WPF handles
+`Popup.IsOpen`, an `ItemsSource` whose selection or editable text is bound
+by WPF, two-way edits with a XAML handler such as `TextChanged`, and
+two-way paths through interfaces or abstract classes.
+
+Unnamed content inside a control that XAML defines, such as
+`<local:Card><TextBlock .../></local:Card>`, sits outside the view's name
+scope. Give the element an `x:Name` only if that control has no XAML of
+its own. WPF also handles nested data contexts that need their own
+binding source, implicit binding modes on custom controls, searchable
+ComboBox item sources, `Delay`, explicit source updates and default
+update triggers on derived controls. For a direct text editor with a
+pause before writing, use `Debounce=200`.
+
+Eligible direct displays can format nullable values and a single
+placeholder such as `StringFormat='Total {0:N2}'`. For a bare number,
+use `StringFormat=N2`. The text refreshes when the inherited `Language`
+changes. WPF handles leading braces, repeated placeholders, alignment,
+custom converters and object-valued display paths. This preserves type
+converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A
+property with its own `NameChanged` event or a registered dependency
+property can use WPF notifications within a checked path.
 
 Direct two-way `SelectedIndex` follows moves, insertions and removals in the selector's item view. Bind both `ItemsSource` and `SelectedIndex` with `{Bind}` to use this path. If either needs WPF, both stay together so switching models preserves the incoming selection.
 
@@ -223,7 +282,7 @@ can use direct updates. WPF handles other `ElementName` paths.
 
 ## 2. Reactive component authoring
 
-Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.3.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
+Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.5.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
 
 **`QuickFilterBar.xaml`**
 ```xml
@@ -476,7 +535,7 @@ the repository.
 
 ```powershell
 dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.3.0
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.5.0
 ```
 
 If the manifest already lists the tool, use `dotnet tool update` in place of

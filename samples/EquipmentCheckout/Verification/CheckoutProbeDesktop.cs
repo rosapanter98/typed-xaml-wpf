@@ -12,6 +12,18 @@ internal static class CheckoutProbeDesktop
             name.ToString().StartsWith("WXSG.Checkout.", StringComparison.Ordinal);
     }
 
+    internal static void ResetPrivateKeyState()
+    {
+        // A private desktop can inherit a held modifier but never receives
+        // its key-up. Initialize only this verifier thread's key-state table.
+        if (IsPrivate() && !SetKeyboardState(new byte[256]))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetKeyboardState([In] byte[] keys);
+
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 

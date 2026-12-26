@@ -1,0 +1,12 @@
+<UserControl x:Class="NativeFrameworkSmoke.NumberEditor"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:NativeFrameworkSmoke"
+             tx:Scope.DataType="local:Ledger" Language="de-DE">
+    <DataGrid x:Name="Numbers" ItemsSource="{tx:Bind Rows, Mode=OneTime}" CanUserAddRows="False">
+        <tx:Column Bind="Rate" Editable="True" Format="N2" />
+        <tx:Column Bind="Weight" Editable="True" Format="N2" />
+        <tx:Column Bind="Amount" Editable="True" Format="N2" />
+    </DataGrid>
+</UserControl>

@@ -8,7 +8,7 @@ On Windows, run these commands from your repository with the .NET 10 or 11 SDK.
 Replace `MyApp.csproj` with your project path.
 
 ~~~powershell
-dotnet tool install --global TypedXaml.Wpf.Tool --version 3.3.0
+dotnet tool install --global TypedXaml.Wpf.Tool --version 3.5.0
 dotnet typed-xaml doctor .\MyApp.sln
 dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json
@@ -17,8 +17,8 @@ dotnet typed-xaml fix .\MyApp.csproj --json
 ~~~
 
 `doctor` inspects WPF projects and solutions for `<UseWPF>`, package/tool version
-alignment, retired `SourceGen` settings, and active `Compact`/`HotReload` options
-(returns exit code `1` if issues are found; supports `--json`).
+alignment, retired `SourceGen` settings, and active `Compact`/`HotReload` options.
+It returns exit code `1` if it finds issues and supports `--json`.
 
 `analyze` reports valid, broken, convertible and unverified bindings (including
 read-only code-behind `DataContext` inference). Pass `--summary`, `--broken-only`,
@@ -38,10 +38,14 @@ A failed verification rolls the edits back.
 
 For a Native project, `dotnet typed-xaml expand .\Views\Editor.xaml`
 prints the prepared WPF markup and generated C# without editing the source.
-Add `--json` for one result per target framework. Run it on trusted projects
-because it builds the application.
+Add `--json` for one result per target framework. In 3.5.0, `hotReloadCSharp`
+includes the Hot Reload helper when the project generates one. `eject` omits
+that helper from the exported WPF project. Run these commands on trusted
+projects because they build the application.
 
-Run `dotnet typed-xaml ai-rules --stdout` to review guidance for a coding assistant.
+Run `dotnet typed-xaml ai-rules --stdout` to review guidance for a coding assistant,
+including [grid editing](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md),
+`tx:Form.IsDirty` and direct binding options.
 See the [output formats and file locations](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#3-ai-assistant-rules-cli) before writing a rules file.
 
 Use the same version of the CLI and the library for Native projects.

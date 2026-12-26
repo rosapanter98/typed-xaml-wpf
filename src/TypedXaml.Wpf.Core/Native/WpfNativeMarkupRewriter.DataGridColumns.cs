@@ -122,7 +122,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             var target = new XAttribute("Binding", "");
             columns.Add(new XElement(wpf + (check ? "DataGridCheckBoxColumn" : "DataGridTextColumn"),
                 new XAttribute("Header", name), new XAttribute("SortMemberPath", name),
-                new XAttribute("IsReadOnly", "True"), nullableBool ? new XAttribute("IsThreeState", "True") : null, target));
+                new XAttribute("IsReadOnly", "True"), nullableBool ? new XAttribute("IsThreeState", "True") : null, target,
+                check ? null : TextDisplay.CreateElementStyle()));
             RegisterColumn(list, expression, target, bindings);
         }
         (columnLists ??= new()).Add((matches[0], columns, auto is null));

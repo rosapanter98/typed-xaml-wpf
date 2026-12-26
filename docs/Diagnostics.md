@@ -184,9 +184,18 @@ Remove explicit columns or keep the explicit markup and omit the shorthand.
 
 For [editable compact columns](SimpleXaml.md#edit-compact-columns), use
 `Editable="True"` (v3) or `IsReadOnly="False"`, never both. Use a literal
-Boolean and bind a direct writable string, number or Boolean property.
-Omit both flags to display a nested path. Keep `Format` on read-only text
-columns. Use `Editor` for a custom editing template.
+Boolean and bind a writable row property. Through 3.3, editable columns
+support direct string, number and Boolean properties. The [3.5 grid](GridEditing.md)
+also accepts nested paths, enums, dates and times.
+Use `Format` on read-only text or editable numeric, date and time columns.
+Use `Editor` for a custom editing template.
+
+For [column summaries](GridEditing.md#summarize-the-filtered-rows), use
+`Sum` or `Avg` on a number and `Min` or `Max` on a comparable value.
+Remove any conflicting `HeaderTemplate`. For `Searchable`, bind a direct
+string property and supply `Search` on the grid. For
+[`tx:Form.IsDirty`](Forms.md#track-unsaved-input), use a typed two-way binding
+to a writable, non-nullable Boolean property on the view model.
 
 Use exactly one Boolean dependency property per
 [`tx:When`](SimpleXaml.md#write-a-compact-style-or-control-template).

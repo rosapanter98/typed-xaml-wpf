@@ -17,6 +17,7 @@
     <PackageTags>wpf;xaml;mvvm;typed-bindings;migration;dotnet-tool</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/rosapanter98/typed-xaml-wpf</PackageProjectUrl>
+    <PackageReleaseNotes>Changelog: $(PackageProjectUrl)/blob/v$(Version)/CHANGELOG.md</PackageReleaseNotes>
     <RepositoryUrl>https://github.com/rosapanter98/typed-xaml-wpf</RepositoryUrl>
   </PropertyGroup>
 

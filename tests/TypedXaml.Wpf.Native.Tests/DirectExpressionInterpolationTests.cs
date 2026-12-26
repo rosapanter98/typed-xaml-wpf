@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Threading;
@@ -77,7 +78,6 @@ public sealed class DirectExpressionInterpolationTests
         Assert.Contains("case \"FirstName\":", fixture.Result.GeneratedSource);
         Assert.Contains("case \"LastName\":", fixture.Result.GeneratedSource);
         Assert.Contains("case \"Count\":", fixture.Result.GeneratedSource);
-        Assert.DoesNotContain("LanguageObserver", fixture.Result.GeneratedSource);
 
         RunOnSta(() =>
         {
@@ -120,6 +120,53 @@ public sealed class DirectExpressionInterpolationTests
     }
 
     [Fact]
+    public void String_and_unsigned_integer_interpolation_does_not_watch_language()
+    {
+        var fixture = PrepareDirect("""
+            <TextBlock Text='{= $"{FirstName} {LastName} ({(uint)Count})"}' />
+            """);
+        fixture.AssertSuccess(1);
+        Assert.Contains("__TxDirectBinder_", fixture.Result.PreparedXaml);
+        Assert.DoesNotContain("LanguageObserver", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void Signed_integer_text_and_interpolation_refresh_the_negative_sign_when_language_changes()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel Language="en-US">
+                <TextBlock x:Name="Plain" Text="{Bind Count}" />
+                <TextBlock x:Name="Expression" Text="{= Count}" />
+                <TextBlock x:Name="Label" Text='{= $"Count {Count}"}' />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.InterpolationVm", true)!)!;
+            vm.Count = -3;
+            view.DataContext = vm;
+            var plain = (TextBlock)view.FindName("Plain");
+            var expression = (TextBlock)view.FindName("Expression");
+            var label = (TextBlock)view.FindName("Label");
+            Assert.False(BindingOperations.IsDataBound(label, TextBlock.TextProperty));
+            void Check(int value)
+            {
+                var expected = value.ToString(label.Language.GetSpecificCulture());
+                Assert.Equal((expected, expected, "Count " + expected), (plain.Text, expression.Text, label.Text));
+            }
+
+            Check(-3);
+            ((FrameworkElement)view.Content).Language = XmlLanguage.GetLanguage("nb-NO");
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Check(-3);
+            vm.Count = -12;
+            Check(-12);
+        });
+    }
+
+    [Fact]
     public void Direct_culture_sensitive_interpolated_strings_respect_Language_and_update_live()
     {
         var fixture = PrepareDirect("""
@@ -129,10 +176,11 @@ public sealed class DirectExpressionInterpolationTests
                 <TextBlock x:Name="PriceFormat" Text="{tx:Format '{Price:N2} kr'}" />
                 <TextBlock x:Name="ConditionalPrice" Text='{= IsDiscounted ? $"{Price:N2} kr" : "Free"}' />
                 <Label x:Name="PriceLabel" Content='{= $"{Price:N2} kr"}' />
+                <Label x:Name="MixedLabel" Content='{= IsDiscounted ? $"{Price:N2} kr" : (object)Count}' />
             </StackPanel>
             """);
 
-        fixture.AssertSuccess(5);
+        fixture.AssertSuccess(6);
         Assert.Contains("__TxDirectBinder_", fixture.Result.PreparedXaml);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
         Assert.DoesNotContain("MultiBinding", fixture.Result.GeneratedSource);
@@ -161,12 +209,14 @@ public sealed class DirectExpressionInterpolationTests
                 var priceFormat = (TextBlock)view.FindName("PriceFormat")!;
                 var conditionalPrice = (TextBlock)view.FindName("ConditionalPrice")!;
                 var priceLabel = (Label)view.FindName("PriceLabel")!;
+                var mixedLabel = (Label)view.FindName("MixedLabel")!;
 
                 Assert.Equal("1,234.50 kr", priceDouble.Text);
                 Assert.Equal("1,234.50 kr", priceSingle.Text);
                 Assert.Equal("1,234.50 kr", priceFormat.Text);
                 Assert.Equal("1,234.50 kr", conditionalPrice.Text);
                 Assert.Equal("1,234.50 kr", priceLabel.Content);
+                Assert.Equal("1,234.50 kr", mixedLabel.Content);
 
                 vm.Price = 9876.54m;
                 Assert.Equal("9,876.54 kr", priceDouble.Text);
@@ -182,9 +232,11 @@ public sealed class DirectExpressionInterpolationTests
                 Assert.Equal("9.876,54 kr", priceFormat.Text);
                 Assert.Equal("9.876,54 kr", conditionalPrice.Text);
                 Assert.Equal("9.876,54 kr", priceLabel.Content);
+                Assert.Equal("9.876,54 kr", mixedLabel.Content);
 
                 vm.IsDiscounted = false;
                 Assert.Equal("Free", conditionalPrice.Text);
+                Assert.Equal(3, Assert.IsType<int>(mixedLabel.Content));
 
                 vm.IsDiscounted = true;
                 vm.Price = 1000.25m;

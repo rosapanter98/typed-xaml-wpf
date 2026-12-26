@@ -31,7 +31,10 @@ $packages = Join-Path $run 'packages'
 $temp = Join-Path $run 'tmp'
 $source = Join-Path $run 'source'
 New-Item -ItemType Directory -Path $packages,$temp,$source | Out-Null
-foreach ($file in 'NativeFrameworkSmoke.csproj','Program.cs','Editor.xaml') {
+$fixtureFiles = @('NativeFrameworkSmoke.csproj','Program.cs','Editor.xaml')
+$checkNumbers = [version]($version.Split('-')[0]) -ge [version]'3.5.0'
+if ($checkNumbers) { $fixtureFiles += 'NumberEditor.xaml','NumberEditor.xaml.cs' }
+foreach ($file in $fixtureFiles) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../tests/NativeFrameworkSmoke/$file") -Destination $source
 }
 $sdkPolicy = if ($SdkVersion) {
@@ -105,15 +108,18 @@ try {
     $bin = Join-Path $source 'bin/Release/net481'
     $dlls = @(Get-ChildItem -LiteralPath $bin -Filter '*.dll' -File -Recurse)
     if ($dlls.Count) { throw "Unexpected runtime DLLs in the net481 application: $($dlls.Name -join ', ')" }
-    $runtime = & (Join-Path $bin 'NativeFrameworkSmoke.exe')
-    if ($LASTEXITCODE -or $runtime -cne 'Detached net481 binding and guarded async save passed.') {
-        throw 'The net481 binding and command checks failed.'
+    $runtime = @(& (Join-Path $bin 'NativeFrameworkSmoke.exe'))
+    $expected = 'Detached net481 binding and guarded async save passed.'
+    if ($checkNumbers) { $expected = "Formatted net481 numeric edits passed.`n$expected" }
+    if ($LASTEXITCODE -or ($runtime -join "`n") -cne $expected) {
+        throw 'The net481 runtime checks failed or returned incomplete results.'
     }
 
     [pscustomobject]@{
         Passed = $true; PackageId = $verified.PackageId; PackageVersion = $version; PackageSHA256 = $verified.PackageSHA256
         DesktopDesignTime = $editor
-        SdkVersion = $sdk; TargetFramework = 'net481'; RuntimeDlls = $dlls.Count; Runtime = $runtime
+        SdkVersion = $sdk; TargetFramework = 'net481'; RuntimeDlls = $dlls.Count; Runtime = $runtime[-1]
+        FormattedNumericEditing = $checkNumbers
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'result.json')
     Write-Host $runtime
 } finally {

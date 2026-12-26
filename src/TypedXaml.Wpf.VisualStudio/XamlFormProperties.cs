@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using System.Xml.Linq;
@@ -14,6 +15,8 @@ namespace TypedXaml.Wpf.VisualStudio;
 
 internal static class XamlFormProperties
 {
+    private const string Grid35Capability = "_TypedXamlSupportsGrid35";
+
     // A newer VSIX may serve projects that use different versions of the compiler.
     // The owner matters: TextBox.Label predates ComboBox.Label and DatePicker.Label.
     internal static bool IsColumnOption(string name) =>
@@ -24,8 +27,8 @@ internal static class XamlFormProperties
         var capability = property switch
         {
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
-            "Column.Summary" or "Form.IsDirty" => "_TypedXamlSupportsGrid35",
-            "Column.Sort" or "Column.Searchable" or "Column.Filter" or "Column.ClipboardContentBinding" or "DataGrid.ShowValidation" or "DataGrid.RememberLayout" => "_TypedXamlSupportsGrid34",
+            "Column.Summary" or "Column.ClipboardContentBinding" or "Form.IsDirty" => Grid35Capability,
+            "Column.Sort" or "Column.Searchable" or "Column.Filter" or "DataGrid.ShowValidation" or "DataGrid.RememberLayout" => "_TypedXamlSupportsGrid34",
             "Column.Editable" => "_TypedXamlSupportsEditableColumns",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
             "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "WrapPanel.Spacing" or "TextBox.Label" or
@@ -44,7 +47,18 @@ internal static class XamlFormProperties
             project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, capability);
     }
 
-    private static string? Description(string? property, bool grid34 = false) => property switch
+    internal static bool SupportsGrid35(Project project) => WpfNativeDesignTimeOptions.IsTrue(
+        project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, Grid35Capability);
+
+    internal static Func<string, string?> ColumnDescriptions(Project[] projects)
+    {
+        // A linked view must be editable in every owning project.
+        var grid34 = projects.All(project => Supports(project, "Column.Sort"));
+        var grid35 = projects.All(SupportsGrid35);
+        return name => name is "Editable" or "Format" ? Description("Column." + name, grid34, grid35) : null;
+    }
+
+    private static string? Description(string? property, bool grid34 = false, bool grid35 = false) => property switch
     {
         "ButtonStyle.Variant" => "Choose Secondary, Primary, Danger, Success or Ghost. An explicit button style takes precedence.",
         "ButtonStyle.Size" => "Choose Small, Normal or Large. Each size follows the current theme density.",
@@ -75,11 +89,13 @@ internal static class XamlFormProperties
         "DataGrid.RememberLayout" => "Save column widths, order and visibility under a stable key unique to this grid.",
         "Column.Sort" => "Initial sort direction, Ascending or Descending. Multiple columns sort in declaration order.",
         "Column.Searchable" => "Include this string column in the grid’s Search. Omit SearchMembers on the grid.",
+        "Column.Filter" when !grid35 => "Bind a string on the grid view model to filter this direct text column. A row must match every active filter.",
         "Column.Filter" => "Bind a value on the grid view model to filter this string, enum, Boolean, scalar, or key-backed lookup column. A row must match every active filter.",
-        "Column.ClipboardContentBinding" => "Override the binding used when copying cells from this column to the clipboard. Lookup and Format columns copy displayed or formatted text automatically.",
-        "Column.Summary" => "Display a live column aggregate below the header: Count, Sum, Avg, Average, Min, or Max. Formats with Format and cannot be combined with HeaderTemplate.",
-        "Form.IsDirty" => "Automatically track whether any input inside this form differs from its initial snapshot. Bind to a writable Boolean property; setting it back to false resets the baseline.",
+        "Column.ClipboardContentBinding" => "Override the binding used when copying cells from this column to the clipboard. Bound lookups copy the displayed label. Formatted columns copy the displayed text.",
+        "Column.Summary" => "Show Count, Sum, Avg, Average, Min or Max below the header. Count ignores Format. Omit HeaderTemplate to use a summary.",
+        "Form.IsDirty" => "Track unsaved input in this container. Bind to a writable Boolean property. Set it back to false after saving to accept the current values.",
         "Column.Editable" when !grid34 => "Set True to edit a writable string, number or Boolean property on the row. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
+        "Column.Editable" when grid35 => "Infer an editor for a writable row path, including enums, dates and times. Use Format on numbers, dates and times. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Editable" => "Infer an editor for a writable row path, including enums, dates and times. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Lookup" when !grid34 => "Use a collection from {StaticResource ...} as choices for a WPF combo box column. Editing is enabled by default.",
         "Column.Lookup" => "Choose items from the view model with {Bind Departments} or from {StaticResource ...}. Omit SelectedValuePath to store whole items.",
@@ -87,7 +103,8 @@ internal static class XamlFormProperties
         "Column.DisplayMemberPath" => "Show this property path on each Lookup item.",
         "Column.SelectedValuePath" => "Store this property of the selected Lookup item in the row. Omit to bind the whole item.",
         "Column.Format" when !grid34 => "Apply a .NET format such as N2 or yyyy-MM-dd to a read-only text column.",
-        "Column.Format" => "Apply a .NET display format such as N2 or yyyy-MM-dd. The editor uses the underlying value.",
+        "Column.Format" when grid35 => "Apply a .NET display format such as N2 or yyyy-MM-dd to read-only text or editable numbers, dates and times. The editor uses the underlying value.",
+        "Column.Format" => "Apply a .NET display format to read-only text or editable dates and times. The editor uses the underlying value.",
         "Items.Filter" => "Show rows whose Boolean property is true and which also match the search.",
         "Items.Loading" => "Display the loading state while this Boolean value is true.",
         "Items.LoadingText" => "Customize the message shown while Loading is true.",
@@ -134,17 +151,40 @@ internal static class XamlFormProperties
         return name is "Spacing" or "EmptyText" || IsColumnOption(name) || WpfImplicitPropertyAliases.OptionalNames.Contains(name) || Description(canonical) is not null ? TextSpan.FromBounds(start, end) : null;
     }
 
+    internal static XAttribute? AttributeAt(XamlFileInput input, Compilation compilation, GeneratorOptions options, int start)
+    {
+        var prefixes = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes;
+        if (WpfBindingMigrationEdits.TryRead(input.Text, prefixes) is not { } xml) return null;
+        var point = SourceText.From(input.Text).Lines.GetLinePosition(start);
+        return xml.Root.DescendantsAndSelf().Attributes().FirstOrDefault(a =>
+            WpfBindingMigrationEdits.Position(a) == (point.Line + 1, point.Character + 1));
+    }
+
     internal static (TextSpan Span, string Content)? Hover(Project project, XamlFileInput input,
         Compilation compilation, GeneratorOptions options, int position, CancellationToken token)
     {
         if (PropertySpan(input.Text, position) is not { } span) return null;
-        var prefixes = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes;
-        if (WpfBindingMigrationEdits.TryRead(input.Text, prefixes) is not { } xml) return null;
-        var point = SourceText.From(input.Text).Lines.GetLinePosition(span.Start);
-        var attribute = xml.Root.DescendantsAndSelf().Attributes().FirstOrDefault(a =>
-            WpfBindingMigrationEdits.Position(a) == (point.Line + 1, point.Character + 1));
+        var attribute = AttributeAt(input, compilation, options, span.Start);
         if (attribute?.Parent is not { } element) return null;
         var name = attribute.Name;
+        // Form.IsDirty only has an attached spelling. There is no compact alias to probe.
+        if (name == XName.Get("Form.IsDirty", WpfXmlNamespaces.TypedXaml))
+        {
+            if (!Supports(project, name.LocalName)) return null;
+            var parser = WpfFrameworkProfile.Instance.CreateNativeParser(compilation, options);
+            if (parser.Parse(input).Document is not { IsClassBacked: true } document) return null;
+            var context = new BindingContext(document, compilation, XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation),
+                ImmutableArray.CreateBuilder<DiagnosticInfo>(), options.StrictMode, options.CSharpExpressionsEnabled,
+                options.ImplicitCSharpExpressionsEnabled);
+            if (TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, element.Name.LocalName,
+                    ImmutableArray<string>.Empty, context) is not { } host) return null;
+            bool Is(string ns, string type) => WpfKnownTypeResolver.TryResolveControl(ns, type, compilation, out var expected)
+                && expected is not null && TypeMemberFinder.IsSameOrDerivedFrom(host, expected);
+            return WpfExpressionBinding.IsFormContainer(host, compilation) ||
+                   Is("System.Windows.Controls", "ScrollViewer") || Is("System.Windows.Controls", "UserControl") ||
+                   Is("System.Windows", "Window")
+                ? (span, "tx:Form.IsDirty" + Environment.NewLine + Description(name.LocalName)) : null;
+        }
         if (WpfNativeInlineStateSetters.TryParseStateAttribute(name.NamespaceName, name.LocalName,
                 XamlBindingQuickFixProvider.UsesImplicitProperties(project),
                 out var stateName, out var triggerProp, out var triggerVal, out var targetProp))
@@ -167,7 +207,8 @@ internal static class XamlFormProperties
             ? WpfImplicitPropertyAliases.OptionalControlProperty(alias, element.Name.LocalName) : null;
         var canonical = optional ?? (columnOption ? "Column." + alias : WpfImplicitPropertyAliases.GetCanonicalName(alias, element.Name.LocalName));
         var grid34 = (columnOption || element.Name.LocalName == "DataGrid") && Supports(project, "Column.Sort");
-        if (qualified && canonical != name.LocalName || Description(canonical, grid34) is not { } description ||
+        var grid35 = columnOption && SupportsGrid35(project);
+        if (qualified && canonical != name.LocalName || Description(canonical, grid34, grid35) is not { } description ||
             !Supports(project, canonical)) return null;
         if (!grid34)
         {
@@ -210,7 +251,8 @@ internal static class XamlFormProperties
         // Probe the compact spelling to verify the receiver, scope and shadowing.
         var probe = qualified ? input with { Text = input.Text.Remove(span.Start, span.Length).Insert(span.Start, alias) } : input;
         var members = WpfBindingMemberCompletion.Find(probe, compilation, options, false, span.Start + alias.Length, token,
-            implicitProperties: implicitProperties, attributeName: true, implicitExtensions: implicitExtensions);
+            implicitProperties: implicitProperties, attributeName: true, implicitExtensions: implicitExtensions,
+            supportsGrid35: grid35);
         return members is not null && members.Members.Contains(alias)
             ? (span, (columnOption ? canonical : prefix + ":" + canonical) + Environment.NewLine + description) : null;
     }

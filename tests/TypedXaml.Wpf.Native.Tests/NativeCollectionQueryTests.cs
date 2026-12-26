@@ -354,6 +354,7 @@ public sealed class NativeCollectionQueryTests
                 public event PropertyChangedEventHandler? PropertyChanged;
                 private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
                 public ObservableCollection<TicketRow> Rows { get; } = new ObservableCollection<TicketRow>();
+                public string[] Titles { get; } = new[] { "Repair camera", "Return camera", "Clean lens" };
                 public ObservableCollection<DeptItem> Departments { get; } = new ObservableCollection<DeptItem>
                 {
                     new DeptItem { Id = 1, Name = "Engineering" },
@@ -379,6 +380,7 @@ public sealed class NativeCollectionQueryTests
                 public string? SelectedRegionCode { get => selectedRegionCode; set { selectedRegionCode = value; Raise(nameof(SelectedRegionCode)); } }
                 public Guid? SelectedTenantId { get => selectedTenantId; set { selectedTenantId = value; Raise(nameof(SelectedTenantId)); } }
                 public DeptItem? SelectedDepartment { get; set; }
+                public TicketsVm Filters => this;
             }
         }
         """;
@@ -386,6 +388,48 @@ public sealed class NativeCollectionQueryTests
     private static NativeFixture PrepareTyped(string body, bool compact = true) =>
         NativeTestSchema.Prepare(body, dataType: "local:TicketsVm", extraSource: TypedFilterModel,
             implicitProperties: compact, implicitExtensions: compact);
+
+    private static NativeFixture PrepareFilterSource(string? column, string path) =>
+        PrepareTyped(column is null
+            ? $"<ListBox ItemsSource='{{Bind Rows}}' SearchMembers='Title' Search='{{Bind {path}}}'/>"
+            : $"<DataGrid ItemsSource='{{Bind Rows}}'><Column Bind='{column}' Filter='{{Bind {path}}}'/></DataGrid>");
+
+    [Theory]
+    [InlineData("Status", "SelectedStatus", "RequiredStatus", "SelectedStatus")]
+    [InlineData("SecondaryStatus", "Filters.RequiredStatus", "RequiredStatus", "SelectedStatus")]
+    [InlineData("Count", "SelectedDepartmentId", "RequiredDepartmentId", "SelectedDepartmentId")]
+    [InlineData("IsApproved", "RequiredUrgent", "RequiredUrgent", "SelectedApproved", "SelectedUrgent")]
+    [InlineData("TenantId", "SelectedTenantId", "SelectedTenantId")]
+    [InlineData("Title", "TitleFilter", "Query", "SelectedRegionCode", "TitleFilter")]
+    [InlineData(null, "Filters.Query", "Query", "SelectedRegionCode", "TitleFilter")]
+    public void Filter_source_completion_accepts_only_compatible_view_model_properties(
+        string? column, string path, params string[] expected)
+    {
+        var fixture = PrepareFilterSource(column, path);
+        fixture.AssertSuccess(column is null ? 2 : 3);
+        var caret = fixture.Input.Text.IndexOf(path, StringComparison.Ordinal) + path.LastIndexOf('.') + 1;
+        var completion = WpfBindingMemberCompletion.Find(fixture.Input, fixture.Compilation, fixture.Options, false,
+            caret, TestContext.Current.CancellationToken, implicitProperties: true, attributeName: false, implicitExtensions: true);
+        Assert.NotNull(completion);
+        Assert.Equal(expected, completion.Members.ToArray());
+    }
+
+    [Theory]
+    [InlineData("Status", "Filters.SelectedStatu", "SelectedStatus")]
+    [InlineData("Status", "Filtes.SelectedStatus", "Filters")]
+    [InlineData("Status", "SelectedPriorty", null)]
+    [InlineData("Count", "SelectedLon", null)]
+    [InlineData(null, "Qury", "Query")]
+    [InlineData(null, "SelectedLon", null)]
+    public void Filter_source_typo_hints_check_the_leaf_type_and_preserve_intermediate_receivers(
+        string? column, string path, string? expected)
+    {
+        var fixture = PrepareFilterSource(column, path);
+        fixture.AssertFailure("TX0215");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, d => d.Id == "TX0215");
+        if (expected is null) Assert.DoesNotContain("Did you mean", diagnostic.Message, StringComparison.Ordinal);
+        else Assert.Contains($"Did you mean '{expected}'?", diagnostic.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Typed_enum_column_filters_update_clear_and_refilter_at_runtime()
@@ -474,6 +518,32 @@ public sealed class NativeCollectionQueryTests
             vm.SelectedUrgent = null;
             PumpDispatcher(20);
             Assert.Equal(["UrgentApproved", "UrgentUnset", "NormalRejected"], VisibleTitles(grid));
+        });
+    }
+
+    [Fact]
+    public void Typed_column_filter_matches_substrings_when_lookup_items_are_the_strings_themselves()
+    {
+        var fixture = PrepareTyped("""
+            <DataGrid ItemsSource="{Bind Rows}" CanUserAddRows="False">
+              <Column Bind="Title" Lookup="{Bind Titles}" Filter="{Bind TitleFilter}" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(4);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            dynamic vm = CreateTicketsVm(asm);
+            var open = Enum.Parse(asm.GetType("NativePrepareFixture.TicketStatus", true)!, "Open");
+            foreach (string title in vm.Titles) AddTicket(asm, vm, title, open);
+            view.DataContext = (object)vm;
+            vm.TitleFilter = "  CaMeRa  ";
+            PumpDispatcher(20);
+            Assert.Equal(["Repair camera", "Return camera"], VisibleTitles(grid));
+            vm.TitleFilter = "";
+            PumpDispatcher(20);
+            Assert.Equal(["Repair camera", "Return camera", "Clean lens"], VisibleTitles(grid));
         });
     }
 
@@ -633,6 +703,21 @@ public sealed class NativeCollectionQueryTests
             Assert.Equal(["Alpha"], VisibleTitles(textGrid));
             Assert.Equal(["Beta"], VisibleTitles(enumGrid));
         });
+    }
+
+    [Theory]
+    [InlineData("Count", "{Bind SelectedLong}", "int", "long?")]
+    [InlineData("Status", "{Bind SelectedPriority}", "TicketStatus", "PriorityLevel?")]
+    public void Typed_column_filter_mismatch_identifies_expected_and_actual_types_at_the_filter(
+        string column, string filter, string expected, string actual)
+    {
+        var fixture = PrepareTyped($"<DataGrid ItemsSource='{{Bind Rows}}'><Column Bind='{column}' Filter='{filter}'/></DataGrid>");
+        fixture.AssertFailure("TX0218");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, d => d.Id == "TX0218");
+        Assert.Contains(expected, diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains(actual, diagnostic.Message, StringComparison.Ordinal);
+        var span = fixture.Result.DiagnosticSpans[diagnostic];
+        Assert.Equal(filter, fixture.Input.Text.Substring(span.Start, span.Length));
     }
 
     [Theory]

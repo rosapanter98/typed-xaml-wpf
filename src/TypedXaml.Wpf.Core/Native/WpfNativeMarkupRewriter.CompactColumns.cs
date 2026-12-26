@@ -29,6 +29,22 @@ internal sealed partial class WpfNativeMarkupRewriter
         node.XmlTypeName == "Column" && (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) ||
             ImplicitProperties is not null && WpfNativeImplicitProperties.CanUseColumn(node, node.XmlNamespace, context));
 
+    private static void ReportColumnOption(BindingContext context, XamlPropertyAssignment option, string reason)
+    {
+        var diagnostic = new DiagnosticInfo("TX0218", $"Column {option.PropertyName} {reason}",
+            context.Document.FilePath, option.Line, option.Column, true);
+        context.Diagnostics.Add(diagnostic);
+        if (option.Value.Length > 0)
+            context.RecordAttributeValueSpan?.Invoke(diagnostic, option, new TextSpan(0, option.Value.Length));
+    }
+
+    private static void OfferColumnValues(WpfNativePathQuery query, params string[] values)
+    {
+        foreach (var value in values)
+            if (value.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
+                query.Members!.Add(value);
+    }
+
     internal void QueueCompactColumn(XamlObjectNode grid, INamedTypeSymbol? gridType, XamlObjectNode column,
         XamlPropertyElement? container, INamedTypeSymbol? rowType, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
@@ -77,10 +93,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         {
             if (flag.Condition is not null || !bool.TryParse(flag.Value, out var value))
             {
-                var diagnostic = new DiagnosticInfo("TX0218", $"Column {flag.PropertyName} requires a literal True or False.",
-                    context.Document.FilePath, flag.Line, flag.Column, true);
-                context.Diagnostics.Add(diagnostic);
-                context.RecordAttributeValueSpan?.Invoke(diagnostic, flag, new TextSpan(0, flag.Value.Length));
+                ReportColumnOption(context, flag, "requires a literal True or False.");
                 return;
             }
             isReadOnly = editable is null ? value : !value;
@@ -105,8 +118,6 @@ internal sealed partial class WpfNativeMarkupRewriter
             {
                 var pathOption = column.PropertyAssignments.FirstOrDefault(p => p is { XmlNamespace.Length: 0, PropertyName: "Bind" });
                 var member = pathOption is null ? null : TypeMemberFinder.FindProperty(rowType, pathOption.Value.Trim());
-                if (!grid.PropertyAssignments.Any(p => p.PropertyName is "Items.SortBy" or "SortBy") &&
-                    (member is null || AcceptsSort(member.Type) || lookup && Has("DisplayMemberPath"))) Offer("Sort");
                 if (member?.Type.SpecialType == SpecialType.System_String && !(lookup && Has("SelectedValuePath")))
                 {
                     if (!grid.PropertyAssignments.Any(p => p.PropertyName is "Items.SearchMembers" or "SearchMembers"))
@@ -159,9 +170,10 @@ internal sealed partial class WpfNativeMarkupRewriter
             Fail("Editor requires an editable column without Lookup.");
             return;
         }
-        if ((lookup || editor) && Has("Format"))
+        var formatOption = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "Format" && p.XmlNamespace.Length == 0);
+        if ((lookup || editor) && formatOption is not null)
         {
-            Fail("Format cannot be combined with Lookup or Editor.");
+            ReportColumnOption(context, formatOption, "cannot be combined with Lookup or Editor.");
             return;
         }
         if (editor)
@@ -185,7 +197,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         var format = element.Attribute("Format")?.Value;
         if (format is not null && (string.IsNullOrWhiteSpace(format) || format.IndexOfAny(['{', '}']) >= 0))
         {
-            Fail("Format requires a literal .NET format such as N2 or yyyy-MM-dd without braces.");
+            ReportColumnOption(context, formatOption!, "requires a literal .NET format such as N2 or yyyy-MM-dd without braces.");
             return;
         }
         var path = bind.Value.Trim();
@@ -205,33 +217,43 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
         try
         {
-            var edit = isReadOnly ? ColumnEdit.None : lookup ? ColumnEdit.Lookup :
+            // Suggest Editable on a formatted property only when it has a usable setter.
+            var edit = formatProbe is not null && format is not null ? ColumnEdit.Standard :
+                isReadOnly ? ColumnEdit.None : lookup ? ColumnEdit.Lookup :
                 editor ? ColumnEdit.Template : ColumnEdit.Standard;
-            if (!WpfCompiledBinding.TryBindColumn(bind, path, span, context.WithDataType(rowType),
-                    edit, out var type, out var expression, format))
+            var bound = WpfCompiledBinding.TryBindColumn(bind, path, span, context.WithDataType(rowType),
+                edit, out var type, out var expression, format);
+            if (context.NativePathQuery is { ProbeMember: { } summaryMarker, Members: not null } summaryQuery &&
+                summaryAssignment?.Value.Trim() == summaryMarker)
+            {
+                OfferSummaryValues(summaryQuery, bound ? type : null);
                 return;
+            }
+            if (!bound) return;
             if (lookup && !TryPrepareLookupColumn(column, element, type, context, bindings, Fail)) return;
             var value = WpfExpressionPaths.UnwrapNullable(type);
             var check = value.SpecialType == SpecialType.System_Boolean;
             var nullable = check && type.SpecialType != SpecialType.System_Boolean;
             var temporal = WpfCompiledBinding.IsTemporalColumn(value);
+            var numeric = WpfCompiledBinding.IsNumericColumn(value);
             if (formatProbe is not null)
             {
+                var canEditFormatted = temporal || (numeric && context.NativePathQuery!.SupportsGrid35);
                 if (format is not null)
                 {
-                    if (temporal) context.NativePathQuery!.Members!.Add("Editable");
+                    if (canEditFormatted) context.NativePathQuery!.Members!.Add("Editable");
                 }
-                else if (!check && (isReadOnly || temporal)) context.NativePathQuery!.Members!.Add("Format");
+                else if (!check && (isReadOnly || canEditFormatted)) context.NativePathQuery!.Members!.Add("Format");
                 return;
             }
             if (check && format is not null)
             {
-                Fail("Format cannot be used with a Boolean checkbox column.");
+                ReportColumnOption(context, formatOption!, "cannot be used with a Boolean checkbox column.");
                 return;
             }
-            if (!isReadOnly && !temporal && format is not null)
+            if (!isReadOnly && !temporal && !numeric && format is not null)
             {
-                Fail("Format requires a read-only text column or an editable date or time.");
+                ReportColumnOption(context, formatOption!, $"requires a read-only text column or an editable number, date or time. Remove Format to edit '{path}' ({type.ToDisplayString()}).");
                 return;
             }
             if (summaryKind is { } resolvedSummary &&
@@ -244,7 +266,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             {
                 if (clipboard.Condition is not null)
                 {
-                    Fail("ClipboardContentBinding cannot be conditional.");
+                    ReportColumnOption(context, clipboard, "cannot be conditional.");
                     return;
                 }
                 var clipboardContext = context.WithXmlNamespaces(column.XmlNamespaces);
@@ -289,9 +311,12 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
                 else
                 {
-                    if (WpfExpressionOptions.ContainsMarker(clipboard.Value, clipboardContext))
+                    var valueText = clipboard.Value.TrimStart();
+                    if (!valueText.StartsWith("{", StringComparison.Ordinal) ||
+                        valueText.StartsWith("{}", StringComparison.Ordinal) ||
+                        WpfExpressionOptions.ContainsMarker(clipboard.Value, clipboardContext))
                     {
-                        Fail("ClipboardContentBinding only supports {Bind ...} or standard WPF bindings.");
+                        ReportColumnOption(context, clipboard, "requires a binding. Use {tx:Bind Name} or {Binding Name} to copy a row property.");
                         return;
                     }
                     if (!IsDesignerPreview && element.Attribute("ClipboardContentBinding") is { } clipboardAttribute)
@@ -308,7 +333,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             var nonFlagsEnum = value.TypeKind == TypeKind.Enum &&
                 !value.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute");
-            var automatic = edit == ColumnEdit.Standard && !IsDesignerPreview && (temporal || nonFlagsEnum);
+            var automatic = edit == ColumnEdit.Standard && !IsDesignerPreview &&
+                (temporal || nonFlagsEnum || numeric && format is not null);
             if (automatic) PrepareColumnEditor(element, type, context);
             var targetName = editor ? "Text" : automatic && nonFlagsEnum ? "SelectedItemBinding" :
                 !lookup ? "Binding" : Has("SelectedValuePath") ? "SelectedValueBinding" : "SelectedItemBinding";
@@ -345,6 +371,41 @@ internal sealed partial class WpfNativeMarkupRewriter
         return text.ToString();
     }
 
+    // Keep the cell, selection border and editor hit area at full row height.
+    // Only the generated single-line content needs vertical alignment.
+    private static class TextDisplay
+    {
+        private static readonly XElement Style = XElement.Parse("""
+            <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}"
+                xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Setter Property="VerticalAlignment" Value="Center"/>
+            </Style>
+            """);
+
+        // Keep namespace declarations on the style object. The WPF XAML
+        // reader expects a plain property element around it.
+        internal static XElement CreateElementStyle() =>
+            new(XName.Get("DataGridTextColumn.ElementStyle", WpfXmlNamespaces.Presentation), new XElement(Style));
+    }
+
+    private static void CenterChoiceContent(XElement column, string property)
+    {
+        XNamespace wpf = WpfXmlNamespaces.Presentation;
+        var styleProperty = wpf + ("DataGridComboBoxColumn." + property);
+        var style = column.Element(styleProperty)?.Element(wpf + "Style");
+        if (style is null)
+        {
+            style = new XElement(wpf + "Style", new XAttribute("xmlns", wpf.NamespaceName),
+                new XAttribute(XNamespace.Xmlns + "x", WpfXmlNamespaces.Xaml),
+                new XAttribute("TargetType", "ComboBox"),
+                new XAttribute("BasedOn", "{x:Static DataGridComboBoxColumn.Default" + property + "}"));
+            column.Add(new XElement(styleProperty, style));
+        }
+        style.Add(new XElement(wpf + "Setter", new XAttribute("Property", "VerticalContentAlignment"),
+            new XAttribute("Value", "Center")));
+    }
+
     // A single-line text editor needs horizontal scrolling, but neither scrollbar.
     // Set deferred scrolling explicitly so WPF skips binding a thumb-drag option with no thumb.
     // Keep WPF's TextBox, theme, focus and validation. Only simplify its scrolling host.
@@ -377,6 +438,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         </Style.Triggers>
                     </Style>
                 </Style.Resources>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
             </Style>
             """);
     }
@@ -419,7 +481,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                 editor.Remove();
                 column.SetAttributeValue("CellEditingTemplate", editor.Value);
                 column.Add(new XElement(wpf + "DataGridTemplateColumn.CellTemplate",
-                    new XElement(wpf + "DataTemplate", new XElement(wpf + "TextBlock", target))));
+                    new XElement(wpf + "DataTemplate", new XElement(wpf + "TextBlock",
+                        new XAttribute("VerticalAlignment", "Center"), target))));
             }
             else if (IsDesignerPreview && format is not null)
             {
@@ -433,6 +496,16 @@ internal sealed partial class WpfNativeMarkupRewriter
                 column.Add(target);
                 if (!isReadOnly && !check && !IsDesignerPreview && !ApplyColumnEditor(column))
                     column.Add(new XElement(wpf + "DataGridTextColumn.EditingElementStyle", new XElement(TextEditor.Style)));
+            }
+            if (column.Name == wpf + "DataGridTextColumn" ||
+                columnEditors is not null && columnEditors.TryGetValue(column, out var generated) && generated.Choices is null)
+                column.Add(TextDisplay.CreateElementStyle());
+            else if (!check && editor is null)
+            {
+                // Resource lookups use the stock combo even in display mode.
+                // Bound lookups and enums have their own lightweight display label.
+                if (column.Name == wpf + "DataGridComboBoxColumn") CenterChoiceContent(column, "ElementStyle");
+                if (!isReadOnly) CenterChoiceContent(column, "EditingElementStyle");
             }
             if (nullable) column.SetAttributeValue("IsThreeState", "True");
             ApplyColumnSummary(column, grid);

@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Binding;
@@ -141,7 +142,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                 control == "DataGrid" ? WpfDataGridRowType.IsGrid(host, context) :
                 Is(control == "Window" ? "System.Windows" : "System.Windows.Controls", control)))
         {
-            Fail("requires a WPF " + (form || formDirty ? "form container" : control) + " in a class-backed view.");
+            Fail(formDirty
+                ? "requires a Panel, Border, GroupBox, ScrollViewer, UserControl or Window in a class-backed view."
+                : "requires a WPF " + (form ? "form container" : control) + " in a class-backed view.");
             return;
         }
 
@@ -330,12 +333,13 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (!parser.TryParseMarkupExtension(value, out var dirtyMarkup) ||
                     !WpfCompiledBinding.IsDirectMarker(value, context))
                 {
-                    Fail("requires a {Bind <boolProperty>} binding to a writable Boolean property.");
+                    InvalidDirty("requires a typed binding to a writable Boolean property, for example {tx:Bind IsDirty}.");
                     return;
                 }
-                if (dirtyMarkup.NamedArguments.Keys.Any(key => key is not ("Mode" or "Path")))
+                var unsupported = dirtyMarkup.Arguments.FirstOrDefault(a => a.IsNamed && a.Name is not ("Mode" or "Path")).Name;
+                if (unsupported != null)
                 {
-                    Fail("expects a direct property path targeting a writable Boolean property.");
+                    InvalidDirty($"does not support '{unsupported}'. Specify a property path and optionally Mode=TwoWay.", unsupported);
                     return;
                 }
                 if (dirtyMarkup.NamedArguments.TryGetValue("Mode", out var dirtyMode))
@@ -343,7 +347,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     var mode = XamlQuotedValueSemantics.TrimAndUnquote(dirtyMode).Trim();
                     if (mode is not ("TwoWay" or "Default"))
                     {
-                        Fail("requires a TwoWay binding to a writable Boolean property.");
+                        InvalidDirty("writes the dirty state back to the model. Omit Mode or use Mode=TwoWay.", mode);
                         return;
                     }
                 }
@@ -371,7 +375,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
                 if (boundDirty.Type.SpecialType != SpecialType.System_Boolean)
                 {
-                    Fail("requires a writable Boolean property.");
+                    var path = dirtyMarkup.Arguments.First(a => !a.IsNamed || a.Name == "Path").Value;
+                    InvalidDirty($"requires a writable Boolean property. '{path}' has type '{boundDirty.Type.ToDisplayString()}'.", path);
                     return;
                 }
                 bindings.Add(new ResolvedPropertyAssignment("IsDirty", dirtyExpression, null, null,
@@ -418,6 +423,22 @@ internal sealed partial class WpfNativeMarkupRewriter
             !string.IsNullOrWhiteSpace(markup.Arguments[0].Value);
 
         void Fail(string reason) => Report(context, assignment.Line, assignment.Column, "tx:" + name + " " + reason);
+
+        void InvalidDirty(string reason, string? token = null)
+        {
+            var diagnostic = new DiagnosticInfo("TX0218", "tx:" + FormIsDirty + " " + reason,
+                context.Document.FilePath, assignment.Line, assignment.Column, true);
+            context.Diagnostics.Add(diagnostic);
+            if (assignment.Value.Length == 0) return;
+            var span = new TextSpan(0, assignment.Value.Length);
+            if (!string.IsNullOrEmpty(token))
+            {
+                var offset = assignment.Value.IndexOf(token!, System.StringComparison.Ordinal);
+                if (offset >= 0 && offset == assignment.Value.LastIndexOf(token!, System.StringComparison.Ordinal))
+                    span = new TextSpan(offset, token!.Length);
+            }
+            context.RecordAttributeValueSpan?.Invoke(diagnostic, assignment, span);
+        }
     }
 
     internal string? RewriteMenuContext(XamlObjectNode node, XamlPropertyAssignment assignment,

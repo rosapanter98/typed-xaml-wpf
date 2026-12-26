@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -241,6 +242,168 @@ public sealed partial class DirectBindingTests
     }
 
     [Fact]
+    public void NativeLookupColumn_tracks_implicit_display_text_and_rekeys_during_an_edit_in_checked_builds()
+    {
+        var fixture = PrepareLookup("""
+            <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id"/>
+            """);
+        fixture.AssertSuccess(3);
+        fixture = fixture with
+        {
+            Compilation = fixture.Compilation.WithOptions(fixture.Compilation.Options.WithOverflowChecks(true))
+        };
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var column = grid.Columns[0];
+            dynamic model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.DirectoryModel", true)!)!;
+            dynamic row = model.Rows[0];
+            view.DataContext = (object)model;
+            using var host = new HwndSource(new HwndSourceParameters("ImplicitLabel") { WindowStyle = 0, Width = 460, Height = 180 })
+                { RootVisual = view };
+            view.Measure(new Size(460, 180));
+            view.Arrange(new Rect(0, 0, 460, 180));
+            Pump();
+            var label = Assert.IsAssignableFrom<TextBlock>(column.GetCellContent((object)row));
+            Assert.Equal("Finance", label.Text);
+            model.Departments[0].Rename("Accounts");
+            Pump();
+            Assert.Equal("Accounts", label.Text);
+            Assert.Equal("Accounts", column.OnCopyingCellClipboardContent((object)row));
+
+            row.DepartmentId = 3;
+            grid.CurrentCell = new DataGridCellInfo((object)row, column);
+            Pump();
+            Assert.True(grid.BeginEdit());
+            Pump();
+            var editor = Assert.IsAssignableFrom<ComboBox>(column.GetCellContent((object)row));
+            Assert.Equal(-1, editor.SelectedIndex);
+            model.Departments[0].Rekey(3);
+            Pump();
+            Assert.Equal(0, editor.SelectedIndex);
+            Assert.Equal(3, (int?)row.DepartmentId);
+            editor.SetCurrentValue(Selector.SelectedIndexProperty, 1);
+            model.Departments[0].Rekey(4);
+            Pump();
+            Assert.Equal(1, editor.SelectedIndex);
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal(2, (int?)row.DepartmentId);
+
+            void Pump()
+            {
+                view.UpdateLayout();
+                Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            }
+        });
+    }
+
+    [Fact]
+    public void NativeLookupColumn_restores_pending_key_after_rekey_unless_a_newer_selection_replaces_it()
+    {
+        var fixture = PrepareLookup("""
+            <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"/>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var column = grid.Columns[0];
+            dynamic model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.DirectoryModel", true)!)!;
+            dynamic row = model.Rows[0];
+            model.Add(3, "Replacement");
+            model.Add(4, "Newer selection");
+            view.DataContext = (object)model;
+            using var host = new HwndSource(new HwndSourceParameters("PendingKey") { WindowStyle = 0, Width = 460, Height = 180 })
+                { RootVisual = view };
+            view.Measure(new Size(460, 180));
+            view.Arrange(new Rect(0, 0, 460, 180));
+            grid.CurrentCell = new DataGridCellInfo((object)row, column);
+            Pump();
+
+            var editor = SelectAndRemove(1);
+            model.Departments[1].Rekey(2);
+            Pump();
+            Assert.Same((object)model.Departments[1], editor.SelectedItem);
+            Assert.Equal(1, (int?)row.DepartmentId);
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal(2, (int?)row.DepartmentId);
+            Pump();
+
+            model.Add(5, "Later replacement");
+            editor = SelectAndRemove(0);
+            editor.SetCurrentValue(Selector.SelectedIndexProperty, 1);
+            model.Departments[2].Rekey(1);
+            Pump();
+            Assert.Equal(4, editor.SelectedValue);
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal(4, (int?)row.DepartmentId);
+            Pump();
+
+            // Even a swap that leaves every displayed label unchanged must move the selection.
+            model.Departments[0].Rename("Shared name");
+            model.Departments[2].Rename("Shared name");
+            Pump();
+            editor = Select(0);
+            model.Departments[0].Rekey(1);
+            model.Departments[2].Rekey(2);
+            Pump();
+            Assert.Same((object)model.Departments[2], editor.SelectedItem);
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal(2, (int?)row.DepartmentId);
+            Pump();
+
+            // The edited key can be absent for a complete refresh before another item takes it.
+            editor = Select(0);
+            model.Departments[0].Rekey(5);
+            Pump();
+            Assert.Equal(2, editor.SelectedValue);
+            Assert.Equal(2, (int?)row.DepartmentId);
+            // The fallback item itself can take the pending key, keeping SelectedItem unchanged.
+            model.Departments[2].Rekey(1);
+            Pump();
+            Assert.Same((object)model.Departments[2], editor.SelectedItem);
+            Assert.Equal(1, editor.SelectedValue);
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal(1, (int?)row.DepartmentId);
+            Pump();
+
+            // A duplicate key does not invalidate a user's choice of the second item.
+            model.Add(4, "Second match");
+            editor = Select(3);
+            model.Departments[0].Rename("Changed elsewhere");
+            Pump();
+            Assert.Same((object)model.Departments[3], editor.SelectedItem);
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal(4, (int?)row.DepartmentId);
+
+            ComboBox Select(int index)
+            {
+                Assert.True(grid.BeginEdit());
+                Pump();
+                var box = Assert.IsAssignableFrom<ComboBox>(column.GetCellContent((object)row));
+                box.SetCurrentValue(Selector.SelectedIndexProperty, index);
+                return box;
+            }
+
+            ComboBox SelectAndRemove(int index)
+            {
+                var box = Select(index);
+                model.Departments.RemoveAt(index);
+                Pump();
+                return box;
+            }
+
+            void Pump()
+            {
+                view.UpdateLayout();
+                Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            }
+        });
+    }
+
+    [Fact]
     public void NativeLookupColumn_refreshes_and_edits_without_display_selectors()
     {
         var fixture = PrepareLookup("""
@@ -354,6 +517,44 @@ public sealed partial class DirectBindingTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NativeLookupColumn_releases_removed_objects_while_the_column_survives(bool detach)
+    {
+        var fixture = PrepareLookup("""
+            <Column Bind="Department" Lookup="{Bind Departments}" DisplayMemberPath="Name"/>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var column = grid.Columns[0];
+            view.DataContext = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.DirectoryModel", true)!)!;
+            var retired = RemoveChoice(view.DataContext, grid, column, detach);
+            Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.False(retired.IsAlive, "A lookup retained a removed department until the next refresh.");
+            GC.KeepAlive(column);
+            GC.KeepAlive(view);
+        });
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference RemoveChoice(dynamic model, DataGrid grid, DataGridColumn column, bool detach)
+        {
+            dynamic row = model.Rows[0];
+            row.Department = model.Departments[0];
+            Assert.Equal("Finance", column.OnCopyingCellClipboardContent((object)row));
+            var retired = new WeakReference((object)model.Departments[1]);
+            if (detach) grid.Columns.Remove(column);
+            model.Departments.RemoveAt(1);
+            return retired;
+        }
+    }
+
     [Fact]
     public void NativeLookupColumn_emits_csharp9_compatible_code_for_all_34_grid_features()
     {
@@ -437,6 +638,12 @@ public sealed partial class DirectBindingTests
                 public int Id { get; private set; } = id;
                 public LabelNode? Node { get; private set; } = node;
                 public void SetNode(LabelNode? value) { Node = value; PropertyChanged?.Invoke(this, new(nameof(Node))); }
+                public DateTimeOffset LocalTime { get; private set; } = new(2028, 1, 1, 12, 0, 0, TimeSpan.Zero);
+                public void SetOffset(TimeSpan offset)
+                {
+                    LocalTime = LocalTime.ToOffset(offset);
+                    PropertyChanged?.Invoke(this, new(nameof(LocalTime)));
+                }
             }
             public sealed class ChoiceRow : INotifyPropertyChanged
             {
@@ -469,10 +676,11 @@ public sealed partial class DirectBindingTests
             <DataGrid ItemsSource="{Bind Rows}" CanUserAddRows="False" ShowValidation="True">
               <Column Bind="ChoiceId" Lookup="{Bind Path = Items, Mode=OneWay}" SelectedValuePath="Id" DisplayMemberPath="Node.Name"/>
               <Column Bind="ChoiceId" Lookup="{Bind Items}" SelectedValuePath="Id" DisplayMemberPath="Id" IsReadOnly="True"/>
+              <Column Bind="ChoiceId" Lookup="{Bind Items}" SelectedValuePath="Id" DisplayMemberPath="LocalTime" IsReadOnly="True"/>
             </DataGrid>
             """, dataType: "local:ChoiceModel", implicitProperties: true, implicitExtensions: true,
             extraSource: extra);
-        fixture.AssertSuccess(5);
+        fixture.AssertSuccess(7);
         RunOnSta(() =>
         {
             var (assembly, view) = LoadLiveView(fixture);
@@ -535,6 +743,12 @@ public sealed partial class DirectBindingTests
             Assert.Equal("Beta", Display(0));
             nodeA.Rename("Stale");
             Assert.Equal("Beta", Display(0));
+
+            // The same instant in a different offset must refresh its displayed clock.
+            var utcLabel = Display(2);
+            item1.SetOffset(TimeSpan.FromHours(2));
+            Assert.NotEqual(utcLabel, Display(2));
+            Assert.Equal(Display(2), grid.Columns[2].OnCopyingCellClipboardContent((object)row));
 
             // Detaching column from DataGrid clears bindings and stops listening; re-adding reconnects.
             var col0 = grid.Columns[0];
@@ -806,6 +1020,12 @@ public sealed partial class DirectBindingTests
             // Display cells show formatted text AND clipboard copies the formatted text (not raw numeric/temporal values).
             Assert.Equal("1,234.50", Display(0));
             Assert.Equal("1,234.50", Assert.IsType<string>(grid.Columns[0].OnCopyingCellClipboardContent((object)row)));
+            grid.Language = System.Windows.Markup.XmlLanguage.GetLanguage("de-DE");
+            Pump();
+            Assert.Equal("1.234,50", Display(0));
+            Assert.Equal("1.234,50", grid.Columns[0].OnCopyingCellClipboardContent((object)row));
+            grid.Language = System.Windows.Markup.XmlLanguage.GetLanguage("en-US");
+            Pump();
             Assert.Equal("42 kg", Display(1));
             Assert.Equal("42 kg", Assert.IsType<string>(grid.Columns[1].OnCopyingCellClipboardContent((object)row)));
             Assert.Equal("2026-03-15 14:30", Display(2));

@@ -209,8 +209,11 @@ With the shorter `string.Format(res:Strings.ItemsSummary, Count, Total)`,
 changing the thread culture takes effect on the next binding update.
 
 The culture depends on who formats the value. `{= Price}` returns a number, and WPF converts it with the element's
-`Language`, which is US English unless the app sets it. In `{= $"{Price}"}`, C# formats the number with the thread's
-current culture. Pass a culture to `string.Format`, or set `Language` at the window, if both appear in one view.
+`Language`, which is US English unless the app sets it. On the WPF expression path, C# formats
+`{= $"{Price}"}` with the thread's current culture. In 3.5,
+eligible [direct interpolations](Upgrade3.md#direct-formatting-in-35) follow the target's
+`Language` and refresh when it changes. Pass an explicit culture to `string.Format`
+when both paths must use the same culture.
 
 A malformed format string or a null array passed as the explicit `params` argument uses
 the binding fallback and reports [TX0401](Diagnostics.md#tx0401) when tracing
@@ -1297,7 +1300,8 @@ only while editing. A `bool` uses a native checkbox and a `bool?` uses a
 three-state checkbox. Supported numbers include integer types from 8 to 64
 bits, `float`, `double`, `decimal` and their nullable forms.
 
-In 3.3 bind a direct row property with a public getter and a public, non-init setter.
+Bind a row property with a public getter and a public, non-init setter.
+In 3.5 a nested path can reach the property through reference types.
 The compiler checks the property and lets WPF choose the binding direction
 for text cells. The display reads the value and the editor can write it back.
 Single-line editors keep the native `TextBox` and its scrolling support but
@@ -1307,7 +1311,10 @@ per-keystroke updates. The grid's own `IsReadOnly="True"` still prevents editing
 
 `IsReadOnly="False"` is equivalent to `Editable="True"`. Pick one literal
 flag. On 2.x, use `IsReadOnly="False"` with a string or non-nullable Boolean.
-Through 3.3, `Format` is for read-only text columns.
+Through 3.3, `Format` is for read-only text columns. In 3.5, use it on editable
+numbers, dates and times too. For example, `<Column Bind="Rate" Editable="True" Format="N2" />`
+displays and copies two decimal places and opens the editor at full precision.
+Generated single-line text is vertically centered by default.
 
 If you type `Bind="Borower"`, press `Ctrl+.` in Visual Studio to preview
 `Borrower`. The same [verified repairs](Migration.md#preview-and-verify-binding-repairs)
@@ -1318,9 +1325,9 @@ Version 2.8 adds [lookup lists and custom editing templates](Forms.md#edit-grid-
 to compact columns. Through 3.3 use a WPF column inside `DataGrid.Columns` for
 nested edits or a custom converter. On 1.8 use a native column for all edits.
 
-The [3.4 grid guide](GridEditing.md) shows how the development build infers
+The [3.5 grid guide](GridEditing.md) shows how the compiler infers
 enum and date editors, checks nested writes and lookup choices, filters rows,
-displays validation errors and remembers column layouts.
+summarizes the filtered rows, displays validation errors and remembers column layouts.
 
 #### Reduce weak-event allocations on .NET 11
 

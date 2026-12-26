@@ -16,6 +16,7 @@ internal sealed class WpfNativePathQuery
     internal ImmutableArray<WpfNativePathCorrection>.Builder? Corrections { get; init; }
     internal ImmutableArray<WpfBindingExplanation>.Builder? Explanations { get; init; }
     internal bool DirectTwoWayBindings { get; init; }
+    internal bool SupportsGrid35 { get; init; } = true;
     internal string? ProbeMember { get; init; }
     internal string Prefix { get; init; } = "";
     internal ImmutableSortedSet<string>.Builder? Members { get; init; }

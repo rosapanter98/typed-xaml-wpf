@@ -265,15 +265,22 @@ internal static partial class GridStress
         }).GetAwaiter().GetResult();
         dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
 
-        // WPF transfers at ContextIdle. Direct templates, including batched labels,
-        // must update at Normal without pulling the second row across the first callback.
+        // WPF transfers at ContextIdle. Ordered direct transfers (including batched
+        // labels) keep each row's place between the two Normal callbacks.
         for (int i = 0; i < cells.Length; i++)
         {
             var (label, editor) = cells[i];
             var expected = (
                 BindingOperations.IsDataBound(label, TextBlock.TextProperty) ? before[i].Borrower : visible[i].Borrower,
                 BindingOperations.IsDataBound(editor, TextBox.TextProperty) ? before[i].Equipment : visible[i].Equipment);
-            Require(between.Result[i] == (i == 0 ? expected : before[i]) && after.Result[i] == expected
+#if TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE
+            // The dispatcher was blocked throughout publication. Both rows share
+            // the first drain, so the first callback must see both direct updates.
+            var expectedBetween = expected;
+#else
+            var expectedBetween = i == 0 ? expected : before[i];
+#endif
+            Require(between.Result[i] == expectedBetween && after.Result[i] == expected
                 && atInput.Result.Cells[i] == expected,
                 $"{GridName(grid)} delivered worker changes out of order at row {i}.");
             CheckLiveRow(grid, Realized(grid, i), visible[i]);

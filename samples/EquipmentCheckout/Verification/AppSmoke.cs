@@ -42,6 +42,9 @@ internal static class AppSmoke
 
     internal static async Task RunAsync(CheckoutRepository repository, string output)
     {
+#if CHECKOUT_FORMS_23
+        CheckoutProbeDesktop.ResetPrivateKeyState();
+#endif
         Directory.CreateDirectory(output);
         Console.WriteLine($"Database: {await repository.DatabaseVersionAsync()}");
         var baseline = await repository.ListAsync();
@@ -94,6 +97,9 @@ internal static class AppSmoke
         GridLookup34.Verify();
         GridLayout34Probe.Run(output);
         GridQuery34.Verify();
+#endif
+#if CHECKOUT_VERIFY_GRID35
+        Grid35Probe.Verify();
 #endif
 #if CHECKOUT_VERIFY_REACTIVE
         await ReactiveReturnProbe.VerifyAsync();

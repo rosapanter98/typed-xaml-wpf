@@ -79,7 +79,7 @@ try {
             }
             if ($choiceGrid) {
                 if ($run.Route -ne $routes[$side]) {
-                    throw "Expected $($routes[$side]) for $side, got '$($run.Route)' in $out. Use the 3.3 resource build before and the 3.4 build after."
+                    throw "Expected $($routes[$side]) for $side, got '$($run.Route)' in $out. Use a 3.3 resource build before and a 3.4 or newer build after."
                 }
                 if ($run.Scroll.Count -ne $run.Steps -or $run.Updates.Count -ne $run.Steps -or
                     $run.Edits.Count -ne [Math]::Floor($run.Steps / 4)) {

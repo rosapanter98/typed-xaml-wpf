@@ -88,13 +88,23 @@ internal sealed partial class WpfNativeMarkupRewriter
         return IsFilterableScalar(property.Type) ? property : null;
     }
 
-    private static void OfferColumnFilterCompletion(ColumnQuery probe, INamedTypeSymbol row, WpfNativePathQuery query)
+    private static void OfferColumnQueryCompletion(ColumnQuery probe, List<ColumnQuery> columns,
+        List<XamlPropertyAssignment> options, INamedTypeSymbol row, BindingContext context)
     {
-        if (!"Filter".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) ||
-            probe.Column.PropertyAssignments.Any(p => p.XmlNamespace.Length == 0 && p.PropertyName == "Filter"))
-            return;
-        if (FindFilterableProperty(row, probe.Bind.Value.Trim()) is not null)
+        var query = context.NativePathQuery!;
+        bool Available(string name) => name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
+            !probe.Column.PropertyAssignments.Any(p => p.XmlNamespace.Length == 0 && p.PropertyName == name);
+        var bind = probe.Bind.Value.Trim();
+        // CompactColumns already offers direct string filters on 3.4.
+        if (query.SupportsGrid35 && Available("Filter") && FindFilterableProperty(row, bind) is not null)
             query.Members!.Add("Filter");
+        if (Available("Sort") && !options.Any(a => a.PropertyName == "Items.SortBy"))
+        {
+            var path = ColumnSortPath(probe.Column, bind);
+            if (!HasOtherSort(columns, probe, path) &&
+                (ColumnSortType(row, path, context.Compilation) is not { } type || AcceptsSort(type)))
+                query.Members!.Add("Sort");
+        }
     }
 
     // WPF sorts against the row. A whole lookup object usually has no ordering,
@@ -111,6 +121,28 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (option.PropertyName == "DisplayMemberPath") display = option.Value;
         }
         return lookup && display is not null ? path + "." + display : path;
+    }
+
+    // Completion can occur before or after the existing declaration of the same sort key.
+    private static bool HasOtherSort(List<ColumnQuery> columns, ColumnQuery probe, string path) =>
+        columns.Any(other => !ReferenceEquals(other, probe) && other.Option.PropertyName == "Sort" &&
+            ColumnSortPath(other.Column, other.Bind.Value.Trim()) == path);
+
+    private static ITypeSymbol? ColumnSortType(INamedTypeSymbol row, string path, Compilation compilation)
+    {
+        ITypeSymbol? current = row;
+        foreach (var part in path.Split('.'))
+        {
+            if (current is null) return null;
+            var unwrapped = WpfExpressionPaths.UnwrapNullable(current);
+            if (unwrapped is IArrayTypeSymbol && part == "Length")
+                current = compilation.GetSpecialType(SpecialType.System_Int32);
+            else if (unwrapped is INamedTypeSymbol type)
+                current = TypeMemberFinder.FindProperty(type, part)?.Type;
+            else
+                return null;
+        }
+        return current;
     }
 
     private static bool AcceptsSort(ITypeSymbol type)
@@ -154,28 +186,19 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (options.Any(a => a.PropertyName == "Items.SortBy"))
                     return Error(option, "cannot be combined with SortBy on its grid.");
                 path = ColumnSortPath(column.Column, path);
-                ITypeSymbol? sortType = row;
-                foreach (var part in path.Split('.'))
-                {
-                    if (sortType is null) break;
-                    var unwrapped = WpfExpressionPaths.UnwrapNullable(sortType);
-                    if (unwrapped is IArrayTypeSymbol && part == "Length")
-                    {
-                        sortType = context.Compilation.GetSpecialType(SpecialType.System_Int32);
-                        continue;
-                    }
-                    if (unwrapped is not INamedTypeSymbol type)
-                    {
-                        sortType = null;
-                        break;
-                    }
-                    sortType = TypeMemberFinder.FindProperty(type, part)?.Type;
-                }
+                var sortType = ColumnSortType(row, path, context.Compilation);
                 if (sortType is not null && !AcceptsSort(sortType))
                     return Error(option, $"cannot order '{path}' of type {sortType.Name}. Use a comparable property or a lookup display path.");
                 if (sort.Any(s => s.Name == path))
                     return Error(option, "can sort by a row path only once.");
                 var direction = option.Value.Trim();
+                if (context.NativePathQuery is { ProbeMember: { } marker, Members: not null } query &&
+                    direction == marker)
+                {
+                    if (!HasOtherSort(columns, column, path))
+                        OfferColumnValues(query, "Asc", "Ascending", "Desc", "Descending");
+                    continue;
+                }
                 var descending = direction.Equals("Descending", StringComparison.OrdinalIgnoreCase) ||
                                  direction.Equals("desc", StringComparison.OrdinalIgnoreCase);
                 if (!descending && !direction.Equals("Ascending", StringComparison.OrdinalIgnoreCase) &&
@@ -211,6 +234,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             var filterProp = FindFilterableProperty(row, path);
             if (filterProp is null)
                 return Error(option, "requires Bind to name a readable string, enum, Boolean, or scalar property directly on the row.");
+            if (context.NativePathQuery is { SupportsGrid35: false, ProbeMember: not null } &&
+                (isKeyLookup || filterProp.Type.SpecialType != SpecialType.System_String))
+                continue;
 
             WpfNativeColumnFilterKind kind;
             ITypeSymbol expectedType;
@@ -218,7 +244,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             bool rowIsNullable;
             if (filterProp.Type.SpecialType == SpecialType.System_String)
             {
-                kind = hasLookup ? WpfNativeColumnFilterKind.StringExact : WpfNativeColumnFilterKind.StringContains;
+                kind = isKeyLookup ? WpfNativeColumnFilterKind.StringExact : WpfNativeColumnFilterKind.StringContains;
                 expectedType = filterProp.Type;
                 valueType = "string";
                 rowIsNullable = false;
@@ -239,7 +265,11 @@ internal sealed partial class WpfNativeMarkupRewriter
             try
             {
                 if (!BindSearch(option, host, context.WithXmlNamespaces(column.Column.XmlNamespaces), bindings, target, expectedType))
+                {
+                    // Completion can still resolve a later column while this filter is incomplete.
+                    if (context.NativePathQuery is { ProbeMember: not null, Members: not null }) continue;
                     return false;
+                }
             }
             catch (WpfPendingBindingValidationException pending) when (
                 ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
@@ -255,7 +285,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
         bool Error(XamlPropertyAssignment option, string reason)
         {
-            Report(context, option.Line, option.Column, "Column " + option.PropertyName + " " + reason);
+            ReportColumnOption(context, option, reason);
             return false;
         }
     }

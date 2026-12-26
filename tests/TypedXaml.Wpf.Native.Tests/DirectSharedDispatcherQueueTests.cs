@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
@@ -28,15 +31,16 @@ public sealed partial class DirectBindingTests
         {
             private string title = "init";
             private int count;
+            public System.Action<string>? OnRead;
             public event PropertyChangedEventHandler? PropertyChanged;
             public string Title
             {
-                get => Volatile.Read(ref title);
+                get { OnRead?.Invoke(nameof(Title)); return Volatile.Read(ref title); }
                 set { Volatile.Write(ref title, value); PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Title))); }
             }
             public int Count
             {
-                get => Volatile.Read(ref count);
+                get { OnRead?.Invoke(nameof(Count)); return Volatile.Read(ref count); }
                 set { Volatile.Write(ref count, value); PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Count))); }
             }
             public void Custom(string value)
@@ -60,6 +64,18 @@ public sealed partial class DirectBindingTests
             }
         };
         return fixture;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_dispatcher_queue_builds_with_warnings_as_errors(bool batchWorkerText)
+    {
+        var fixture = PrepareSharedDispatcherQueue();
+        var source = (batchWorkerText ? "#define TYPEDXAML_WPF_BATCH_WORKER_TEXT\n" : "") + fixture.Result.GeneratedSource;
+        var compilation = fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(source));
+        NativeFixture.AssertCompiles(compilation.WithOptions(
+            compilation.Options.WithGeneralDiagnosticOption(ReportDiagnostic.Error)));
     }
 
     [Fact]
@@ -158,6 +174,150 @@ public sealed partial class DirectBindingTests
     }
 
     [Fact]
+    public void Shared_dispatcher_queue_isolates_views_and_properties_and_keeps_the_first_pending_context()
+    {
+        var fixture = PrepareSharedDispatcherQueue();
+        RunOnSta(() =>
+        {
+            var (asm, left) = LoadLiveView(fixture);
+            var right = ParseLiveView(asm, fixture.Result.PreparedXaml);
+            var type = asm.GetType("NativePrepareFixture.SharedQueueVm", true)!;
+            dynamic first = left.DataContext = Activator.CreateInstance(type)!;
+            dynamic second = right.DataContext = Activator.CreateInstance(type)!;
+            var context = new AsyncLocal<string?>();
+            var reads = new List<string>();
+            var uiCulture = System.Globalization.CultureInfo.CurrentCulture;
+            var workerCulture = System.Globalization.CultureInfo.GetCultureInfo(uiCulture.Name == "sv-SE" ? "en-US" : "sv-SE");
+            Action<string> Read(string view) => property =>
+            {
+                reads.Add($"{view}.{property} {context.Value} {System.Globalization.CultureInfo.CurrentCulture.Name}");
+                context.Value = "changed in getter";
+            };
+            first.OnRead = Read("left");
+            second.OnRead = Read("right");
+            Task.Run(() =>
+            {
+                System.Globalization.CultureInfo.CurrentCulture = workerCulture;
+                context.Value = "A";
+                first.Title = "initial";
+                context.Value = "B";
+                second.Title = "other";
+                context.Value = "C";
+                first.Count = 7;
+                context.Value = "D";
+                first.Title = "latest";
+            }).GetAwaiter().GetResult();
+            left.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+            Assert.Equal(3, reads.Count);
+            Assert.Contains($"left.Title A {uiCulture.Name}", reads);
+            Assert.Contains($"right.Title B {uiCulture.Name}", reads);
+            Assert.Contains($"left.Count C {uiCulture.Name}", reads);
+            Assert.Equal("latest", ((TextBlock)left.FindName("TitleLabel")).Text);
+            Assert.Null(context.Value);
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_keeps_culture_changes_on_the_ui_thread_and_isolates_other_context_changes()
+    {
+        var fixture = PrepareSharedDispatcherQueue();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = view.DataContext = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SharedQueueVm", true)!)!;
+            var context = new AsyncLocal<string?> { Value = "ui" };
+            var reads = new List<string>();
+            var original = CultureInfo.CurrentCulture;
+            var originalUi = CultureInfo.CurrentUICulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+                CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-GB");
+                vm.OnRead = new Action<string>(property =>
+                {
+                    reads.Add($"{property} {context.Value} {CultureInfo.CurrentCulture.Name} {CultureInfo.CurrentUICulture.Name}");
+                    if (property != "Title") return;
+                    context.Value = "only in this getter";
+                    CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+                    CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("sv-SE");
+                });
+                Task.Run(() =>
+                {
+                    CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+                    CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ja-JP");
+                    context.Value = "first";
+                    vm.Title = "change cultures";
+                    context.Value = "second";
+                    vm.Count = 3;
+                }).GetAwaiter().GetResult();
+                view.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+                Assert.Equal(new[] { "Title first en-US en-GB", "Count second fr-FR sv-SE" }, reads);
+                Assert.Equal("fr-FR", CultureInfo.CurrentCulture.Name);
+                Assert.Equal("sv-SE", CultureInfo.CurrentUICulture.Name);
+                Assert.Equal("ui", context.Value);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = original;
+                CultureInfo.CurrentUICulture = originalUi;
+            }
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_does_not_flow_a_detached_or_suppressed_producer_into_other_callbacks()
+    {
+        var fixture = PrepareSharedDispatcherQueue();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var type = asm.GetType("NativePrepareFixture.SharedQueueVm", true)!;
+            dynamic retired = view.DataContext = Activator.CreateInstance(type)!;
+            var context = new AsyncLocal<string?>();
+            Task.Run(() =>
+            {
+                context.Value = "retired";
+                retired.Title = "ignore";
+            }).GetAwaiter().GetResult();
+            dynamic vm = view.DataContext = Activator.CreateInstance(type)!;
+            var reads = new List<string>();
+            vm.OnRead = new Action<string>(property =>
+            {
+                reads.Add($"{property} {context.Value ?? "dispatcher"}");
+                if (context.Value != "wildcard") context.Value = "do not forward";
+            });
+            Task.Run(() =>
+            {
+                context.Value = "suppressed";
+                using (ExecutionContext.SuppressFlow()) vm.Custom("first");
+                context.Value = "covered";
+                vm.Title = "covered by wildcard";
+                context.Value = "wildcard";
+                vm.Wildcard("wild", 42);
+                context.Value = "covered again";
+                vm.Count = 45;
+                // Cross the 256-item drain boundary with uncoalesced custom notifications.
+                for (var i = 0; i < 300; i++)
+                {
+                    context.Value = $"custom-{i}";
+                    vm.Custom($"row-{i}");
+                }
+            }).GetAwaiter().GetResult();
+            view.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(303, reads.Count);
+            Assert.Equal("Title dispatcher", reads[0]);
+            Assert.Equal("Title wildcard", reads[1]);
+            Assert.Equal("Count wildcard", reads[2]);
+            for (var i = 0; i < 300; i++) Assert.Equal($"Title custom-{i}", reads[3 + i]);
+            Assert.Equal("row-299", ((TextBlock)view.FindName("TitleLabel")).Text);
+            Assert.Equal("45", ((TextBlock)view.FindName("CountLabel")).Text);
+            Assert.Null(context.Value);
+        });
+    }
+
+    [Fact]
     public void Shared_dispatcher_queue_handles_custom_args_wildcards_and_detached_models()
     {
         var fixture = PrepareSharedDispatcherQueue();
@@ -227,6 +387,51 @@ public sealed partial class DirectBindingTests
             Task.Run(() => vm.Title = "resumed-ok").GetAwaiter().GetResult();
             dispatcher.Invoke(() => { }, DispatcherPriority.Background);
             Assert.Equal("resumed-ok", titleLabel.Text);
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_drops_the_aborted_context_only_after_exhausting_post_retries()
+    {
+        var fixture = PrepareSharedDispatcherQueue();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = view.DataContext = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SharedQueueVm", true)!)!;
+            var dispatcher = view.Dispatcher;
+            var context = new AsyncLocal<string?>();
+            var reads = new List<string?>();
+            vm.OnRead = new Action<string>(_ => reads.Add(context.Value));
+            int aborted = 0;
+            bool abortAll = true;
+            void Posted(object? sender, DispatcherHookEventArgs args)
+            {
+                if (dispatcher.CheckAccess() || args.Operation.Priority != DispatcherPriority.Normal) return;
+                if ((abortAll || aborted == 0) && args.Operation.Abort()) aborted++;
+            }
+            void Publish(string value) => Task.Run(() =>
+            {
+                context.Value = value;
+                vm.Title = value;
+            }).GetAwaiter().GetResult();
+
+            dispatcher.Hooks.OperationPosted += Posted;
+            try
+            {
+                Publish("cancelled");
+                Assert.True(aborted > 1);
+                dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Empty(reads);
+
+                abortAll = false;
+                aborted = 0;
+                Publish("fresh");
+                Assert.Equal(1, aborted);
+                dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Equal("fresh", Assert.Single(reads));
+                Assert.Equal("fresh", ((TextBlock)view.FindName("TitleLabel")).Text);
+            }
+            finally { dispatcher.Hooks.OperationPosted -= Posted; }
         });
     }
 

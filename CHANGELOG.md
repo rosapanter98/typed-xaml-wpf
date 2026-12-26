@@ -1,5 +1,68 @@
 # Changelog
 
+## [3.5.0]
+
+This release includes the DataGrid editing work from the 3.4 milestone.
+WPF bindings remain the default. The core package adds no runtime DLL.
+
+### DataGrid
+
+- Generated single-line text and dropdown labels are vertically centered
+  in tall rows. Native WPF columns and custom editing templates keep their
+  own alignment.
+- Set `Editable="True"` to get enum dropdowns and date or time editors.
+  Edit nested properties such as `Address.City`. WPF creates the editors
+  when editing starts.
+- Bind `Lookup="{Bind Suppliers}"` to the grid's view model. The compiler
+  checks the row property, the lookup key and the display path.
+- Combine `Editable="True"` with `Format="N2"` on a numeric column. The
+  cell displays and copies the formatted number. Editing starts with the
+  underlying value, including digits hidden by the format.
+- Copy the displayed label from a bound lookup. Use `ClipboardContentBinding`
+  to choose a different clipboard value for a column.
+- Declare search, sort order and typed filters on columns. Show a live count,
+  sum, average, minimum or maximum in the header for all rows that pass the
+  filters, including rows outside the viewport.
+- Use `ShowValidation="True"` for error tooltips and UI Automation help text.
+  Give `RememberLayout` a unique key to restore column order, widths and
+  visibility for each user. See the [DataGrid guide](docs/GridEditing.md).
+
+### Forms and controls
+
+- [Track unsaved changes](docs/Forms.md#track-unsaved-input) in stock WPF
+  inputs with `tx:Form.IsDirty`. Reverting all edits clears the flag. Set it
+  to `false` after saving to accept the current values, even on a hidden tab.
+  Tracking follows added and removed fields and multiple selections. A hidden
+  form keeps its saved values when the same draft reconnects.
+- In the optional Controls package, collapsing `ExpandableSection` returns
+  focus to its header when focus was inside. `PinCodeBox` and `HotkeyBox`
+  have clearer screen reader labels. `DateTimePicker` ignores pending input
+  from a replaced template.
+
+### Direct bindings
+
+- Eligible direct displays support composite `StringFormat`, interpolated
+  strings and more Boolean-to-`Visibility` expressions. Direct interpolation
+  follows the target's `Language`. [Check prices and dates](docs/Upgrade3.md#direct-formatting-in-35)
+  if your UI thread uses a different culture.
+- The experimental `TypedXamlSharedDispatcherQueue` option lets direct bindings
+  share dispatcher callbacks across views. Repeated worker notifications for
+  one property can skip intermediate reads. The option is off by default.
+
+### CLI and Visual Studio
+
+- Event handler diagnostics now map back to XAML when WPF puts the project's
+  root namespace between or after its standard imports.
+- Eligible MVVM Toolkit 8.4.2 projects can reuse the compiler when the
+  Windows Forms application configuration generator accompanies WPF.
+- IntelliSense suggests compatible `Summary` values, sort directions, lookup
+  paths and `Format` for editable numeric columns. `tx:Form.IsDirty` completion
+  offers writable, non-nullable Boolean properties. Quick Info identifies direct bindings
+  and explains when WPF handles a binding.
+- `dotnet typed-xaml expand Editor.xaml --json` includes `hotReloadCSharp`
+  when the build generates Hot Reload support. `eject` leaves that helper
+  out of the WPF project.
+
 ## [3.3.0]
 
 This release includes the changes developed for 3.1 and 3.2. WPF bindings

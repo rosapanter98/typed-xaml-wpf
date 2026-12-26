@@ -151,6 +151,15 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
     if ($ControlsRoot -and $lines -cnotcontains 'Controls workspace smoke passed.') {
         throw "The optional Checkout workspace was not verified. See $log."
     }
+    if ($releaseVersion -ge [version]'3.5.0' -and $lines -cnotcontains 'PASS  Typed column filters, live totals, formatted copy and form dirty reset.') {
+        throw "Missing the 3.5 grid and form checks. See $log."
+    }
+    if ($releaseVersion -ge [version]'3.4.0') {
+        foreach ($proof in 'Grid enum, calendar, time, nested editing', 'PASS  DataGrid typed lookups',
+            'PASS  DataGrid restores layout', 'PASS  Independent column filters') {
+            if (!($lines -clike "$proof*")) { throw "Missing the 3.4 grid check for $proof. See $log." }
+        }
+    }
     if ($releaseVersion -ge [version]'2.0.0' -and !($lines -clike 'PASS  Inferred view, synchronized selection and deferred summary.*')) {
         throw "Missing Checkout verification for compact selection. See $log."
     }

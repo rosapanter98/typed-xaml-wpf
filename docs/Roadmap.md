@@ -1,10 +1,26 @@
 # Typed XAML for WPF roadmap
 
-Read the [3.3 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
+Read the [3.5 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
-## 3.4 · DataGrid editing and saved layouts (in development)
+## 3.5.0 · Grids, forms and direct binding compatibility (release candidate)
+
+The candidate combines the 3.4 editing work below with typed filters,
+[column summaries](GridEditing.md#summarize-the-filtered-rows), formatted
+clipboard values and [dirty tracking for stock WPF inputs](Forms.md#track-unsaved-input).
+Generated text is vertically centered, and a formatted numeric column edits
+the original value at full precision.
+WPF bindings remain the default. Check [direct formatting](Upgrade3.md#direct-formatting-in-35)
+when upgrading a project with direct bindings enabled. The shared dispatcher
+queue remains experimental and opt-in.
+
+Before tagging, verify the packaged [Checkout scenario](../samples/EquipmentCheckout/Verification/Grid35Probe.xaml)
+and upgrade a 3.3.0 consumer and roll it back without cleaning. Run the
+[real-app pilot](NativeDevelopment.md#run-the-real-app-release-gate)
+and the [release rehearsal](NativeDevelopment.md#release-a-version).
+
+### 3.4 · DataGrid editing and saved layouts
 
 The [DataGrid guide](GridEditing.md) shows an editable grid with stock WPF
 validation and virtualization. No extra runtime package is required.

@@ -56,20 +56,20 @@ internal static class WpfExpressionBinding
         internal ImmutableArray<string> ObservedRootProperties { get; set; } = ImmutableArray<string>.Empty;
         internal bool UsesCulture { get; set; }
         internal bool FollowsLanguage { get; set; }
+        internal string? FallbackReason { get; private set; }
+
+        internal bool UseWpf(string reason)
+        {
+            FallbackReason = reason;
+            return false;
+        }
     }
 
     internal static bool TryAnalyzeForDirectBinding(XamlPropertyAssignment assignment, ITypeSymbol targetType,
-        BindingContext context, out string expressionCode, out ITypeSymbol? resultType,
-        out ImmutableArray<string> observedRootProperties,
-        out bool usesCulture, out bool followsLanguage)
+        BindingContext context, out DirectExpressionCapture capture)
     {
-        expressionCode = string.Empty;
-        resultType = null;
-        observedRootProperties = ImmutableArray<string>.Empty;
-        usesCulture = false;
-        followsLanguage = false;
         var savedDiagnostics = context.Diagnostics.Count;
-        var capture = new DirectExpressionCapture();
+        capture = new DirectExpressionCapture();
         TryBind(assignment, targetType, context, out _, directCapture: capture);
         if (context.Diagnostics.Count > savedDiagnostics)
         {
@@ -77,14 +77,7 @@ internal static class WpfExpressionBinding
                 context.Diagnostics.RemoveAt(context.Diagnostics.Count - 1);
             return false;
         }
-        if (capture.ExpressionCode is null || capture.ObservedRootProperties.IsDefaultOrEmpty)
-            return false;
-        expressionCode = capture.ExpressionCode;
-        resultType = capture.ResultType;
-        observedRootProperties = capture.ObservedRootProperties;
-        usesCulture = capture.UsesCulture;
-        followsLanguage = capture.FollowsLanguage;
-        return true;
+        return capture.ExpressionCode is not null && !capture.ObservedRootProperties.IsDefaultOrEmpty;
     }
 
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
@@ -152,6 +145,8 @@ internal static class WpfExpressionBinding
         }
         if (options is { ObservesTask: true })
         {
+            if (directCapture is not null)
+                return directCapture.UseWpf("WPF tracks changes to the task status and result.");
             var failure = WpfAsyncBinding.Bind(options, targetType, context, assignment, out expression, captureBoxedResult);
             if (failure is not null) Report(context, assignment, failure);
             return true;
@@ -163,6 +158,8 @@ internal static class WpfExpressionBinding
             syntax is InvocationExpressionSyntax { Expression: IdentifierNameSyntax name } &&
             name.Identifier.ValueText == "HasError"))
         {
+            if (directCapture is not null)
+                return directCapture.UseWpf("WPF observes validation errors for this expression.");
             var failure = BindValidationError(options, targetType, context, assignment, syntax, out expression);
             if (failure is not null) Report(context, assignment, failure);
             return true;
@@ -171,6 +168,8 @@ internal static class WpfExpressionBinding
         var classBackedNative = context.Document.IsClassBacked && context.NativeBindingArguments is not null;
         if (options is { AncestorType: not null } or { AncestorDataType: not null })
         {
+            if (directCapture is not null)
+                return directCapture.UseWpf("WPF locates the ancestor and tracks its data context.");
             var failure = BindAncestorVisibility(options, targetType, context, assignment, classBackedNative, out expression);
             if (failure is not null) Report(context, assignment, failure);
             return true;
@@ -434,12 +433,16 @@ internal static class WpfExpressionBinding
 
         if (directCapture is not null)
         {
-            if (options is not { ElementName: null, StringFormatExpression: null, Fallback: null, TargetNullValue: null } &&
-                options is not null)
-                return false;
-            if (commandParent is not null || rewriter.Elements.Count > 0 ||
-                observedPaths.Count == 0)
-                return false;
+            if (options?.ElementName is not null || rewriter.Elements.Count > 0)
+                return directCapture.UseWpf("WPF resolves the named element used by this expression.");
+            if (options?.Fallback is not null)
+                return directCapture.UseWpf("WPF applies FallbackValue when this expression cannot produce a value.");
+            if (options?.TargetNullValue is not null)
+                return directCapture.UseWpf("WPF applies TargetNullValue when this expression returns null.");
+            if (options?.StringFormatExpression is not null)
+                return directCapture.UseWpf("WPF applies StringFormat to the result of this expression.");
+            if (commandParent is not null || observedPaths.Count == 0)
+                return directCapture.UseWpf("Direct expressions require a property on the current data context.");
             var inpcSymbol = context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyPropertyChanged");
             var notifies = inpcSymbol is not null && (
                 SymbolEqualityComparer.Default.Equals(context.DataType, inpcSymbol) ||
@@ -448,23 +451,23 @@ internal static class WpfExpressionBinding
             {
                 if (node is MemberAccessExpressionSyntax ma &&
                     semanticModel.GetSymbolInfo(ma).Symbol is IPropertySymbol { Name: "Value", ContainingType.OriginalDefinition.SpecialType: SpecialType.System_Nullable_T })
-                    return false;
+                    return directCapture.UseWpf("WPF handles a missing nullable value when the expression reads Nullable<T>.Value.");
                 if (node is InvocationExpressionSyntax inv &&
                     semanticModel.GetSymbolInfo(inv).Symbol is IMethodSymbol { Name: "Format", ContainingType.SpecialType: SpecialType.System_String })
-                    return false;
+                    return directCapture.UseWpf("The WPF expression converter preserves the culture and arguments passed to string.Format.");
             }
             var rootProps = ImmutableArray.CreateBuilder<string>(observedPaths.Count);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var path in observedPaths)
             {
                 if (path.Root != "__context" || path.Properties.Count != 1)
-                    return false;
+                    return directCapture.UseWpf("WPF tracks nested properties. Direct expressions read properties on the current data context.");
                 if (!notifies && WpfCompiledBinding.HasNativeSignal(context.DataType, path.Properties[0], context.Compilation))
-                    return false;
+                    return directCapture.UseWpf("WPF tracks a dependency property or a property-specific change event in this expression.");
                 if (WpfExpressionPaths.EmitCollectionCountBinding(path, context.DataType, null,
                         new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column),
                         context, templateParent, null) is not null)
-                    return false;
+                    return directCapture.UseWpf("WPF tracks changes to the collection count used by this expression.");
                 if (seen.Add(path.Properties[0].Name))
                     rootProps.Add(path.Properties[0].Name);
             }
@@ -604,11 +607,16 @@ internal static class WpfExpressionBinding
         public override SyntaxNode VisitInterpolatedStringExpression(InterpolatedStringExpressionSyntax node)
         {
             var converted = semanticModel.GetTypeInfo(node).ConvertedType;
-            var isTargetTypedNonString = converted is not null && converted.SpecialType != SpecialType.System_String;
+            // Preserve conversions that request a FormattableString, IFormattable, or handler;
+            // all other target types (string, object, dynamic, IConvertible, etc.) produce a string.
+            var convertedName = converted?.ToDisplayString();
+            var formatsString = converted is null ||
+                (convertedName is not ("System.FormattableString" or "System.IFormattable") &&
+                 !converted.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute"));
             var nodeUsesCulture = false;
             var nodeFollowsLanguage = false;
             var hasDynamicHole = false;
-            if (!isTargetTypedNonString)
+            if (formatsString)
             {
                 foreach (var interpolation in node.Contents.OfType<InterpolationSyntax>())
                 {
@@ -653,27 +661,28 @@ internal static class WpfExpressionBinding
                 : "((global::System.FormattableString)" + core + ").ToString(__culture)";
             return SyntaxFactory.ParseExpression(wrapped, options: parseOptions).WithTriviaFrom(node);
         }
+    }
 
-        private static bool IsLanguageSensitiveType(ITypeSymbol? type)
-        {
-            if (type is null) return true;
-            if (type.TypeKind is TypeKind.Dynamic or TypeKind.TypeParameter) return true;
-            if (type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or
-                SpecialType.System_DateTime or SpecialType.System_Object)
-                return true;
-            if (type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true },
-                Name: "DateTimeOffset" or "DateOnly" or "TimeOnly" or "TimeSpan" })
-                return true;
-            if (type.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or
-                SpecialType.System_Int16 or SpecialType.System_UInt16 or
-                SpecialType.System_Int32 or SpecialType.System_UInt32 or
-                SpecialType.System_Int64 or SpecialType.System_UInt64 or
-                SpecialType.System_Boolean or SpecialType.System_String or SpecialType.System_Char ||
-                type.TypeKind == TypeKind.Enum)
-                return false;
-            return type.ToDisplayString() == "System.IFormattable" ||
-                type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormattable");
-        }
+    // An interface can hold a boxed decimal even if the interface itself does
+    // not inherit IFormattable. Signed integers also use the culture's minus sign.
+    internal static bool IsLanguageSensitiveType(ITypeSymbol? type)
+    {
+        if (type is null || type.TypeKind is TypeKind.Dynamic or TypeKind.TypeParameter or TypeKind.Interface) return true;
+        if (type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or
+            SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64 or
+            SpecialType.System_DateTime or SpecialType.System_Object)
+            return true;
+        if (type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true },
+            Name: "DateTimeOffset" or "DateOnly" or "TimeOnly" or "TimeSpan" })
+            return true;
+        if (type.SpecialType is SpecialType.System_Byte or SpecialType.System_UInt16 or
+            SpecialType.System_UInt32 or SpecialType.System_UInt64 or
+            SpecialType.System_Boolean or SpecialType.System_String or SpecialType.System_Char ||
+            type.TypeKind == TypeKind.Enum)
+            return false;
+        return type.AllInterfaces.Any(candidate => candidate is
+            { Name: "IFormattable" or "IConvertible", Arity: 0, ContainingType: null,
+                ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } });
     }
 
     private static bool CanUseSingleVisibilityBinding(INamedTypeSymbol source, Compilation compilation) =>

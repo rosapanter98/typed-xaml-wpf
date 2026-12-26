@@ -65,9 +65,9 @@ dotnet add package TypedXaml.Wpf
 
 Add `DataType="local:MyViewModel"` on a `Window` or `UserControl` — no extra `xmlns` required in compact mode (explicit `tx:` prefix still works everywhere). See the [Quickstart](docs/Quickstart.md) or [Annotated Checkout Window](docs/CheckoutView.md).
 
-**[New in 3.3.0](CHANGELOG.md#330)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+**[New in 3.5.0](CHANGELOG.md#350)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
 
-WPF still handles bindings by default. Opt into [direct bindings](docs/Upgrade3.md#1-opt-in-direct-bindings) for eligible displays or use [reactive components](docs/Upgrade3.md#2-reactive-component-authoring) to generate state and commands.
+Use the core package to [edit grid rows and summarize filtered results](docs/GridEditing.md) or [track unsaved changes in stock WPF inputs](docs/Forms.md#track-unsaved-input). WPF still handles bindings by default. [Direct bindings](docs/Upgrade3.md#1-opt-in-direct-bindings) and [reactive components](docs/Upgrade3.md#2-reactive-component-authoring) are opt-in.
 
 ## Ecosystem
 
@@ -111,17 +111,23 @@ Style interactive states without 20-line `Style.Triggers` blocks, and switch or 
 </tx:Switch>
 ```
 
-### Checked `DataGrid` Columns & Multi-Selection
-The compiler checks each column path against the row type. With [editable columns](docs/SimpleXaml.md#edit-compact-columns) in v3, WPF creates text editors only when a cell enters edit mode.
+### Edit and filter a `DataGrid`
+
+Search equipment, edit a loan and see the total quantity for the matching rows. The compiler checks column paths against the row type and lookup paths against the supplier type.
 
 ```xml
-<DataGrid ItemsSource="{Bind Rows}" SelectedItems="{Bind Selection}" CanUserAddRows="False">
-    <Column Bind="Equipment" />
-    <Column Bind="Borrower" Editable="True" />
-    <Column Bind="Quantity" Editable="True" />
-    <Column Bind="Returned" Editable="True" />
+<DataGrid ItemsSource="{Bind Loans}" Search="{Bind Search}" CanUserAddRows="False"
+          RememberLayout="Checkout.Loans" ShowValidation="True" Virtualize="True">
+    <Column Bind="Equipment" Searchable="True" Sort="Ascending" />
+    <Column Bind="Status" Editable="True" Filter="{Bind StatusFilter}" />
+    <Column Bind="Due" Editable="True" Format="yyyy-MM-dd" />
+    <Column Bind="Quantity" Editable="True" Format="N0" Summary="Sum" />
+    <Column Bind="SupplierId" Lookup="{Bind Suppliers}"
+            DisplayMemberPath="Name" SelectedValuePath="Id" />
 </DataGrid>
 ```
+
+An enum `Status` gets a dropdown. A nullable `StatusFilter` shows all statuses when it is null. With US English formatting, a quantity of `1200` displays and copies as `1,200`. The editor opens with `1200`. See the [DataGrid guide](docs/GridEditing.md) for nested edits, saved layouts and clipboard overrides.
 
 ### Optional Modern Controls & Windows 11 Chrome
 Add [TypedXaml.Wpf.Controls](docs/Controls.md) for light/dark/system/high-contrast theming, compact density, native dark title bars, and Windows 11 `Mica` / `Acrylic` backdrops:
@@ -157,7 +163,7 @@ dotnet typed-xaml analyze .\MyApp.sln --summary --json
 - **[Interactive Examples & Docs Site](https://rosapanter98.github.io/typed-xaml-wpf/)** — side-by-side comparisons and guides
 - **[Quickstart](docs/Quickstart.md)** · **[Syntax Index](docs/README.md)** · **[Annotated Window](docs/CheckoutView.md)**
 - **[Controls Library](docs/Controls.md)** · **[Responsive Forms](docs/ResponsiveForms.md)** · **[Component Authoring](docs/Components.md)**
-- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 3.3](docs/Upgrade3.md)** · **[Upgrade from 1.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
+- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 3.5](docs/Upgrade3.md)** · **[Upgrade from 1.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
 
 ---
 

@@ -344,7 +344,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                  targetProp.Type.SpecialType == SpecialType.System_String &&
                  leaf.PropertyType.SpecialType is not (SpecialType.System_String or SpecialType.System_Boolean or
                      SpecialType.System_Int32 or SpecialType.System_Int64)))
-                return Reject("source-format", "WPF formats this source type.");
+                return RejectSourceFormat(leaf.PropertyType, stringFormat, effectiveMode, targetOwner);
             boolToVisibility = leaf.PropertyType.SpecialType == SpecialType.System_Boolean &&
                 stringFormat is null &&
                 WpfVisibilityBinding.ResolveType(context.Compilation) is { } visibilityType &&
@@ -352,7 +352,14 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                 WpfVisibilityBinding.HasConverter(context.Compilation) &&
                 HasDependencyProperty(targetOwner, targetProp.Name);
             if (!boolToVisibility && !IsDirectlyAssignable(leaf.PropertyType, targetProp.Type, context.Compilation))
-                return Reject("source-conversion", "The source type needs a WPF type conversion.");
+            {
+                if (leaf.PropertyType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableBool &&
+                    nullableBool.TypeArguments[0].SpecialType == SpecialType.System_Boolean &&
+                    SymbolEqualityComparer.Default.Equals(targetProp.Type, WpfVisibilityBinding.ResolveType(context.Compilation)))
+                    return Reject("source-conversion", "Automatic Visibility conversion requires a non-nullable Boolean.",
+                        "To collapse the element for null, use Visible with '" + rawPath + " ?? false'.");
+                return Reject("source-conversion", $"WPF handles conversion from {leaf.PropertyType.ToDisplayString()} to {targetProp.Type.ToDisplayString()}.");
+            }
             if (targetProp.Type.SpecialType != SpecialType.System_String)
             {
                 if (fallback is not null && !TryFormatTypedLiteral(fallback, targetProp.Type, out _))
@@ -447,11 +454,9 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             (SelectionProperties.Any(name => FindPropertyAttribute(element, name) is not null) || RequiresWpfItemsSource(element, targetOwner, context)))
             return Reject("list-expression", "A list expression with a selection, search or filter uses WPF.");
 
-        if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context,
-                out var expressionCode, out var resultType, out var observedProps,
-                out var expressionUsesCulture, out var expressionFollowsLanguage) ||
-            resultType is null || resultType.IsRefLikeType || resultType.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
-            return Reject("multi-binding", "The expression reads a source that needs a WPF MultiBinding.");
+        if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context, out var expression) ||
+            expression.ResultType is not { } resultType || resultType.IsRefLikeType || resultType.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
+            return Reject("multi-binding", expression.FallbackReason ?? "WPF evaluates this expression against the target property type.");
         if (!CanNameElement(element, dataTemplateRoot, context))
             return Reject("namescope", "The element is inside a control with its own XAML namescope and has no x:Name.");
 
@@ -471,11 +476,11 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             StringFormat: null,
             TargetNullValue: null,
             FallbackValue: null,
-            ExpressionCode: expressionCode,
+            ExpressionCode: expression.ExpressionCode,
             ExpressionResultType: resultType,
-            ExpressionObservedProperties: observedProps,
-            ExpressionUsesCulture: expressionUsesCulture,
-            ExpressionFollowsLanguage: expressionFollowsLanguage);
+            ExpressionObservedProperties: expression.ObservedRootProperties,
+            ExpressionUsesCulture: expression.UsesCulture,
+            ExpressionFollowsLanguage: expression.FollowsLanguage);
 
         return RegisterEntry(entry, dataTemplateRoot, sourceType);
     }
@@ -786,7 +791,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         var argsText = inner.Substring(space).Trim();
         // Leave escaped literals to the full markup parser. Stripping quotes alone
         // would preserve the slash and change the meaning of escaped braces.
-        if (argsText.IndexOf('\\') >= 0) return false;
+        if (argsText.IndexOf('\\') >= 0)
+            return Reject("binding-syntax", "WPF handles escaped characters in this binding.");
         var parts = SplitTopLevelArgs(argsText);
         if (parts.Count == 0) return false;
 
@@ -849,7 +855,9 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                 case "RelativeSource":
                     return Reject("relative-source", "WPF resolves the relative source at runtime.");
                 case "StringFormat":
-                    if (val.StartsWith("{", StringComparison.Ordinal)) return Reject("composite-format", "WPF applies the composite StringFormat.");
+                    if (val.StartsWith("{", StringComparison.Ordinal))
+                        return Reject("composite-format", "WPF handles StringFormat values that start with a brace.",
+                            "For a single format such as {0:N2}, use StringFormat=N2.");
                     stringFormat = val;
                     break;
                 case "TargetNullValue":
@@ -938,6 +946,29 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         type.SpecialType == SpecialType.System_DateTime ||
         type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }, Name: "DateTimeOffset" or "DateOnly" or "TimeOnly" };
 
+    private bool RejectSourceFormat(ITypeSymbol source, string? format, string mode, INamedTypeSymbol targetOwner)
+    {
+        var type = WpfExpressionPaths.UnwrapNullable(source);
+        if (type.SpecialType == SpecialType.System_Object)
+            return Reject("source-format", "The source is declared as object. WPF inspects its runtime type and handles Binding.DoNothing and UnsetValue.");
+        if (type.TypeKind == TypeKind.Enum && HasTypeConverterAttribute(type))
+            return Reject("source-format", $"WPF handles the custom TypeConverter on {type.Name}.");
+        if (format is null && IsTemporalType(type))
+            return Reject("source-format", $"WPF preserves the default {type.Name} text, including its handling of minimum values.",
+                "Set StringFormat if you want a specific date or time format.");
+        if (format is not null)
+        {
+            if (mode == "OneTime")
+                return Reject("source-format", "WPF applies StringFormat to this OneTime binding. Direct formatting requires OneWay.");
+            if (!InheritsFrom(targetOwner, "System.Windows.FrameworkElement"))
+                return Reject("source-format", "Direct StringFormat requires a FrameworkElement target to track its Language.");
+            if (format.IndexOf('{') >= 0 && !Emission.WpfNativeDirectBindingEmitter.TryParseSingleCompositeFormat(format, out _, out _, out _))
+                return Reject("source-format", "Direct composite formatting requires a single {0} or {0:format} placeholder without alignment.");
+            return Reject("source-format", $"WPF applies this StringFormat to {source.ToDisplayString()} values.");
+        }
+        return Reject("source-format", $"WPF converts {source.ToDisplayString()} values to text.");
+    }
+
     private static bool CanDirectFormatString(ITypeSymbol source, string? format, string effectiveMode, INamedTypeSymbol targetOwner)
     {
         var underlying = source is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
@@ -949,8 +980,10 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                 return !HasTypeConverterAttribute(underlying);
             if (underlying.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32 or SpecialType.System_Int64)
                 return true;
+            // WPF preserves the time for DateTime, even at midnight. Its converters
+            // for DateTimeOffset, DateOnly and TimeOnly can suppress minimum values.
             if (effectiveMode == "OneWay" &&
-                (underlying.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single || IsTemporalType(underlying)))
+                underlying.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_DateTime)
                 return InheritsFrom(targetOwner, "System.Windows.FrameworkElement");
             return false;
         }

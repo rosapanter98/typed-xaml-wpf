@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$VerificationRoot,
     [Parameter(Mandatory)][string]$OutputRoot,
     [string]$MSBuildPath,
-    [switch]$Stress
+    [switch]$Stress,
+    [switch]$IncludeWindowsForms
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -45,7 +46,32 @@ Copy-Item -LiteralPath (Join-Path $tests 'NativePeerDiagnosticAnalyzer/ProbeLabe
 $fixture = Join-Path $tests 'NativeDesktopToolkitSmoke'
 $major = ([version](Get-Content -LiteralPath (Join-Path $source 'global.json') -Raw | ConvertFrom-Json).sdk.version).Major
 Copy-WpfFixtureProject (Join-Path $fixture 'NameDemo.csproj') $project "net$major.0-windows"
-Copy-Item -LiteralPath (Join-Path $fixture 'Program.cs') -Destination $app
+$model = Join-Path $app 'Program.cs'
+Copy-Item -LiteralPath (Join-Path $fixture 'Program.cs') -Destination $model
+if ($IncludeWindowsForms) {
+    # Use the SDK's real configuration inputs. Keep Forms' implicit Button and
+    # Application imports out of the WPF fixture.
+    [xml]$mixed = Get-Content -LiteralPath $project -Raw
+    $mixed.Project.PropertyGroup.ImplicitUsings = 'disable'
+    $forms = $mixed.CreateElement('UseWindowsForms')
+    $forms.InnerText = 'true'
+    [void]$mixed.Project.PropertyGroup.AppendChild($forms)
+    $mixed.Save($project)
+
+    # Two selected pages make Native fingerprint its in-memory peer output in
+    # BindingContext, independently of the final Csc assembly.
+    $program = [IO.File]::ReadAllText($model).Replace('var app = new Application',
+        "ApplicationConfiguration.Initialize();`n        var app = new Application")
+    [IO.File]::WriteAllText($model, "using System;`n$program`npublic partial class CommandProbe : UserControl { }`n")
+    @'
+<UserControl x:Class="NameDemo.CommandProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:NameDemo" xmlns:tx="urn:typed-xaml" tx:Scope.DataType="local:NameEditor">
+    <Button Command="{tx:Bind ResetNameCommand}"/>
+</UserControl>
+'@ | Set-Content -LiteralPath (Join-Path $app 'CommandProbe.xaml')
+}
 $xaml = [IO.File]::ReadAllText((Join-Path $fixture 'MainWindow.xaml'))
 [IO.File]::WriteAllText((Join-Path $source 'left.txt'), $xaml)
 [IO.File]::WriteAllText((Join-Path $source 'right.txt'), $xaml.Replace('Name.Length is > 0', 'Name.Length is > 1'))
@@ -103,10 +129,42 @@ try {
     $siblings = @(Get-ChildItem (Join-Path $env:NUGET_PACKAGES 'communitytoolkit.mvvm') -Recurse -Filter 'CommunityToolkit.Mvvm.SourceGenerators.dll' |
         ForEach-Object { Join-Path $_.DirectoryName 'ProbeDependency.dll' })
     foreach ($path in $siblings) { [IO.File]::WriteAllBytes($path, @(1,2,3)) }
+    $assembly = Join-Path $artifacts 'bin/NativeBuildBenchmark/release/NativeBuildBenchmark.dll'
     Assert-FreshBuild 'cold'
+    if ($IncludeWindowsForms) {
+        # Change just the SDK setting between two builds of the same page.
+        Copy-Item -LiteralPath (Join-Path $source 'right.txt') -Destination $view -Force
+        Assert-FreshBuild 'forms-baseline' @('-p:ApplicationVisualStyles=true','-p:TypedXamlReuseCompilerProcess=false') -KeepXaml
+        $store = Join-Path $artifacts 'obj/NativeBuildBenchmark/release/wxsg'
+        $baseline = Read-WxsgPublication $store
+        [xml]$inputs = Get-Content -LiteralPath $baseline.InputsPath -Raw
+        $forms = @($inputs.NativeCompilation.Analyzers.Item |
+            Where-Object { [IO.Path]::GetFileName($_.Path) -ceq 'System.Windows.Forms.Analyzers.CSharp.dll' })
+        if ($forms.Count -ne 1) { throw 'Expected the Windows Forms analyzer in the compiler inputs.' }
+        if ($baseline.Document.DocumentElement.GetAttribute('ToolkitReuse') -cne 'true') {
+            throw "Mixed WPF and WinForms compiler reuse blocked by $($baseline.Document.DocumentElement.GetAttribute('ReuseBlockedBy'))."
+        }
+        $originalHash = (Get-FileHash -LiteralPath $assembly).Hash
+        $originalContext = $baseline.Document.DocumentElement.GetAttribute('BindingContext')
+        $common += '-p:ApplicationVisualStyles=false'
+        Assert-FreshBuild 'forms-setting' -KeepXaml
+        $changed = Read-WxsgPublication $store
+        $changedContext = $changed.Document.DocumentElement.GetAttribute('BindingContext')
+        $changedHash = (Get-FileHash -LiteralPath $assembly).Hash
+        if (!$originalContext -or !$changedContext -or $originalContext -ceq $changedContext -or $originalHash -ceq $changedHash) {
+            throw "Changing ApplicationVisualStyles must change both Native peer output and the compiled application. True context=$originalContext assembly=$originalHash. False context=$changedContext assembly=$changedHash."
+        }
+    }
     Assert-FreshBuild 'ci' @('-p:CI=true')
     Assert-FreshBuild 'continuous' @('-p:ContinuousIntegrationBuild=true')
-    Assert-FreshBuild 'disabled' @('-p:TypedXamlReuseCompilerProcess=false')
+    if ($IncludeWindowsForms) {
+        # A generator configuration change rewrites both pages. Stock WPF
+        # produces a different GeneratedInternalTypeHelper.g.cs for a single
+        # page edit, so compare DLLs after the same single-page transition.
+        Copy-Item -LiteralPath (Join-Path $source 'right.txt') -Destination $view -Force
+        Assert-FreshBuild 'disabled' @('-p:TypedXamlReuseCompilerProcess=false') -KeepXaml
+        $freshEditHash = (Get-FileHash -LiteralPath $assembly).Hash
+    } else { Assert-FreshBuild 'disabled' @('-p:TypedXamlReuseCompilerProcess=false') }
 
     # BuildEdit asserts worker markers for each build, including initial launch and warm reuse.
     $samples = Invoke-Step 'edits' (@('msbuild','BuildEdit.csproj','-restore','-t:Measure','-v:minimal',
@@ -116,7 +174,7 @@ try {
     $workers = @(foreach ($row in $rows) {
         $tag = $row.Groups[1].Value
         $hash = $row.Groups[4].Value
-        if ($hashes[$tag] -and $hashes[$tag] -cne $hash) { throw "Fresh and automatic assemblies differ for $tag." }
+        if ($hashes[$tag] -and $hashes[$tag] -cne $hash) { throw "Fresh and automatic assemblies differ for $tag. Previous=$($hashes[$tag]) current=$hash." }
         $hashes[$tag] = $hash
         if ($row.Groups[2].Value -eq 'True') { $row.Groups[3].Value }
     })
@@ -124,7 +182,13 @@ try {
         @($workers | Sort-Object -Unique).Count -ne 1 -or $hashes.left -eq $hashes.right) {
         throw 'Expected two different page versions and a single automatic worker across edits.'
     }
-    $assembly = Join-Path $artifacts 'bin/NativeBuildBenchmark/release/NativeBuildBenchmark.dll'
+    if ($IncludeWindowsForms) {
+        $warm = Read-WxsgPublication $store
+        $warmContext = $warm.Document.DocumentElement.GetAttribute('BindingContext')
+        if ($warmContext -cne $changedContext -or $hashes.right -cne $freshEditHash) {
+            throw "The warm worker and fresh build disagree after changing ApplicationVisualStyles. Fresh context=$changedContext assembly=$freshEditHash. Warm context=$warmContext assembly=$($hashes.right)."
+        }
+    }
     $null = Invoke-Step 'runtime' @($assembly)
     $rotation = $null
     if ($Stress) {
@@ -153,7 +217,6 @@ try {
     Assert-FreshBuild 'same-stamp-replacement'
 
     # A generated property rename invalidates the shared inputs even with unchanged XAML.
-    $model = Join-Path $app 'Program.cs'
     $updated = [IO.File]::ReadAllText($model).Replace('private string name =', 'private string displayName =')
     [IO.File]::WriteAllText($model, ($updated -creplace '\bName\b', 'DisplayName'))
     $stale = Join-Path $OutputRoot 'stale.log'
@@ -222,7 +285,8 @@ try {
     }
     Assert-FreshBuild 'peer-replaced' -KeepXaml
     Assert-FreshBuild 'peer-edit'
-    [pscustomobject]@{ Passed = $true; PackageVersion = $version; WorkerPid = $workers[0]; AssemblyHashes = $hashes; Rotation = $rotation } |
+    [pscustomobject]@{ Passed = $true; PackageVersion = $version; WorkerPid = $workers[0]; AssemblyHashes = $hashes;
+        WindowsForms = $IncludeWindowsForms.IsPresent; Rotation = $rotation } |
         ConvertTo-Json | Tee-Object -FilePath (Join-Path $OutputRoot 'result.json')
 } finally {
     Pop-Location

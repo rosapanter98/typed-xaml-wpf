@@ -153,12 +153,12 @@ Pre-release Native builds passed the following checks on Windows x64.
 the verified package. Add `-Toolkit` to check the [MVVM Toolkit quickstart](Quickstart.md) instead.
 Pass `-SdkVersion` to test a specific .NET 10 or 11 SDK.
 
-To repeat the upgrade check, [verify the local package](../eng/Test-Native.ps1)
-with `-PackageVersion 1.8.0` or another version newer than 1.5.0. Use a fresh
+To test an upgrade from 3.3.0 and a rollback without cleaning, first
+[verify the local 3.5.0 package](../eng/Test-Native.ps1). Use a fresh
 output directory. The first restore needs access to NuGet.org.
 
 ~~~powershell
-./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run 'upgrade')
+./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.3.0 -OutputRoot (Join-Path $run 'upgrade')
 ~~~
 
 Earlier tests with 0.8.0 development packages covered these scenarios.
@@ -333,6 +333,10 @@ Automatic Toolkit, automatic peer-free and explicit workers use separate
 processes. Run `eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $verified -OutputRoot $fresh`
 with a local `Test-Native.ps1` result and a new output directory to verify
 worker identity, generated members, diagnostics and fallback behavior.
+Add `-IncludeWindowsForms` to test the SDK's Windows Forms application
+configuration generator in a WPF project. The script changes
+`ApplicationVisualStyles` and checks that a reused worker produces the
+same binding context and application assembly as a fresh build.
 Pass `-MSBuildPath <path-to-MSBuild.exe>` to run under Visual Studio's desktop
 build host. Add `-Stress` to check identical output for 34 consecutive edits,
 including worker retirement after request 32 and a new worker's first warm edit.
@@ -1283,11 +1287,10 @@ shared compiler checkouts are clean and the shared compiler matches the pin
 in the package commit. The publish workflow uses the same preflight before
 building the candidate and verifying its symbols.
 
-The shared compiler fork carries the WPF changes under `typed-xaml-support`. At pin
-`a257e90` (built on `68290f0`), the two commits identified in the upstream review are one change
-and its merge. They pass the source assembly path to the Avalonia previewer.
-The WPF package has no dependency on that host, so the fork keeps its current
-pin. [Upstream previewer change](https://github.com/wieslawsoltes/XamlToCSharpGenerator/pull/44).
+The shared compiler fork carries the WPF changes under `typed-xaml-support`.
+Use the `CompilerRevision` returned by the preflight for the release record.
+The 3.5.0 checkout pins `f1583fc`, which adds support for global
+CLR namespace assembly references and normalizes conditional property element URIs.
 
 Set up [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
 for the personal NuGet account that will own the packages.
@@ -1321,10 +1324,10 @@ gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candida
 The workflow builds and tests the selected commit and its pinned compiler
 with Git line endings. It produces the package and symbols for review.
 
-For 3.3.0, rehearse the stable version on the integrated commit with
+For 3.5.0, rehearse the stable version on the integrated commit with
 `publish=false` and `publish-vsix=false`. The consumer job runs in parallel
 with reproduction and ARM64 verification. It checks the exact package hash,
-upgrades a .NET 10 WPF app from 1.5.0, 2.10.2 and 3.0.0 and rolls back
+upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0 and 3.3.0 and rolls back
 each time without clearing `bin` or `obj`. It also checks 34 consecutive
 Toolkit edits across compiler retirement. These checks block publication.
 A publishing run checks all selected NuGet IDs for conflicting contents

@@ -506,6 +506,7 @@ jobs:
           & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk $buildSdk -LibraryPackage $env:VERIFIED_ARCHIVE -PackageVersion $candidate.PackageVersion
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true -or $result.MigratedAppRan -ne $true -or $result.EjectedAppRan -ne $true -or
+              ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.5.0' -and $result.GridRulesExampleBuilt -ne $true) -or
               $result.ConsumerSdk -cne $buildSdk -or $result.PackageVersion -cne $candidate.PackageVersion -or
               $result.LibraryPackageSHA256 -cne $env:VERIFIED_SHA256 -or
               [IO.Path]::GetFileName($result.ToolPackage) -cne "TypedXaml.Wpf.Tool.$($candidate.PackageVersion).nupkg" -or
@@ -641,8 +642,10 @@ jobs:
           VERSION: ${{ needs.verify.outputs.package-version }}
         run: |
           $baselines = @('2.10.2','1.5.0')
+          $candidate = [version]($env:VERSION.Split('-')[0])
           if ($env:VERSION -ceq '3.0.0') { $baselines += '3.0.0-rc.1' }
-          elseif ([version]($env:VERSION.Split('-')[0]) -gt [version]'3.0.0') { $baselines += '3.0.0' }
+          elseif ($candidate -gt [version]'3.0.0') { $baselines += '3.0.0' }
+          if ($candidate -gt [version]'3.3.0') { $baselines += '3.3.0' }
           foreach ($baseline in $baselines) {
               $output = "$env:VERIFIED_ROOT-upgrade-$baseline"
               & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $env:VERIFIED_ROOT -Baseline $baseline -OutputRoot $output
@@ -653,9 +656,9 @@ jobs:
         shell: pwsh
         run: |
           $output = "$env:VERIFIED_ROOT-toolkit"
-          & ./eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $env:VERIFIED_ROOT -OutputRoot $output -Stress
+          & ./eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $env:VERIFIED_ROOT -OutputRoot $output -Stress -IncludeWindowsForms
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if (!$result.Passed -or $result.Rotation.Requests -ne 34) { throw 'Incomplete Toolkit reuse checks.' }
+          if (!$result.Passed -or !$result.WindowsForms -or $result.Rotation.Requests -ne 34) { throw 'Incomplete Toolkit reuse checks.' }
           Add-Content $env:GITHUB_STEP_SUMMARY "Passed 34 Toolkit edits including worker retirement."
           exit 0
 

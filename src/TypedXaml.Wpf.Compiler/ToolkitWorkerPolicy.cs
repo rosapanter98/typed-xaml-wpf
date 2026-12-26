@@ -62,6 +62,13 @@ internal sealed class ToolkitWorkerPolicy
             "System.Text.Json.SourceGeneration" => token != "CC7B13FFCD2DDD51",
             "Microsoft.Extensions.Logging.Generators" or "Microsoft.Extensions.Options.SourceGeneration" =>
                 token != "ADB9793829DDAE60",
+            // A WPF library can reference Windows Forms transitively. Only the
+            // SDK's application configuration generator has been exercised here.
+            "System.Windows.Forms.Analyzers.CSharp" =>
+                token != "31BF3856AD364E35" ||
+                generator.FullName is not (
+                    "System.Windows.Forms.CSharp.Generators.ApplicationConfiguration.ApplicationConfigurationGenerator" or
+                    "System.Windows.Forms.Generators.ApplicationConfigurationGenerator"),
             _ => true
         };
     }

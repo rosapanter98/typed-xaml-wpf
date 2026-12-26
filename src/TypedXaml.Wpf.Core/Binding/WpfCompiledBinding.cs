@@ -135,15 +135,18 @@ internal static class WpfCompiledBinding
         }
     }
 
-    private static bool IsEditableColumnType(ITypeSymbol type)
+    private static bool IsEditableColumnType(ITypeSymbol type, bool formatted = false, bool supportsGrid35 = true)
     {
         var value = WpfExpressionPaths.UnwrapNullable(type);
-        return value.SpecialType is SpecialType.System_String or SpecialType.System_Boolean or
-            SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
-            SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or
-            SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal ||
+        if (formatted) return IsTemporalColumn(value) || supportsGrid35 && IsNumericColumn(value);
+        return value.SpecialType is SpecialType.System_String or SpecialType.System_Boolean || IsNumericColumn(value) ||
             value.TypeKind == TypeKind.Enum || IsTemporalColumn(value);
     }
+
+    internal static bool IsNumericColumn(ITypeSymbol value) => value.SpecialType is
+        SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
+        SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or
+        SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal;
 
     internal static bool IsTemporalColumn(ITypeSymbol value) =>
         value.SpecialType == SpecialType.System_DateTime ||
@@ -167,7 +170,7 @@ internal static class WpfCompiledBinding
         // still observes every notifying receiver and rereads the path after editing.
         var resolved = TryResolvePath(parts, null, context, live && !editable, false, false, mode, false,
             out var steps, out _, out var error, out var suggestion, out var missingMember, out var pathCompilation,
-            context.NativePathQuery, editableColumn: edit == ColumnEdit.Standard);
+            context.NativePathQuery, editableColumn: edit == ColumnEdit.Standard, formattedColumn: columnFormat is not null);
         if (resolved && editable)
         {
             var leaf = steps[steps.Count - 1];
@@ -245,8 +248,14 @@ internal static class WpfCompiledBinding
             mode = "Default";
         var format = string.Join(".", segments);
         var pathArgs = accessors.Count == 0 ? "" : ", " + string.Join(", ", accessors);
+        // WPF converts nonempty text with the editor's Language. Map a cleared
+        // numeric editor back to null before the numeric converter rejects "".
+        var nullableNumber = edit == ColumnEdit.Standard &&
+            type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
+            IsNumericColumn(unwrappedColumnType);
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode +
             (editable ? ", ValidatesOnExceptions = true" : "") +
+            (nullableNumber ? ", TargetNullValue = string.Empty" : "") +
             (columnFormat is null ? "" : ", StringFormat = " + CodeGenUtilities.EscapeStringLiteral("{0:" + columnFormat + "}")) +
             ", Path = new global::System.Windows.PropertyPath(\"" + format + "\"" + pathArgs + ") }";
         return true;
@@ -323,10 +332,10 @@ internal static class WpfCompiledBinding
     // and validates the path's result against the generated property type.
     internal static void BindControlTarget(MarkupExtensionInfo markup, XamlPropertyAssignment assignment,
         INamedTypeSymbol host, string property, BindingContext context, out string expression,
-        out string bindingKind, Action<BoundValueType> captureValueType) =>
+        out string bindingKind, Action<BoundValueType> captureValueType, Func<BoundValueType, bool>? acceptsLeaf = null) =>
         BindCore(markup, assignment, host, property, false, host, context,
             requiresDependencyPropertyTarget: true, allowTwoWay: property == "SelectedItem", out expression, out _, out bindingKind,
-            captureValueType: captureValueType, generatedControlTarget: true);
+            captureValueType: captureValueType, generatedControlTarget: true, acceptsLeaf: acceptsLeaf);
 
     internal static bool TryBindNativeTrigger(XamlPropertyAssignment assignment, INamedTypeSymbol owner,
         BindingContext context, out string expression)
@@ -425,7 +434,7 @@ internal static class WpfCompiledBinding
         Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
         ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false,
         WpfNativeOwningViewBindings.Source? owningViewSource = null, INamedTypeSymbol? templateParentType = null,
-        bool nestedItemsSource = false, bool generatedControlTarget = false)
+        bool nestedItemsSource = false, bool generatedControlTarget = false, Func<BoundValueType, bool>? acceptsLeaf = null)
     {
         var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
@@ -743,7 +752,9 @@ internal static class WpfCompiledBinding
             steps.Add(new PathStep(exactSource.Receiver, exactSource.Property.Type, exactSource.Property, null));
         else if (failure is null && !TryResolvePath(memberNames, indexedAccess, context, requiresNotifications, nativeSourcePath, ambientDependencyPath,
                 mode, allowReadOnlyValues, out steps, out sourceRegistration, out var pathError, out var suggestion,
-                out missingMember, out pathCompilation, memberQuery, defaultWritesSource))
+                out missingMember, out pathCompilation, memberQuery, defaultWritesSource,
+                acceptsLeaf: generatedControlTarget && assignment.PropertyName == "Form.IsDirty"
+                    ? static source => source.Type.SpecialType == SpecialType.System_Boolean : acceptsLeaf))
         {
             failure = "Path '" + path + "': " + pathError;
             if (context.NativePathQuery?.Corrections is { } corrections && suggestion is { } fix &&
@@ -1184,7 +1195,8 @@ internal static class WpfCompiledBinding
         out List<PathStep> steps,
         out WpfDependencyPropertyRegistration? sourceRegistration, out string? error, out MissingPropertySuggestion? suggestion,
         out (int SegmentIndex, string Name)? missingMember, out Compilation pathCompilation,
-        WpfNativePathQuery? memberQuery = null, bool requireCompletionSetter = false, bool editableColumn = false)
+        WpfNativePathQuery? memberQuery = null, bool requireCompletionSetter = false, bool editableColumn = false,
+        bool formattedColumn = false, Func<BoundValueType, bool>? acceptsLeaf = null)
     {
         pathCompilation = context.Compilation;
         steps = new List<PathStep>();
@@ -1224,7 +1236,7 @@ internal static class WpfCompiledBinding
                     missingMember = (segmentIndex, missing.Name.Identifier.ValueText);
                 suggestion = SuggestMissingProperty(validation, missing.Name, missing.Access, segmentIndex, mode,
                     requiresNotifications, nativeSourcePath, allowReadOnlyValues, context.NativePathQuery?.Corrections is not null,
-                    memberQuery, requireCompletionSetter, editableColumn);
+                    memberQuery, requireCompletionSetter, editableColumn, formattedColumn, acceptsLeaf);
                 if (suggestion is { IsPrefixCompletion: false } fix) error += " Did you mean '" + fix.NewMember + "'?";
             }
             return false;
@@ -1360,7 +1372,8 @@ internal static class WpfCompiledBinding
     private static MissingPropertySuggestion? SuggestMissingProperty(WpfBindingValidationContext.Snapshot validation,
         IdentifierNameSyntax name, MemberAccessExpressionSyntax member, int segmentIndex, string mode,
         bool requiresNotifications, bool explicitSource, bool allowReadOnlyValues, bool allowPrefixCompletion,
-        WpfNativePathQuery? pathQuery, bool requireCompletionSetter, bool editableColumn)
+        WpfNativePathQuery? pathQuery, bool requireCompletionSetter, bool editableColumn, bool formattedColumn,
+        Func<BoundValueType, bool>? acceptsLeaf)
     {
         if (validation.Model.GetTypeInfo(member.Expression).Type is not INamedTypeSymbol receiver ||
             !IsReadSource(receiver, requiresNotifications, explicitSource, allowReadOnlyValues)) return null;
@@ -1375,7 +1388,8 @@ internal static class WpfCompiledBinding
         foreach (var property in validation.Model.LookupSymbols(name.SpanStart, receiver).OfType<IPropertySymbol>())
         {
             if (!property.CanBeReferencedByName || !IsSupportedPathProperty(property, allowSetterOnly) ||
-                editableColumn && endpoint && !IsEditableColumnType(property.Type) ||
+                editableColumn && endpoint && !IsEditableColumnType(property.Type, formattedColumn, pathQuery?.SupportsGrid35 ?? true) ||
+                endpoint && acceptsLeaf is not null && !acceptsLeaf(new BoundValueType(property.Type, (CSharpCompilation)validation.Compilation)) ||
                 requiresSetter && property.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
                 continue;
 

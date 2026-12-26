@@ -16,16 +16,16 @@ const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
 const gallery = ['gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'favicon.png', 'guide.css']
 const tutorials = [
-  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.3',
-    description: 'Upgrade to TypedXaml.Wpf 3.3 with binding diagnostics, nullable selection, optional worker text batching and Controls guidance.' },
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.5',
+    description: 'Upgrade to TypedXaml.Wpf 3.5, check grid editing and clipboard behavior, and verify direct formatting and Controls defaults.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',
     description: 'Build adaptive WPF forms with MinColumnWidth, StackBelow, inline labels, validation summaries and button shortcuts.' },
   { source: 'docs/Collections25.md', file: 'collections.html', label: 'Collection views',
     description: 'Search, filter, sort, and group WPF ListBox, ListView, and DataGrid collections with compile-time checked paths and column formats.' },
-  { source: 'docs/GridEditing.md', file: 'grid-editing.html', label: 'DataGrid editing (3.4 development)',
-    description: 'Edit enum, date, time and nested values, bind lookup lists and save WPF DataGrid layouts with the 3.4 development build.' },
+  { source: 'docs/GridEditing.md', file: 'grid-editing.html', label: 'DataGrid editing',
+    description: 'Edit formatted numbers and nested values, bind lookup lists, summarize filtered rows and save WPF DataGrid layouts.' },
   { source: 'docs/Details25.md', file: 'details.html', label: 'Selection & conditions',
     description: 'Show the selected row with DetailOf and apply inline conditional setters with When.' },
   { source: 'docs/Controls.md', file: 'controls.html', label: 'Controls overview',

@@ -312,14 +312,14 @@ jobs:
           if ($result.Passed -ne $true) { throw "Native incremental-build verification failed. See $output." }
           exit 0
 
-      - name: Test automatic compiler reuse with MVVM Toolkit
+      - name: Test automatic compiler reuse with MVVM Toolkit and Windows Forms references
         shell: pwsh
         run: |
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-toolkit-reuse-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $verified -OutputRoot $output
+          & ./eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $verified -OutputRoot $output -IncludeWindowsForms
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($result.Passed -ne $true) { throw "Automatic compiler reuse verification failed. See $output." }
+          if ($result.Passed -ne $true -or $result.WindowsForms -ne $true) { throw "Automatic compiler reuse verification failed. See $output." }
           exit 0
 
       - name: Test multi-project WPF resources
@@ -458,6 +458,11 @@ jobs:
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
           $result = Get-Content -LiteralPath (Join-Path $verified "result.json") -Raw | ConvertFrom-Json
           & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim() -LibraryPackage $result.PackagePath
+          $migration = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($migration.Passed -ne $true -or $migration.LibraryPackageSHA256 -cne $result.PackageSHA256 -or
+              ([version]($result.PackageVersion.Split('-')[0]) -ge [version]'3.5.0' -and $migration.GridRulesExampleBuilt -ne $true)) {
+              throw 'The migration CLI and its grid example were not verified against the candidate package.'
+          }
 
       - name: Test the Visual Studio XAML Quick Action
         id: quick-action

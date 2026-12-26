@@ -87,32 +87,36 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             }
             // Lookup paths and column filter bindings became typed in 3.4. Older
             // compilers still accept the original static-resource column options.
-            if (!attributeName && caret > 0 && caret <= text.Length && TagAt(text, caret) == "Column")
+            if (!attributeName && caret > 0 && caret <= text.Length)
             {
                 var offset = text.LastIndexOf('<', caret - 1, Math.Min(65536, caret)) + 1;
-                var tag = text.Substring(offset, caret - offset);
-                if (TryFindAttributeQuote(tag, out var quote) && quote > 0 &&
+                var column = offset > 0 && TagName(text, offset, caret) == "Column";
+                var tag = column || text.IndexOf(":Form.IsDirty", offset, caret - offset, StringComparison.Ordinal) >= 0
+                    ? text.Substring(offset, caret - offset) : null;
+                if (tag is not null && TryFindAttributeQuote(tag, out var quote) && quote > 0 &&
                     AttributeName(tag.Substring(0, quote)) is { } attr)
                 {
-                    if (attr == "Summary")
+                    if (attr.EndsWith(":Form.IsDirty", StringComparison.Ordinal) && !XamlFormProperties.Supports(project, "Form.IsDirty"))
                     {
-                        if (!XamlFormProperties.Supports(project, "Column.Summary")) return null;
-                        var wordStart = caret;
-                        var wordEnd = caret;
-                        while (wordStart > 0 && char.IsLetter(text[wordStart - 1])) wordStart--;
-                        while (wordEnd < text.Length && char.IsLetter(text[wordEnd])) wordEnd++;
-                        var prefix = text.Substring(wordStart, caret - wordStart);
-                        var values = ImmutableArray.Create("Average", "Avg", "Count", "Max", "Min", "Sum")
-                            .Where(v => v.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                            .ToImmutableArray();
-                        return values.IsEmpty ? null : new WpfBindingMemberCompletion(
-                            Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(wordStart, wordEnd), values);
+                        var start = offset + tag.LastIndexOf(attr, quote, StringComparison.Ordinal);
+                        if (XamlFormProperties.AttributeAt(s.Input, s.Compilation, s.Options, start)?.Name.NamespaceName == WpfXmlNamespaces.TypedXaml)
+                            return null;
                     }
-                    if (!WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
-                            "_TypedXamlSupportsGrid34") &&
-                        (attr is "Filter" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding" ||
-                         attr == "Lookup" && !tag.Substring(quote + 1).TrimStart().StartsWith("{StaticResource", StringComparison.Ordinal)))
+                    // Let the compiler resolve the column in each project before intersecting candidates.
+                    if (column && attr is "Summary" or "Sort" or "ClipboardContentBinding" &&
+                        !XamlFormProperties.Supports(project, "Column." + attr))
                         return null;
+                    if (column && !XamlFormProperties.Supports(project, "Column.Sort"))
+                    {
+                        if (attr is "Filter" or "DisplayMemberPath" or "SelectedValuePath" ||
+                            attr == "Lookup" && !tag.Substring(quote + 1).TrimStart().StartsWith("{StaticResource", StringComparison.Ordinal))
+                            return null;
+                        if (attr == "Bind")
+                        {
+                            var attrs = ReadStartTagAttributes(text, offset - 1);
+                            if (attrs.ContainsKey("Format") && IsEditableColumn(attrs)) return null;
+                        }
+                    }
                 }
             }
             var current = attributeName || caret < 0 ? null :
@@ -121,7 +125,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token, s.Dictionary);
             var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
-                caret, token, implicitProperties, attributeName, implicitExtensions);
+                caret, token, implicitProperties, attributeName, implicitExtensions,
+                supportsGrid35: XamlFormProperties.SupportsGrid35(project));
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.
             if (attributeName && !IsStyleTag(text, caret) && !inlineState)
@@ -178,8 +183,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                         {
                             if (attrs.ContainsKey("Format"))
                                 available = available.Remove("Editable");
-                            if (attrs.TryGetValue("Editable", out var editable) && bool.TryParse(editable, out var isEditable) && isEditable ||
-                                attrs.TryGetValue("IsReadOnly", out var readOnly) && bool.TryParse(readOnly, out var isReadOnly) && !isReadOnly)
+                            if (IsEditableColumn(attrs))
                                 available = available.Remove("Format");
                         }
                     }
@@ -263,6 +267,10 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             prefixStart--;
         return prefixStart > 0 && prefixStart < stateStart - 1 && char.IsWhiteSpace(text[prefixStart - 1]);
     }
+
+    private static bool IsEditableColumn(Dictionary<string, string> attrs) =>
+        attrs.TryGetValue("Editable", out var editable) && bool.TryParse(editable, out var isEditable) && isEditable ||
+        attrs.TryGetValue("IsReadOnly", out var readOnly) && bool.TryParse(readOnly, out var isReadOnly) && !isReadOnly;
 
     private static Dictionary<string, string> ReadStartTagAttributes(string text, int tagStart)
     {
@@ -406,8 +414,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (name.EndsWith("TargetName", StringComparison.Ordinal) &&
                 name.Length > 10 && char.IsWhiteSpace(name[name.Length - 11]) && TagName(name, 0, name.Length) == "Set")
                 return !typedCharacter || start == tag.Length - 1;
-            if (name.EndsWith("Summary", StringComparison.Ordinal) &&
-                name.Length > 7 && char.IsWhiteSpace(name[name.Length - 8]) && TagName(name, 0, name.Length) == "Column")
+            if (TagName(name, 0, name.Length) == "Column" && AttributeName(attribute) is "Summary" or "Sort")
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith("Is", StringComparison.Ordinal) &&
                 name.Length > 2 && char.IsWhiteSpace(name[name.Length - 3]) && TagName(name, 0, name.Length) == "Case")
@@ -581,9 +588,16 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                     provider.Services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||
                     XamlProjectOwnership.FindOwners(vs, path) is not { Count: > 0 } owners) return;
                 var solution = provider.Workspace.CurrentSolution;
-                var result = await Task.Run(() => FindMembersAsync(
-                    XamlProjectOwnership.Contexts(solution, owners, token), owners, path,
-                    snapshot.GetText(), caret.Position, token, attributeName), token).ConfigureAwait(false);
+                var (result, describe) = await Task.Run(async () =>
+                {
+                    var contexts = XamlProjectOwnership.Contexts(solution, owners, token);
+                    var text = snapshot.GetText();
+                    var members = await FindMembersAsync(contexts, owners, path, text, caret.Position, token, attributeName)
+                        .ConfigureAwait(false);
+                    var descriptions = members is not null && attributeName && TagAt(text, caret.Position) == "Column"
+                        ? XamlFormProperties.ColumnDescriptions(contexts) : null;
+                    return (members, descriptions);
+                }, token).ConfigureAwait(false);
                 if (result is null) return;
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
                 if (view.IsClosed || snapshot.TextBuffer.CurrentSnapshot != snapshot ||
@@ -605,10 +619,16 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                     XamlBindingQuickFixProvider.ApplyEdits(buffer, snapshot, history, fix, CancellationToken.None);
                 }
 
+                Completion Item(string name)
+                {
+                    if (result.Import is not null) return new ImportCompletion(name, CommitImport);
+                    var item = new Completion(name) { InsertionText = name };
+                    if (describe?.Invoke(name) is { } description) item.Description = description;
+                    return item;
+                }
                 var set = new CompletionSet("TypedXamlMembers", "Typed XAML",
                     snapshot.CreateTrackingSpan(result.Span.Start, result.Span.Length, SpanTrackingMode.EdgeInclusive),
-                    result.Members.Select(name => result.Import is null
-                        ? new Completion(name) { InsertionText = name } : new ImportCompletion(name, CommitImport)), null);
+                    result.Members.Select(Item), null);
                 var point = snapshot.CreateTrackingPoint(caret.Position, PointTrackingMode.Positive);
                 // Reuse an active editor session when it admits supplemental sources.
                 var session = provider.Completion.GetSessions(view).FirstOrDefault(s =>

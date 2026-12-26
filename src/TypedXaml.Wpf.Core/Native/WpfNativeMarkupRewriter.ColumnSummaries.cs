@@ -81,6 +81,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             return false;
         }
         var raw = summary.Value.Trim();
+        // The completion marker is resolved after Bind has supplied the column's leaf type.
+        if (raw == context.NativePathQuery?.ProbeMember) return true;
         if (raw.Equals("Sum", StringComparison.OrdinalIgnoreCase)) kind = ColumnSummaryKind.Sum;
         else if (raw.Equals("Count", StringComparison.OrdinalIgnoreCase)) kind = ColumnSummaryKind.Count;
         else if (raw.Equals("Avg", StringComparison.OrdinalIgnoreCase) ||
@@ -96,6 +98,16 @@ internal sealed partial class WpfNativeMarkupRewriter
         return true;
     }
 
+    private static void OfferSummaryValues(WpfNativePathQuery query, ITypeSymbol? type)
+    {
+        OfferColumnValues(query, "Count");
+        // An incomplete row path can still be edited. Narrow only when its type is known.
+        if (type is null or { TypeKind: TypeKind.Error } || IsNumericSummaryType(type))
+            OfferColumnValues(query, "Sum", "Avg", "Average");
+        if (type is null or { TypeKind: TypeKind.Error } || IsComparableSummaryType(type))
+            OfferColumnValues(query, "Min", "Max");
+    }
+
     private static void ReportSummaryError(BindingContext context, XamlPropertyAssignment summary, string message)
     {
         var diagnostic = new DiagnosticInfo("TX0218", message,
@@ -104,26 +116,8 @@ internal sealed partial class WpfNativeMarkupRewriter
         context.RecordAttributeValueSpan?.Invoke(diagnostic, summary, new TextSpan(0, summary.Value.Length));
     }
 
-    private static bool IsNumericSummaryType(ITypeSymbol type)
-    {
-        switch (WpfExpressionPaths.UnwrapNullable(type).SpecialType)
-        {
-            case SpecialType.System_SByte:
-            case SpecialType.System_Byte:
-            case SpecialType.System_Int16:
-            case SpecialType.System_UInt16:
-            case SpecialType.System_Int32:
-            case SpecialType.System_UInt32:
-            case SpecialType.System_Int64:
-            case SpecialType.System_UInt64:
-            case SpecialType.System_Single:
-            case SpecialType.System_Double:
-            case SpecialType.System_Decimal:
-                return true;
-            default:
-                return false;
-        }
-    }
+    private static bool IsNumericSummaryType(ITypeSymbol type) =>
+        WpfCompiledBinding.IsNumericColumn(WpfExpressionPaths.UnwrapNullable(type));
 
     private static bool IsComparableSummaryType(ITypeSymbol type)
     {
@@ -257,6 +251,10 @@ internal sealed partial class WpfNativeMarkupRewriter
         var cases = new StringBuilder();
         foreach (var summary in ordered)
             EmitSummaryCase(cases, summary);
+        var observed = ordered.Where(s => s.Kind != ColumnSummaryKind.Count).ToArray();
+        var properties = observed.SelectMany(s => s.Segments).Select(s => s.Member).Distinct(StringComparer.Ordinal);
+        var relevant = string.Join(" || ", properties.Select(p => "name == " + CodeGenUtilities.EscapeStringLiteral(p)));
+        var observeSlot = string.Join(" || ", observed.Select(s => "slot == " + s.Slot.ToString(CultureInfo.InvariantCulture)));
 
         var formatHelper = needsFormat ? """
 
@@ -335,7 +333,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
             {{formatHelper}}
 
-                private static string Compute(int slot, global::System.Collections.IEnumerable items,
+                private struct Part<T>
+                {
+                    internal readonly T Value;
+                    internal readonly int Count;
+                    internal Part(T value, int count) { Value = value; Count = count; }
+                }
+
+                private static string Compute(int slot, global::System.Collections.Generic.List<Block> blocks,
                     global::System.Globalization.CultureInfo culture)
                 {
                     switch (slot)
@@ -344,9 +349,163 @@ internal sealed partial class WpfNativeMarkupRewriter
                     }
                 }
 
-                private sealed class SummaryState
+                private static bool ObservesRows(int slot) => {{(observeSlot.Length == 0 ? "false" : observeSlot)}};
+
+                // One weak delegate per block. A retained row cannot keep an abandoned
+                // grid alive, even if the grid was constructed but never loaded.
+                private sealed class Listener
                 {
+                    private readonly global::System.WeakReference<Block> target;
+                    internal readonly global::System.ComponentModel.PropertyChangedEventHandler Handler;
+
+                    internal Listener(Block block)
+                    {
+                        target = new global::System.WeakReference<Block>(block);
+                        Handler = Changed;
+                    }
+
+                    private void Changed(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)
+                    {
+                        if (!target.TryGetTarget(out var block))
+                        {
+                            if (sender is global::System.ComponentModel.INotifyPropertyChanged source)
+                                source.PropertyChanged -= Handler;
+                            return;
+                        }
+                        var name = args?.PropertyName;
+                        if (string.IsNullOrEmpty(name){{(relevant.Length == 0 ? "" : " || " + relevant)}})
+                        {
+                            block.Invalidate();
+                            block.Owner.ScheduleUpdate();
+                        }
+                    }
+                }
+
+                // A notification dirties a bounded group of rows. Shared receivers and
+                // duplicate rows have one subscription per block, independent of column count.
+                private sealed class Block : global::System.Collections.Generic.IEqualityComparer<object>
+                {
+                    internal readonly SummaryState Owner;
+                    internal readonly global::System.Collections.IEnumerable Rows;
+                    internal readonly object[] Results = new object[{{ordered.Length}}];
+                    private Listener listener;
+                    private global::System.Collections.Generic.HashSet<object> sources, next;
+                    private bool hasSilentReceiver;
+                    private int pending = 1;
+                    internal bool Dirty;
+
+                    internal Block(SummaryState owner, global::System.Collections.IEnumerable rows)
+                    {
+                        Owner = owner;
+                        Rows = rows;
+                    }
+
+                    bool global::System.Collections.Generic.IEqualityComparer<object>.Equals(object a, object b) =>
+                        global::System.Object.ReferenceEquals(a, b);
+                    int global::System.Collections.Generic.IEqualityComparer<object>.GetHashCode(object value) =>
+                        global::System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
+
+                    internal void Begin(bool recalculateAll)
+                    {
+                        Dirty = global::System.Threading.Interlocked.Exchange(ref pending, 0) != 0 || recalculateAll;
+                        // Drop cached Min/Max objects even for slots that have left the grid.
+                        if (recalculateAll) global::System.Array.Clear(Results, 0, Results.Length);
+                        // Drop provisional subscriptions from a failed read before retrying.
+                        if (next != null) DiscardPending();
+                        if (Dirty) hasSilentReceiver = false;
+                    }
+                    internal void Invalidate() => global::System.Threading.Interlocked.Exchange(ref pending, 1);
+
+                    internal void Watch(object value, bool nested = false)
+                    {
+                        if (!Dirty) return;
+                        if (!(value is global::System.ComponentModel.INotifyPropertyChanged source))
+                        {
+                            if (nested) hasSilentReceiver = true;
+                            return;
+                        }
+                        if (next == null) next = new global::System.Collections.Generic.HashSet<object>(this);
+                        if (next.Add(value) && (sources == null || !sources.Contains(value)))
+                        {
+                            if (listener == null) listener = new Listener(this);
+                            source.PropertyChanged += listener.Handler;
+                        }
+                    }
+
+                    private void DiscardPending()
+                    {
+                        if (next == null) return;
+                        foreach (var item in next)
+                            if (sources == null || !sources.Contains(item))
+                                ((global::System.ComponentModel.INotifyPropertyChanged)item).PropertyChanged -= listener.Handler;
+                        next = null;
+                    }
+
+                    internal bool Finish(bool detach, bool completed = true, bool reset = false)
+                    {
+                        if (detach)
+                        {
+                            if (listener != null)
+                            {
+                                if (sources != null)
+                                    foreach (var item in sources)
+                                        ((global::System.ComponentModel.INotifyPropertyChanged)item).PropertyChanged -= listener.Handler;
+                                DiscardPending();
+                            }
+                            sources = null;
+                            Dirty = false;
+                            return false;
+                        }
+                        if (!completed)
+                        {
+                            Invalidate();
+                            if (!Dirty) return sources != null;
+                            // A getter may have failed before reaching later rows or columns.
+                            // Keep the last complete set and the current attempt until retry.
+                            // A rebuild must still retire rows no longer present in the view.
+                            hasSilentReceiver = true;
+                            if (Rows is global::System.Collections.Generic.List<object> rows)
+                                foreach (var row in rows) Watch(row);
+                            if (!reset) return sources != null || next != null;
+                        }
+                        if (Dirty)
+                        {
+                            if (sources != null)
+                                foreach (var item in sources)
+                                    if (next == null || !next.Contains(item))
+                                        ((global::System.ComponentModel.INotifyPropertyChanged)item).PropertyChanged -= listener.Handler;
+                            sources = next;
+                            next = null;
+                            Dirty = false;
+                        }
+                        return sources != null;
+                    }
+
+                    internal void InvalidateEdit(object row)
+                    {
+                        // A non-notifying receiver can be shared with an edited row in another block.
+                        if (hasSilentReceiver) { Invalidate(); return; }
+                        if (row is global::System.ComponentModel.INotifyPropertyChanged)
+                        {
+                            if (sources != null && sources.Contains(row)) Invalidate();
+                            return;
+                        }
+                        foreach (var item in Rows)
+                            if (global::System.Object.ReferenceEquals(item, row)) { Invalidate(); break; }
+                    }
+                }
+
+                private sealed class SummaryState : global::System.Windows.DependencyObject
+                {
+                    private static readonly global::System.Windows.DependencyProperty LanguageProperty =
+                        global::System.Windows.DependencyProperty.Register("Language", typeof(global::System.Windows.Markup.XmlLanguage),
+                            typeof(SummaryState), new global::System.Windows.PropertyMetadata(null,
+                                (d, e) => ((SummaryState)d).InvalidateAll()));
                     private readonly global::System.Windows.Controls.DataGrid grid;
+                    private readonly global::System.Collections.Generic.List<Block> blocks = new global::System.Collections.Generic.List<Block>();
+                    private global::System.Collections.Generic.HashSet<object> removedRows;
+                    private bool rebuild;
+                    private bool recalculateAll;
                     private volatile bool attached;
                     private int refreshPending;
                     private int editRefreshPending;
@@ -358,6 +517,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                     internal SummaryState(global::System.Windows.Controls.DataGrid grid)
                     {
                         this.grid = grid;
+                        // String extrema depend on the comparison culture, not just display formatting.
+                        global::System.Windows.Data.BindingOperations.SetBinding(this, LanguageProperty,
+                            new global::System.Windows.Data.Binding
+                            {
+                                Source = grid,
+                                Path = new global::System.Windows.PropertyPath(global::System.Windows.FrameworkElement.LanguageProperty),
+                                Mode = global::System.Windows.Data.BindingMode.OneWay
+                            });
                         grid.Loaded += OnLoaded;
                         grid.Unloaded += OnUnloaded;
                     }
@@ -370,23 +537,25 @@ internal sealed partial class WpfNativeMarkupRewriter
                             global::System.Collections.Specialized.CollectionChangedEventManager.AddHandler(
                                 (global::System.Collections.Specialized.INotifyCollectionChanged)grid.Items, OnCollectionChanged);
                             global::System.Collections.Specialized.CollectionChangedEventManager.AddHandler(
-                                grid.Columns, OnCollectionChanged);
+                                grid.Columns, OnColumnsChanged);
                             grid.CellEditEnding += OnCellEditEnding;
                             grid.RowEditEnding += OnRowEditEnding;
                         }
-                        Update();
+                        Update(true);
                     }
 
                     private void DetachHandlers()
                     {
                         if (!attached) return;
                         attached = false;
+                        removedRows = null;
+                        ClearBlocks();
                         global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
                         global::System.Threading.Interlocked.Exchange(ref editRefreshPending, 0);
                         global::System.Collections.Specialized.CollectionChangedEventManager.RemoveHandler(
                             (global::System.Collections.Specialized.INotifyCollectionChanged)grid.Items, OnCollectionChanged);
                         global::System.Collections.Specialized.CollectionChangedEventManager.RemoveHandler(
-                            grid.Columns, OnCollectionChanged);
+                            grid.Columns, OnColumnsChanged);
                         grid.CellEditEnding -= OnCellEditEnding;
                         grid.RowEditEnding -= OnRowEditEnding;
                     }
@@ -394,6 +563,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     internal void Dispose()
                     {
                         DetachHandlers();
+                        global::System.Windows.Data.BindingOperations.ClearBinding(this, LanguageProperty);
                         grid.Loaded -= OnLoaded;
                         grid.Unloaded -= OnUnloaded;
                     }
@@ -402,29 +572,60 @@ internal sealed partial class WpfNativeMarkupRewriter
 
                     private void OnUnloaded(object sender, global::System.Windows.RoutedEventArgs args) => DetachHandlers();
 
-                    private void OnCollectionChanged(object sender, global::System.Collections.Specialized.NotifyCollectionChangedEventArgs args) =>
+                    private void InvalidateAll()
+                    {
+                        if (!attached) return;
+                        removedRows = null;
+                        recalculateAll = rebuild = true;
                         ScheduleUpdate();
+                    }
+
+                    private void OnColumnsChanged(object sender, global::System.Collections.Specialized.NotifyCollectionChangedEventArgs args) =>
+                        InvalidateAll();
+
+                    private void OnCollectionChanged(object sender, global::System.Collections.Specialized.NotifyCollectionChangedEventArgs args)
+                    {
+                        if (recalculateAll || args.Action == global::System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+                        {
+                            InvalidateAll();
+                            return;
+                        }
+                        // A row can leave the view and return to its original position before
+                        // SyncRows runs. Its values and nested receivers may have changed.
+                        if (blocks.Count != 0 && args.OldItems != null &&
+                            args.Action != global::System.Collections.Specialized.NotifyCollectionChangedAction.Move)
+                        {
+                            if (removedRows == null) removedRows = new global::System.Collections.Generic.HashSet<object>(blocks[0]);
+                            foreach (var row in args.OldItems) removedRows.Add(row);
+                        }
+                        if (removedRows != null && args.NewItems != null)
+                            foreach (var row in args.NewItems)
+                                if (removedRows.Contains(row)) { InvalidateAll(); return; }
+                        rebuild = true;
+                        ScheduleUpdate();
+                    }
 
                     private void OnCellEditEnding(object sender, global::System.Windows.Controls.DataGridCellEditEndingEventArgs args)
                     {
-                        ScheduleEditUpdate();
+                        ScheduleEditUpdate(args.Row.Item);
                     }
 
                     private void OnRowEditEnding(object sender, global::System.Windows.Controls.DataGridRowEditEndingEventArgs args)
                     {
-                        ScheduleEditUpdate();
+                        ScheduleEditUpdate(args.Row.Item);
                     }
 
-                    private void ScheduleEditUpdate()
+                    private void ScheduleEditUpdate(object row)
                     {
                         if (!attached) return;
+                        foreach (var block in blocks) block.InvalidateEdit(row);
                         if (global::System.Threading.Interlocked.Exchange(ref editRefreshPending, 1) != 0) return;
                         var callback = editRefreshCallback;
                         if (callback == null)
                             editRefreshCallback = callback = () =>
                             {
                                 global::System.Threading.Interlocked.Exchange(ref editRefreshPending, 0);
-                                if (attached) Update();
+                                if (attached) Update(rebuild || blocks.Count == 0);
                             };
                         var onAbort = editAbortCallback;
                         if (onAbort == null)
@@ -444,7 +645,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                             global::System.Threading.Interlocked.Exchange(ref editRefreshPending, 0);
                     }
 
-                    private void ScheduleUpdate()
+                    internal void ScheduleUpdate()
                     {
                         if (!attached) return;
                         if (global::System.Threading.Interlocked.Exchange(ref refreshPending, 1) != 0) return;
@@ -453,7 +654,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                             refreshCallback = callback = () =>
                             {
                                 global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
-                                if (attached) Update();
+                                if (attached) Update(rebuild);
                             };
                         var onAbort = abortCallback;
                         if (onAbort == null)
@@ -473,20 +674,86 @@ internal sealed partial class WpfNativeMarkupRewriter
                             global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
                     }
 
-                    private void Update()
+                    private void ClearBlocks(int keep = 0)
+                    {
+                        for (int i = keep; i < blocks.Count; i++) blocks[i].Finish(true);
+                        blocks.RemoveRange(keep, blocks.Count - keep);
+                    }
+
+                    private void SyncRows()
+                    {
+                        int count = 0;
+                        Block block = null;
+                        global::System.Collections.Generic.List<object> rows = null;
+                        foreach (var item in grid.Items)
+                        {
+                            int index = count % 64;
+                            if (index == 0)
+                            {
+                                if (count / 64 == blocks.Count)
+                                    blocks.Add(new Block(this, new global::System.Collections.Generic.List<object>(64)));
+                                block = blocks[count / 64];
+                                rows = (global::System.Collections.Generic.List<object>)block.Rows;
+                            }
+                            if (index == rows.Count) { rows.Add(item); block.Invalidate(); }
+                            else if (!global::System.Object.ReferenceEquals(rows[index], item))
+                            {
+                                rows[index] = item;
+                                block.Invalidate();
+                            }
+                            count++;
+                        }
+                        int last = count % 64;
+                        if (last != 0 && last < rows.Count)
+                        {
+                            rows.RemoveRange(last, rows.Count - last);
+                            block.Invalidate();
+                        }
+                        ClearBlocks(count / 64 + (last == 0 ? 0 : 1));
+                    }
+
+                    private void Update(bool reset)
                     {
                         var columns = grid.Columns;
-                        if (columns.Count == 0) return;
-                        var items = grid.Items;
-                        var culture = ResolveCulture(grid);
-                        for (int i = 0; i < columns.Count; i++)
+                        bool refreshAll = recalculateAll;
+                        recalculateAll = false;
+                        if (reset)
                         {
-                            var column = columns[i];
-                            var slot = GetSlot(column);
-                            if (slot < 0) continue;
-                            var next = Compute(slot, items, culture);
-                            if (!string.Equals(GetText(column), next, global::System.StringComparison.Ordinal))
-                                SetText(column, next);
+                            removedRows = null;
+                            rebuild = false;
+                            if (columns.Count == 0) { ClearBlocks(); return; }
+                            bool watch = false;
+                            foreach (var column in columns)
+                            {
+                                int slot = GetSlot(column);
+                                if (ObservesRows(slot)) { watch = true; break; }
+                            }
+                            if (watch) SyncRows();
+                            else { ClearBlocks(); blocks.Add(new Block(this, grid.Items)); }
+                        }
+                        else if (blocks.Count == 0) return;
+                        foreach (var block in blocks) block.Begin(refreshAll);
+                        var culture = ResolveCulture(grid);
+                        var completed = false;
+                        try
+                        {
+                            for (int i = 0; i < columns.Count; i++)
+                            {
+                                var column = columns[i];
+                                var slot = GetSlot(column);
+                                if (slot < 0) continue;
+                                var next = Compute(slot, blocks, culture);
+                                if (!string.Equals(GetText(column), next, global::System.StringComparison.Ordinal))
+                                    SetText(column, next);
+                            }
+                            completed = true;
+                        }
+                        finally
+                        {
+                            bool tracking = false;
+                            foreach (var block in blocks)
+                                tracking |= block.Finish(false, completed, reset);
+                            if (!tracking) blocks.Clear();
                         }
                     }
                 }
@@ -497,103 +764,146 @@ internal sealed partial class WpfNativeMarkupRewriter
     private static void EmitSummaryCase(StringBuilder cases, ColumnSummary summary)
     {
         var slot = summary.Slot.ToString(CultureInfo.InvariantCulture);
-        var formatLiteral = summary.Format is null ? "null" : CodeGenUtilities.EscapeStringLiteral(summary.Format);
-        cases.Append("            case ").Append(slot).AppendLine(":");
-        cases.AppendLine("            {");
+        var format = summary.Format is null ? "null" : CodeGenUtilities.EscapeStringLiteral(summary.Format);
+        var type = summary.Kind switch
+        {
+            ColumnSummaryKind.Count => "int",
+            ColumnSummaryKind.Sum or ColumnSummaryKind.Avg => summary.AccumulatorType,
+            _ => summary.UnwrappedValueType
+        };
+        var part = "Part<" + type + ">";
+        var read = new StringBuilder();
+        var value = "1";
+        if (summary.Kind == ColumnSummaryKind.Count)
+        {
+            read.AppendLine("                    if (global::System.Object.ReferenceEquals(item, global::System.Windows.Data.CollectionView.NewItemPlaceholder)) continue;");
+            read.Append("                    if (!(item is ").Append(summary.RowType).AppendLine(")) continue;");
+        }
+        else EmitRowRead(read, summary, out value);
+
+        var result = "total.Value";
+        if (summary.Kind == ColumnSummaryKind.Sum && summary.Format is not null &&
+            (type == "long" || type == "decimal" && summary.UnwrappedValueType is not ("decimal" or "global::System.Decimal")))
+        {
+            // D and X need an integer, and negative X values depend on the original bit width.
+            // Keep a wider total when narrowing it back to the row type would overflow.
+            var integer = summary.UnwrappedValueType;
+            result = $"total.Value >= {integer}.MinValue && total.Value <= {integer}.MaxValue " +
+                $"? (object)({integer})total.Value : total.Value";
+        }
+        var render = "FormatValue(" + result + ", " + format + ", culture)";
+        var retry = string.Empty;
+        string merge;
         switch (summary.Kind)
         {
             case ColumnSummaryKind.Count:
-                cases.AppendLine("                int count = 0;");
-                cases.AppendLine("                foreach (var item in items)");
-                cases.AppendLine("                {");
-                cases.AppendLine("                    if (item == null || global::System.Object.ReferenceEquals(item, global::System.Windows.Data.CollectionView.NewItemPlaceholder)) continue;");
-                cases.Append("                    if (item is ").Append(summary.RowType).AppendLine(") count++;");
-                cases.AppendLine("                }");
-                cases.AppendLine("                return count.ToString(culture);");
+                merge = "return new Part<int>(left.Value + right.Value, 1);";
+                render = "total.Value.ToString(culture)";
                 break;
-
+            case ColumnSummaryKind.Sum when type == "decimal":
+                // Keep an overflow local to this block so a subsequent correction can recover.
+                merge = """
+                    if (left.Count < 0 || right.Count < 0) return new Part<decimal>(0m, -1);
+                    try { return new Part<decimal>(left.Value + right.Value, 1); }
+                    catch (global::System.OverflowException) { return new Part<decimal>(0m, -1); }
+                    """;
+                retry = """
+                    // A partial sum may overflow before it cancels an earlier block's negative balance.
+                    if (total.Count < 0)
+                    {
+                        total = default(Part<decimal>);
+                        foreach (var block in blocks) total = Read(block, total);
+                    }
+                    """;
+                render = "total.Count < 0 ? string.Empty : " + render;
+                break;
             case ColumnSummaryKind.Sum:
-                cases.Append("                ").Append(summary.AccumulatorType).Append(" sum = ")
-                    .Append(ZeroLiteral(summary.AccumulatorType)).AppendLine(";");
-                if (summary.AccumulatorType == "decimal")
-                {
-                    cases.AppendLine("                try");
-                    cases.AppendLine("                {");
-                    cases.AppendLine("                    foreach (var item in items)");
-                    cases.AppendLine("                    {");
-                    EmitRowRead(cases, summary, out var sumVal);
-                    cases.Append("                        sum += ").Append(sumVal).AppendLine(";");
-                    cases.AppendLine("                    }");
-                    cases.AppendLine("                }");
-                    cases.AppendLine("                catch (global::System.OverflowException) { return string.Empty; }");
-                }
-                else
-                {
-                    cases.AppendLine("                foreach (var item in items)");
-                    cases.AppendLine("                {");
-                    EmitRowRead(cases, summary, out var sumVal);
-                    cases.Append("                    sum += ").Append(sumVal).AppendLine(";");
-                    cases.AppendLine("                }");
-                }
-                cases.Append("                return FormatValue(sum, ").Append(formatLiteral).AppendLine(", culture);");
+                merge = "return new " + part + "(left.Value + right.Value, 1);";
                 break;
-
             case ColumnSummaryKind.Avg:
-                cases.Append("                ").Append(summary.AccumulatorType).Append(" avg = ")
-                    .Append(ZeroLiteral(summary.AccumulatorType)).AppendLine(";");
-                cases.AppendLine("                int count = 0;");
-                cases.AppendLine("                foreach (var item in items)");
-                cases.AppendLine("                {");
-                EmitRowRead(cases, summary, out var avgVal);
-                cases.AppendLine("                    count++;");
-                if (summary.AccumulatorType == "decimal")
-                    cases.Append("                    avg += ((decimal)").Append(avgVal).AppendLine(" - avg) / count;");
-                else
-                    cases.Append("                    avg += ((double)").Append(avgVal).AppendLine(" - avg) / count;");
-                cases.AppendLine("                }");
-                cases.Append("                return count == 0 ? string.Empty : FormatValue(avg, ")
-                    .Append(formatLiteral).AppendLine(", culture);");
+                // A running decimal mean can drift across a currency rounding boundary.
+                // Keep an exact sum until overflow, then use a negative count to mark
+                // that this partial result contains a mean instead of a sum.
+                var decimalAverage = type == "decimal";
+                var inputs = decimalAverage ? """
+                    if (left.Count > 0 && right.Count > 0)
+                    {
+                        try { return new Part<decimal>(left.Value + right.Value, left.Count + right.Count); }
+                        catch (global::System.OverflowException) { }
+                    }
+                    int leftCount = global::System.Math.Abs(left.Count);
+                    int rightCount = global::System.Math.Abs(right.Count);
+                    var a = left.Count < 0 ? left.Value : left.Value / leftCount;
+                    var b = right.Count < 0 ? right.Value : right.Value / rightCount;
+                    """ : """
+                    int leftCount = left.Count;
+                    int rightCount = right.Count;
+                    var a = left.Value;
+                    var b = right.Value;
+                    """;
+                // Opposite signs can overflow a difference even when the mean is zero.
+                merge = $$"""
+                    {{inputs}}
+                    int count = leftCount + rightCount;
+                    {{type}} mean;
+                    if ((a < 0) != (b < 0) &&
+                        (global::System.Math.Abs(a) >= {{type}}.MaxValue / 2 || global::System.Math.Abs(b) >= {{type}}.MaxValue / 2))
+                        mean = a * (({{type}})leftCount / count) + b * (({{type}})rightCount / count);
+                    else
+                        mean = a + (b - a) / count * rightCount;
+                    return new {{part}}(mean, {{(decimalAverage ? "-count" : "count")}});
+                    """;
+                if (decimalAverage)
+                    render = "FormatValue(total.Count < 0 ? total.Value : total.Value / total.Count, " + format + ", culture)";
+                render = "total.Count == 0 ? string.Empty : " + render;
                 break;
-
-            case ColumnSummaryKind.Min:
-            case ColumnSummaryKind.Max:
-                var op = summary.Kind == ColumnSummaryKind.Min ? "< 0" : "> 0";
-                var isFloat = summary.UnwrappedValueType is "float" or "global::System.Single";
-                var isDouble = summary.UnwrappedValueType is "double" or "global::System.Double";
-                var isString = summary.UnwrappedValueType is "string" or "global::System.String";
-                cases.AppendLine("                bool hasValue = false;");
-                cases.Append("                ").Append(summary.UnwrappedValueType).Append(" best = default(")
-                    .Append(summary.UnwrappedValueType).AppendLine(");");
-                cases.AppendLine("                foreach (var item in items)");
-                cases.AppendLine("                {");
-                EmitRowRead(cases, summary, out var cmpVal);
-                if (isFloat)
-                    cases.Append("                    if (float.IsNaN(").Append(cmpVal).AppendLine(")) continue;");
-                else if (isDouble)
-                    cases.Append("                    if (double.IsNaN(").Append(cmpVal).AppendLine(")) continue;");
-                if (isString)
-                    cases.Append("                    if (!hasValue || string.Compare(").Append(cmpVal)
-                        .Append(", best, culture, global::System.Globalization.CompareOptions.None) ").Append(op).AppendLine(")");
-                else
-                    cases.Append("                    if (!hasValue || global::System.Collections.Generic.Comparer<")
-                        .Append(summary.UnwrappedValueType).Append(">.Default.Compare(").Append(cmpVal)
-                        .Append(", best) ").Append(op).AppendLine(")");
-                cases.AppendLine("                    {");
-                cases.Append("                        best = ").Append(cmpVal).AppendLine(";");
-                cases.AppendLine("                        hasValue = true;");
-                cases.AppendLine("                    }");
-                cases.AppendLine("                }");
-                cases.Append("                return !hasValue ? string.Empty : FormatValue(best, ")
-                    .Append(formatLiteral).AppendLine(", culture);");
+            default:
+                if (type is "float" or "global::System.Single" or "double" or "global::System.Double")
+                    read.Append("                    if (").Append(type).Append(".IsNaN(").Append(value).AppendLine(")) continue;");
+                var compare = type is "string" or "global::System.String"
+                    ? "string.Compare(right.Value, left.Value, culture, global::System.Globalization.CompareOptions.None)"
+                    : "global::System.Collections.Generic.Comparer<" + type + ">.Default.Compare(right.Value, left.Value)";
+                merge = "return " + compare + (summary.Kind == ColumnSummaryKind.Min ? " < 0" : " > 0") + " ? right : left;";
+                render = "total.Count == 0 ? string.Empty : " + render;
                 break;
         }
-        cases.AppendLine("            }");
+
+        cases.AppendLine($$"""
+                        case {{slot}}:
+                        {
+                            {{part}} Merge({{part}} left, {{part}} right)
+                            {
+                                if (left.Count == 0) return right;
+                                if (right.Count == 0) return left;
+                                {{merge}}
+                            }
+
+                            {{part}} Read(Block block, {{part}} partial)
+                            {
+                                foreach (var item in block.Rows)
+                                {
+            {{read}}                        partial = Merge(partial, new {{part}}({{value}}, 1));
+                                }
+                                return partial;
+                            }
+
+                            var total = default({{part}});
+                            foreach (var block in blocks)
+                            {
+                                if (block.Dirty) block.Results[slot] = Read(block, default({{part}}));
+                                total = Merge(total, ({{part}})block.Results[slot]);
+                            }
+                            {{retry}}
+                            return {{render}};
+                        }
+            """);
     }
 
     private static void EmitRowRead(StringBuilder cases, ColumnSummary summary, out string valueExpr)
     {
         cases.AppendLine("                    if (item == null || global::System.Object.ReferenceEquals(item, global::System.Windows.Data.CollectionView.NewItemPlaceholder)) continue;");
         cases.Append("                    if (!(item is ").Append(summary.RowType).AppendLine(" row)) continue;");
+        cases.AppendLine("                    block.Watch(row);");
         var receiver = "row";
         for (int i = 0; i < summary.Segments.Length - 1; i++)
         {
@@ -604,6 +914,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (seg.IsReference)
             {
                 cases.Append("                    if (global::System.Object.ReferenceEquals(").Append(varName).AppendLine(", null)) continue;");
+                cases.Append("                    block.Watch(").Append(varName).AppendLine(", nested: true);");
                 receiver = varName;
             }
             else if (seg.IsNullableValue)
@@ -634,11 +945,4 @@ internal sealed partial class WpfNativeMarkupRewriter
             valueExpr = "v";
         }
     }
-
-    private static string ZeroLiteral(string accumulatorType) => accumulatorType switch
-    {
-        "decimal" => "0m",
-        "double" => "0d",
-        _ => "0L"
-    };
 }

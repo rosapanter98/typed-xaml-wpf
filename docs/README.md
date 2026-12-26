@@ -2,7 +2,7 @@
 
 Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
-The [3.0 upgrade guide](Upgrade3.md) covers [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings), a [filter component](Upgrade3.md#2-reactive-component-authoring) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
+The [3.5 upgrade guide](Upgrade3.md) covers [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings), a [filter component](Upgrade3.md#2-reactive-component-authoring) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
 
 ## Compact syntax
 
@@ -11,7 +11,7 @@ forms below still work.
 
 | Task | Guide |
 | --- | --- |
-| Upgrade an existing app | [Check 3.0 defaults and rollback](Upgrade3.md) · [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
+| Upgrade an existing app | [Check 3.5 defaults and rollback](Upgrade3.md) · [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
 | Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
 | Browse records (2.5) | [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) · [Defer thumbnails](SimpleXaml.md#defer-thumbnail-bindings) · [Checkout example](../samples/EquipmentCheckout/Views/LoanBrowser.xaml) |
 | Protect a draft or edit a grid cell | [Form, Section, FormActions, ValidationSummary, ConfirmButton, Lookup and Editor](Forms.md) |
@@ -93,7 +93,8 @@ forms below still work.
 | Inline state setters (2.10) | `Hover.Background="..."`, `Focus.BorderBrush="..."`, `Pressed.Opacity="..."`, `Disabled.Opacity="..."`, `Checked.*`, `Selected.*` — compiled into native WPF `Style` triggers (moves matching base attributes into base `Setter`s and preserves `Style="..."` via `BasedOn`) |
 | [Show an empty list template](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | `tx:Items.EmptyTemplate="{StaticResource Empty}"` |
 | [Generate read-only columns](SimpleXaml.md#infer-a-row-type-from-itemssource) | `<DataGrid ItemsSource="{tx:Bind Loans}" IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower" />` |
-| [Edit and filter a grid](GridEditing.md) (3.4 in development) | `<Column Bind="Status" Editable="True" />`, `Lookup="{Bind Suppliers}"`, `Sort`, `Filter`, `ShowValidation` and `RememberLayout` |
+| [Edit and summarize a grid](GridEditing.md) (3.5) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `Lookup="{Bind Suppliers}"`, `Sort`, `Filter`, `Summary`, `ShowValidation` and `RememberLayout` |
+| [Track unsaved input](Forms.md#track-unsaved-input) (3.5) | `<StackPanel tx:Form.IsDirty="{Bind IsDirty}">` |
 | [Type explicit DataGrid columns](SimpleXaml.md#type-templates-styles-and-grid-columns) | `tx:DataGrid.RowType="vm:Loan"` |
 | [Defer a section](SimpleXaml.md#load-a-view-section-when-it-is-needed) | `tx:ContentControl.Load="{tx:Bind ShowDetails}"` |
 | [Read a UserControl property](SimpleXaml.md#bind-a-child-to-its-owning-usercontrol) | `Text="{tx:Control Caption}"` |

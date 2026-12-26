@@ -69,7 +69,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (completionProbe is not null)
         {
             if (hasValidHost && !list && hasValidSource)
-                OfferColumnFilterCompletion(completionProbe, row!, context.NativePathQuery!);
+                OfferColumnQueryCompletion(completionProbe, columns!, options, row!, context);
             if (options.Count == 0 && (columns is null || columns.Count == 0))
                 return;
         }
@@ -275,15 +275,19 @@ internal sealed partial class WpfNativeMarkupRewriter
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, XAttribute? columnTarget = null,
         ITypeSymbol? expectedType = null)
     {
+        WpfCompiledBinding.BoundValueType? source = null;
         if (WpfCompiledBinding.IsDirectMarker(search.Value, context) &&
             parser.TryParseMarkupExtension(search.Value.Trim(), out var markup) &&
             markup.NamedArguments.Keys.All(k => k is "Path" or "Mode"))
         {
-            WpfCompiledBinding.BoundValueType? source = null;
             var diagnosticsBefore = context.Diagnostics.Count;
+            // Suggest only properties the same query can bind. Roslyn resolves
+            // source-defined enums in the validation snapshot for each path.
+            bool AcceptsSource(WpfCompiledBinding.BoundValueType value) =>
+                AcceptsFilterSourceType(value, expectedType, context.Compilation);
             WpfCompiledBinding.BindControlTarget(markup, search, host, "Search", context,
-                out var expression, out var bindingKind, result => source = result);
-            if (source is { } bound && AcceptsFilterSourceType(bound, expectedType, context.Compilation))
+                out var expression, out var bindingKind, result => source = result, acceptsLeaf: AcceptsSource);
+            if (source is { } bound && AcceptsSource(bound))
             {
                 if (!IsDesignerPreview)
                 {
@@ -298,11 +302,16 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (source is null && context.Diagnostics.Count > diagnosticsBefore)
                 return false;
         }
-        var expected = expectedType is null || expectedType.SpecialType == SpecialType.System_String
-            ? "a string"
-            : $"a {expectedType.Name} or {expectedType.Name}?";
-        Report(context, search.Line, search.Column, (columnTarget is null ? "tx:Items.Search" : "Column Filter") +
-            $" requires tx:Bind to {expected} property on the view model.");
+        if (columnTarget is null)
+            Report(context, search.Line, search.Column, "tx:Items.Search requires tx:Bind to a string property on the view model.");
+        else
+        {
+            var expected = expectedType is null || expectedType.SpecialType == SpecialType.System_String
+                ? "string"
+                : $"{expectedType.ToDisplayString()} or {expectedType.ToDisplayString()}?";
+            var actual = source is { } supplied ? $" The bound property has type '{supplied.Type.ToDisplayString()}'." : "";
+            ReportColumnOption(context, search, $"requires tx:Bind to a view model property of type {expected}.{actual}");
+        }
         return false;
     }
 

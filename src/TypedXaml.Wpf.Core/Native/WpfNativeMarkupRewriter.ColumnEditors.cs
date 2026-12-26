@@ -13,7 +13,7 @@ namespace TypedXaml.Wpf.Core.Native;
 
 internal sealed partial class WpfNativeMarkupRewriter
 {
-    private sealed record ColumnEditor(string TypeName, string? Choices, bool Nullable);
+    private sealed record ColumnEditor(string TypeName, string? Choices, bool Nullable, bool Numeric);
     private Dictionary<XElement, ColumnEditor>? columnEditors;
     private Dictionary<(string Type, bool Nullable), string>? enumChoices;
     private XName? columnEditorOwner;
@@ -47,7 +47,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (!enumChoices.TryGetValue(key, out choices))
                 enumChoices.Add(key, choices = "Choices" + enumChoices.Count.ToString(CultureInfo.InvariantCulture));
         }
-        (columnEditors ??= new()).Add(column, new ColumnEditor(value.Name, choices, nullable));
+        (columnEditors ??= new()).Add(column,
+            new ColumnEditor(value.Name, choices, nullable, WpfCompiledBinding.IsNumericColumn(value)));
     }
 
     private bool ApplyColumnEditor(XElement column)
@@ -66,7 +67,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             return true;
         }
 
-        column.Name = owner;
+        column.Name = editor.Numeric ? owner.Namespace + (owner.LocalName + "_Number") : owner;
+        if (editor.Numeric && editor.TypeName is "Double" or "Single")
+            column.SetAttributeValue("RoundTrip", "True");
         var style = new XElement(TextEditor.Style);
         if (editor.TypeName is "DateTime" or "DateOnly" or "DateTimeOffset")
             style.Add(new XElement(CalendarEditor.Template));
@@ -145,7 +148,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     private void EmitEditorHelpers(StringBuilder source, string owner)
     {
-        var types = columnEditors?.Values.Where(editor => editor.Choices is null)
+        var types = columnEditors?.Values.Where(editor => editor.Choices is null && !editor.Numeric)
             .Select(editor => editor.TypeName).ToArray() ?? Array.Empty<string>();
         source.Append(types.Length == 0 ? "public static class " : "public sealed class ").Append(owner);
         if (types.Length != 0) source.Append(" : global::System.Windows.Controls.DataGridTextColumn");
@@ -170,6 +173,15 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (guardNestedEdits) source.AppendLine(EmitReceiverGuard(owner));
         if (types.Length != 0) source.AppendLine(EmitTemporalEditor(owner, types));
         source.AppendLine("}");
+        if (columnEditors?.Values.Any(editor => editor.Numeric) == true)
+        {
+            source.Append("public sealed class ").Append(owner)
+                .AppendLine("_Number : global::System.Windows.Controls.DataGridTextColumn\n{");
+            var floating = columnEditors.Values.Any(editor => editor.Numeric && editor.TypeName is "Double" or "Single");
+            if (floating) source.AppendLine(FloatingPointEditor);
+            source.AppendLine(EmitUnformattedEditor(temporal: false, floating: floating));
+            source.AppendLine("}");
+        }
     }
 
     // A lookup resolves the row value to a choice and follows its display path.
@@ -180,6 +192,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             internal {{label}}()
             {
                 Style = global::System.Windows.Controls.DataGridTextColumn.DefaultElementStyle;
+                VerticalAlignment = global::System.Windows.VerticalAlignment.Center;
             }
         }
         """;
@@ -277,11 +290,41 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
         """;
 
-    // A column is shared across rows. Keep original Kind on the active editor only,
-    // and never reference DateOnly/TimeOnly in projects that do not use them.
-    private static string EmitTemporalEditor(string owner, string[] types) => $$"""
-            private static readonly global::System.Globalization.CultureInfo Invariant = global::System.Globalization.CultureInfo.InvariantCulture;
+    // The display binding owns StringFormat and copy conversion. An editor must
+    // start from the original value so editing a rounded amount cannot truncate it.
+    // Framework can shorten G to 15/7 digits and even R can lose a digit.
+    // Only expand to G17/G9 if reading the shorter text would change the value.
+    private const string FloatingPointEditor = """
+            public bool RoundTrip { get; set; }
 
+            private sealed class FloatingPointText : global::System.Windows.Data.IValueConverter
+            {
+                internal static readonly FloatingPointText Instance = new FloatingPointText();
+
+                public object Convert(object value, global::System.Type target, object parameter, global::System.Globalization.CultureInfo culture)
+                {
+                    const global::System.Globalization.NumberStyles style = global::System.Globalization.NumberStyles.Float;
+                    if (value is double d)
+                    {
+                        var text = d.ToString("R", culture);
+                        return double.TryParse(text, style, culture, out var parsed) && parsed.Equals(d)
+                            ? text : d.ToString("G17", culture);
+                    }
+                    if (value is float f)
+                    {
+                        var text = f.ToString("R", culture);
+                        return float.TryParse(text, style, culture, out var parsed) && parsed.Equals(f)
+                            ? text : f.ToString("G9", culture);
+                    }
+                    return value;
+                }
+
+                // Leave blank handling, validation and source conversion to WPF.
+                public object ConvertBack(object value, global::System.Type target, object parameter, global::System.Globalization.CultureInfo culture) => value;
+            }
+        """;
+
+    private static string EmitUnformattedEditor(bool temporal, bool floating = false) => $$"""
             protected override global::System.Windows.FrameworkElement GenerateEditingElement(
                 global::System.Windows.Controls.DataGridCell cell, object item)
             {
@@ -297,10 +340,18 @@ internal sealed partial class WpfNativeMarkupRewriter
                     ValidatesOnNotifyDataErrors = source.ValidatesOnNotifyDataErrors,
                     NotifyOnValidationError = source.NotifyOnValidationError,
                     ConverterCulture = source.ConverterCulture,
-                    Converter = new EditValue()
+                    {{(temporal ? "Converter = new EditValue()" :
+                        (floating ? "Converter = RoundTrip ? FloatingPointText.Instance : null, " : "") + "TargetNullValue = source.TargetNullValue")}}
                 });
                 return box;
             }
+        """;
+
+    // A column is shared across rows. Keep original Kind on the active editor only,
+    // and never reference DateOnly/TimeOnly in projects that do not use them.
+    private static string EmitTemporalEditor(string owner, string[] types) => $$"""
+            private static readonly global::System.Globalization.CultureInfo Invariant = global::System.Globalization.CultureInfo.InvariantCulture;
+        {{EmitUnformattedEditor(temporal: true)}}
         {{(types.Any(type => type is "DateOnly" or "DateTime" or "DateTimeOffset") ? EmitCalendarSelection(owner) : "")}}
 
             private sealed class EditValue : global::System.Windows.Data.IValueConverter
@@ -309,8 +360,6 @@ internal sealed partial class WpfNativeMarkupRewriter
                     new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-ddTHH:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss", "yyyy-MM-dd H:mm", "yyyy-MM-ddTHH:mm", "yyyy-MM-dd" };
                 private static readonly string[] DateTimeOffsetFormats =
                     new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF zzz", "yyyy-MM-ddTHH:mm:ss.FFFFFFF zzz", "yyyy-MM-dd H:mm:ss.FFFFFFF zzz", "yyyy-MM-dd HH:mm:ss.FFFFFFFK", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK", "yyyy-MM-dd H:mm:ss zzz", "yyyy-MM-dd H:mm zzz", "yyyy-MM-dd H:mm:ssK", "yyyy-MM-dd H:mmK", "yyyy-MM-ddTHH:mmK" };
-                private static readonly string[] DateTimeOffsetLocalFormats =
-                    new[] { "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-ddTHH:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss.FFFFFFF", "yyyy-MM-dd H:mm:ss", "yyyy-MM-dd H:mm", "yyyy-MM-ddTHH:mm", "yyyy-MM-dd" };
         {{(types.Contains("TimeOnly") ? "        private static readonly string[] TimeOnlyFormats = new[] { \"HH:mm:ss.FFFFFFF\", \"H:mm:ss.FFFFFFF\", \"H:mm:ss\", \"H:mm\" };" : "")}}
                 private object original;
 
@@ -341,13 +390,23 @@ internal sealed partial class WpfNativeMarkupRewriter
                     }
                     if (type == typeof(global::System.DateTimeOffset))
                     {
-                        if (text.Length == 10 && original is global::System.DateTimeOffset previousDate)
-                            text += previousDate.ToString(" HH:mm:ss.FFFFFFF zzz", Invariant);
+                        // The K specifier also matches an omitted offset and would assume the machine's zone.
+                        if (global::System.DateTime.TryParseExact(text, DateTimeFormats, Invariant, style, out var localStamp))
+                        {
+                            try
+                            {
+                                if (!(original is global::System.DateTimeOffset previous))
+                                    return new global::System.DateTimeOffset(localStamp);
+                                if (text.Length == 10) localStamp += previous.TimeOfDay;
+                                return new global::System.DateTimeOffset(localStamp, previous.Offset);
+                            }
+                            catch (global::System.ArgumentOutOfRangeException)
+                            {
+                                // A valid wall clock at either end of the calendar can fall outside the UTC range.
+                                return global::System.Windows.DependencyProperty.UnsetValue;
+                            }
+                        }
                         if (global::System.DateTimeOffset.TryParseExact(text, DateTimeOffsetFormats, Invariant, style, out var stamp)) return stamp;
-                        if (global::System.DateTime.TryParseExact(text, DateTimeOffsetLocalFormats, Invariant, style, out var localStamp))
-                            return original is global::System.DateTimeOffset previous
-                                ? new global::System.DateTimeOffset(localStamp, previous.Offset)
-                                : new global::System.DateTimeOffset(localStamp);
                     }
         {{(types.Contains("DateOnly") ? "            if (type == typeof(global::System.DateOnly) && global::System.DateOnly.TryParseExact(text, \"yyyy-MM-dd\", Invariant, style, out var day)) return day;" : "")}}
         {{(types.Contains("TimeOnly") ? "            if (type == typeof(global::System.TimeOnly) && global::System.TimeOnly.TryParseExact(text, TimeOnlyFormats, Invariant, style, out var clock)) return clock;" : "")}}

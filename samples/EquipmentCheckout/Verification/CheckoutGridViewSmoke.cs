@@ -3,7 +3,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using System.Windows.Media;
+using static EquipmentCheckout.Verification.HeadlessWindow;
 
 namespace EquipmentCheckout.Verification;
 
@@ -171,18 +171,6 @@ internal static class CheckoutGridViewSmoke
 
     private static IEnumerable<CollectionDraftRow> GroupRows(ListCollectionView view, string name)
         => view.Groups!.OfType<CollectionViewGroup>().Single(group => Equals(group.Name, name)).Items.Cast<CollectionDraftRow>();
-
-    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
-    {
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, i);
-            if (child is T match)
-                yield return match;
-            foreach (var descendant in Descendants<T>(child))
-                yield return descendant;
-        }
-    }
 
     private static void Require(bool condition, string message)
     {

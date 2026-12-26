@@ -22,7 +22,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     // live compilation, excluding the probe word but including its position and all other text.
     // Import edits and replacement spans always belong to the current snapshot.
     private sealed record Probe(XamlFileInput Input, int Start, GeneratorOptions Options, bool Dictionary,
-        bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, WpfBindingMigrationEdit? Import);
+        bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, bool SupportsGrid35,
+        WpfBindingMigrationEdit? Import);
     private sealed record Candidates(Probe Probe, string Prefix, ImmutableArray<string> Members);
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Candidates?>> LastProbe = new();
 
@@ -51,7 +52,14 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     /// <summary>Resolves member suggestions with the project's independent markup extension setting.</summary>
     public static WpfBindingMemberCompletion? Find(XamlFileInput input, Compilation compilation, GeneratorOptions options,
         bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
-        bool implicitExtensions)
+        bool implicitExtensions) =>
+        Find(input, compilation, options, namespaceOnly, caret, cancellationToken, implicitProperties, attributeName,
+            implicitExtensions, supportsGrid35: true);
+
+    // The VSIX can serve older packages. Include the project capability in each cached probe.
+    internal static WpfBindingMemberCompletion? Find(XamlFileInput input, Compilation compilation, GeneratorOptions options,
+        bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
+        bool implicitExtensions, bool supportsGrid35)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || caret < 0 || caret > input.Text.Length ||
@@ -69,7 +77,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         // authored word is empty or already names a property. The editor buffer is never modified.
         var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span, options);
         var key = new Probe(input with { Text = input.Text.Remove(start, span.Length) }, start, options,
-            namespaceOnly, implicitProperties, attributeName, implicitExtensions, import?.Edits[0]);
+            namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, import?.Edits[0]);
         var slot = LastProbe.GetOrCreateValue(compilation);
         var candidates = Volatile.Read(ref slot.Value);
         if (candidates?.Probe != key || !prefix.StartsWith(candidates.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -87,7 +95,10 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             // Native parsing owns prefix resolution (including project prefixes), typed scopes
             // and quoted expressions. Only a supported typed operand can consume the probe.
             var members = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
-            var query = new WpfNativePathQuery { ProbeMember = marker, Prefix = prefix, Members = members };
+            var query = new WpfNativePathQuery
+            {
+                ProbeMember = marker, Prefix = prefix, Members = members, SupportsGrid35 = supportsGrid35
+            };
             WpfNativeBindingCompiler.CollectPathMembers(input with { Text = text }, compilation, options, namespaceOnly,
                 query, cancellationToken, implicitProperties, implicitExtensions);
             cancellationToken.ThrowIfCancellationRequested();

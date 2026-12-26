@@ -867,6 +867,40 @@ internal static partial class Program
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, implicitExtensions: true)
                 .Replace("is_global = true", "is_global = true\nbuild_property.TypedXamlCompact = true\nbuild_property._TypedXamlSupportsGrid34 = true")))
             .GetProject(projectId)!;
+        var grid35 = typedContext.Solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", grid35: true)))
+            .WithDocumentText(sourceId, SourceText.From(ModelSource.Replace("public bool CanEdit => true;",
+                "public bool CanEdit => true; public bool HasChanges { get; set; } public bool? HasStatus { get; set; } public string Hash { get; set; }")))
+            .GetProject(projectId)!;
+        const string dirtyPanel = """<StackPanel xmlns:f="urn:typed-xaml" f:Form.IsDirty="{tx:Bind HasChanges}" />""";
+        await CheckFormHover(grid35, dirtyPanel, "f:Form.IsDirty", "writable Boolean");
+        await CheckFormHover(grid34, dirtyPanel, "f:Form.IsDirty", null);
+        await CheckFormHover(grid35, dirtyPanel.Replace("StackPanel", "Button"), "f:Form.IsDirty", null);
+        await CheckFormHover(grid35, dirtyPanel.Replace("urn:typed-xaml", "urn:other"), "f:Form.IsDirty", null);
+        await CheckFormHover(grid35, dirtyPanel.Replace("StackPanel", "ScrollViewer"), "f:Form.IsDirty", "after saving");
+        await CheckAttribute(grid35, dirtyPanel.Replace("HasChanges", "|"), "HasChanges");
+        await CheckAttribute(grid35, dirtyPanel.Replace("HasChanges", "Owner.Has|"), "HasChanges");
+        await CheckDirtySuggestion("Nmae", null);
+        await CheckDirtySuggestion("Owner.HasStauts", null);
+        await CheckDirtySuggestion("CanEidt", null);
+        await CheckDirtySuggestion("HasChnages", "HasChanges");
+        await CheckDirtySuggestion("Onwer.HasChanges", "Owner");
+        async Task CheckDirtySuggestion(string misspelled, string? expected)
+        {
+            var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""",
+                dirtyPanel.Replace("HasChanges", misspelled));
+            var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(grid35, path, markup, token)
+                ?? throw new InvalidOperationException("Missing Form.IsDirty input.");
+            var compiler = new TypedXaml.Wpf.Core.Native.WpfNativeBindingCompiler(false);
+            var message = compiler.Prepare(scope.Input, scope.Compilation, scope.Options, token)
+                .Diagnostics.Single(d => d.Id == "TX0215").Message;
+            Require(expected is null ? !message.Contains("Did you mean") : message.Contains($"Did you mean '{expected}'?"),
+                $"Unexpected Form.IsDirty correction for {misspelled}. {message}");
+        }
+        var oldGrid = grid35.Solution.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage"))).GetProject(projectId)!;
+        await CheckAttribute(oldGrid, dirtyPanel.Replace("HasChanges", "Has|"));
+        await CheckAttribute(grid35, """<TextBlock Text="{tx:Bind Has|}" />""", "HasChanges", "HasStatus", "Hash");
         foreach (var (markup, member) in new[]
         {
             ("""<DataGrid Rem| />""", "RememberLayout"),
@@ -943,6 +977,122 @@ internal static partial class Program
             "public bool CanReturn => true; public System.DateTime Due { get; set; } public RecordStatus RowStatus { get; set; } public ViewModel Draft { get; }");
         var grid34Temporal = grid34.Solution.WithDocumentText(sourceId, SourceText.From(temporalModel)).GetProject(projectId)!;
         var compactTemporal = compact.Solution.WithDocumentText(sourceId, SourceText.From(temporalModel)).GetProject(projectId)!;
+        await CheckColumnValuesAsync();
+        async Task CheckColumnValuesAsync()
+        {
+            var model = temporalModel.Replace("public bool CanReturn => true;",
+                "public bool CanReturn => true; public decimal? Quantity { get; set; } public decimal Total => 0m; public object Detail { get; set; }")
+                .Replace("public bool CanEdit => true;",
+                    "public bool CanEdit => true; public int? Count { get; set; } public object Detail { get; set; } public ViewModel[] People { get; }");
+            var current = solution.WithDocumentText(sourceId, SourceText.From(model))
+                .WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage",
+                    implicitProperties: true, implicitExtensions: true, grid35: true))).GetProject(projectId)!;
+            var previous = grid34.Solution.WithDocumentText(sourceId, SourceText.From(model)).GetProject(projectId)!;
+            const string editableAmount = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Quantity" Editable="True" For| /></DataGrid>""";
+            const string formattedAmount = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Quantity" Format="N2" Edi| /></DataGrid>""";
+            const string both = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Quantity" Editable="True" Format="N2"/></DataGrid>""";
+            var formattedPath = both.Replace("Quantity", "|");
+            await CheckAttribute(current, formattedPath, "Due", "Quantity");
+            await CheckAttribute(previous, formattedPath, "Due");
+            await CheckAttribute(compactTemporal, formattedPath);
+            var nestedPath = formattedPath.Replace("Editable=\"True\"", "IsReadOnly=\"False\"").Replace("|", "Draft.|");
+            await CheckAttribute(current, nestedPath, "Count");
+            await CheckAttribute(previous, nestedPath);
+            await CheckAttribute(current, formattedPath.Replace("|", "Dra|.Count"), "Draft");
+            foreach (var property in new[] { "Quantity", "Draft.Count" })
+            {
+                await CheckAttribute(current, editableAmount.Replace("Quantity", property), "Format");
+                await CheckAttribute(current, formattedAmount.Replace("Quantity", property), "Editable");
+                await CheckAttribute(previous, editableAmount.Replace("Quantity", property));
+                await CheckAttribute(previous, formattedAmount.Replace("Quantity", property));
+            }
+            var writable = editableAmount.Replace("Editable=\"True\"", "IsReadOnly=\"False\"");
+            await CheckAttribute(current, writable, "Format");
+            await CheckAttribute(previous, writable);
+            await CheckAttribute(previous, editableAmount.Replace("True", "False"), "Format");
+            await CheckAttribute(current, editableAmount.Replace("Quantity", "LabelText"));
+            await CheckAttribute(current, formattedAmount.Replace("Quantity", "RowStatus"));
+            await CheckAttribute(current, formattedAmount.Replace("Quantity", "Total"));
+            await CheckFormHover(current, both, "Format", "editable numbers");
+            await CheckFormHover(current, both, "Editable", "Format on numbers");
+            await CheckFormHover(previous, both, "Format", null);
+            await CheckFormHover(previous, both, "Editable", null);
+            var currentHelp = XamlFormProperties.ColumnDescriptions(new[] { current });
+            var sharedHelp = XamlFormProperties.ColumnDescriptions(new[] { current, previous });
+            Require(currentHelp("Format")?.Contains("editable numbers") == true &&
+                currentHelp("Editable")?.Contains("Format on numbers") == true &&
+                sharedHelp("Format")?.Contains("editable dates and times") == true &&
+                sharedHelp("Editable")?.Contains("Format on numbers") == false,
+                "Column completion descriptions must respect the capabilities of all linked projects.");
+            const string summary = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Quantity" Summary="|"/></DataGrid>""";
+            var numeric = new[] { "Average", "Avg", "Count", "Max", "Min", "Sum" };
+            await CheckAttribute(current, summary, numeric);
+            await CheckAttribute(current, summary.Replace("Quantity", "Draft.Count"), numeric);
+            await CheckAttribute(current, summary.Replace("Quantity", "UnfinishedPath"), numeric);
+            foreach (var property in new[] { "Due", "LabelText", "RowStatus", "Draft.Name" })
+                await CheckAttribute(current, summary.Replace("Quantity", property), "Count", "Max", "Min");
+            await CheckAttribute(current, summary.Replace("Quantity", "Detail"), "Count");
+            await CheckAttribute(current, summary.Replace("|", "av|"), "Average", "Avg");
+            await CheckAttribute(current, summary.Replace("|", "sum|").Replace("Quantity", "Due"));
+            await CheckAttribute(current, summary.Replace("Summary=", "HeaderTemplate='{StaticResource Header}' Summary="));
+            await CheckAttribute(current, summary.Replace("<Column", "<local:Column"));
+            await CheckAttribute(grid34Temporal, summary.Replace("Quantity", "Due"));
+            await CheckAttribute(grid35, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column Summary='m|' Bind='LabelText'/></DataGrid.Columns></DataGrid>""", "Max", "Min");
+            await CheckAttribute(current, summary.Replace("Summary=\"|\"", "Sum|"), "Summary");
+            await CheckFormHover(current, summary.Replace("|", "Sum"), "Summary", "Column.Summary");
+            await CheckFormHover(grid34Temporal, summary.Replace("Quantity", "Due").Replace("|", "Max"), "Summary", null);
+
+            // A 3.5 filter in a shared view must not suppress a later 3.4 completion.
+            await CheckAttribute(previous, """
+                <DataGrid ItemsSource="{Bind Rows}">
+                    <Column Bind="RowStatus" Filter="{Bind Status}"/>
+                    <Column Bind="LabelText" Filter="{Bind Disp|}"/>
+                </DataGrid>
+                """, "DisplayText", "DisplayTitle");
+            await CheckAttribute(previous, """
+                <DataGrid ItemsSource="{Bind Rows}">
+                    <Column Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" Filter="{Bind Name}"/>
+                    <Column Bind="Due" Sort="Des|"/>
+                </DataGrid>
+                """, "Desc", "Descending");
+
+            // A mistyped filter in another column should not hide valid sort options.
+            await CheckAttribute(current, """
+                <DataGrid ItemsSource="{Bind Rows}">
+                    <Column Bind="RowStatus" Filter="{Bind Name}"/>
+                    <Column Bind="Due" Sort="Des|"/>
+                </DataGrid>
+                """, "Desc", "Descending");
+
+            const string sort = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Draft.Name" Sort="|"/></DataGrid>""";
+            await CheckAttribute(grid34Temporal, sort, "Asc", "Ascending", "Desc", "Descending");
+            await CheckAttribute(current, sort.Replace("|", "de|"), "Desc", "Descending");
+            await CheckAttribute(grid35, """<DataGrid ItemsSource="{tx:Bind Rows}"><tx:Column Sort = 'asce|' Bind="LabelText"/></DataGrid>""", "Ascending");
+            await CheckAttribute(current, sort.Replace("Draft.Name", "Detail"));
+            await CheckAttribute(current, sort.Replace("<DataGrid ", "<DataGrid SortBy='LabelText' "));
+            await CheckAttribute(current, sort.Replace("<Column", "<local:Column"));
+            var sortAttribute = sort.Replace("Sort=\"|\"", "Sor| ");
+            await CheckAttribute(current, sortAttribute, "Sort");
+            await CheckAttribute(current, sortAttribute.Replace("Draft.Name", "Draft.Detail"));
+            await CheckAttribute(current, sortAttribute.Replace("<DataGrid ", "<DataGrid SortBy='LabelText' "));
+            const string existingSort = """<Column Bind="LabelText" Sort="Ascending" />""";
+            foreach (var probe in new[] { sort, sortAttribute })
+            {
+                var duplicate = probe.Replace("Draft.Name", "LabelText");
+                await CheckAttribute(current, duplicate.Replace("</DataGrid>", existingSort + "</DataGrid>"));
+                await CheckAttribute(current, duplicate.Replace("<Column", existingSort + "<Column"));
+                const string lookupSort = """<Column Bind="Draft" Lookup="{Bind People}" DisplayMemberPath="Name" IsReadOnly="True" Sort="Ascending" />""";
+                await CheckAttribute(current, probe.Replace("</DataGrid>", lookupSort + "</DataGrid>"));
+            }
+            await CheckAttribute(current, sort.Replace("</DataGrid>", existingSort + "</DataGrid>"),
+                "Asc", "Ascending", "Desc", "Descending");
+            await CheckAttribute(compactTemporal, sort);
+            Require(XamlBindingMemberCompletionProvider.InTypedAttribute("tx:Column Sort = '", true) &&
+                XamlBindingMemberCompletionProvider.InTypedAttribute("Column Summary=\"", true) &&
+                !XamlBindingMemberCompletionProvider.InTypedAttribute("DataGrid Sort=\"", true) &&
+                !XamlBindingMemberCompletionProvider.InTypedAttribute("Column local:Sort=\"", true),
+                "Column value lists must appear on opening quotes without taking over unrelated attributes.");
+        }
         const string dueFormatted = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Format="yyyy-MM-dd" Edi| /></DataGrid>""";
         const string dueEditable = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Editable="True" For| /></DataGrid>""";
         const string dueBoth = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Format="yyyy-MM-dd" Editable="True"/></DataGrid>""";
@@ -956,65 +1106,73 @@ internal static partial class Program
         await CheckFormHover(compactTemporal, dueBoth, "Editable", null);
 
         // Verify 3.5 Column.ClipboardContentBinding hover, completion, navigation, rename, and typed Column.Filter support.
+        var grid35Temporal = solution.WithDocumentText(sourceId, SourceText.From(temporalModel))
+            .WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage",
+                implicitProperties: true, implicitExtensions: true, grid35: true))).GetProject(projectId)!;
         const string clipboardAttrProbe = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Cli| /></DataGrid>""";
-        await CheckAttribute(grid34Temporal, clipboardAttrProbe, "ClipboardContentBinding");
+        await CheckAttribute(grid35Temporal, clipboardAttrProbe, "ClipboardContentBinding");
+        await CheckAttribute(grid34Temporal, clipboardAttrProbe);
         await CheckAttribute(compactTemporal, clipboardAttrProbe);
-        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind LabelText}" Cli| /></DataGrid>""");
-        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><local:Column Bind="LabelCode" Cli| /></DataGrid>""");
-        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind |}" /></DataGrid>""",
+        await CheckAttribute(grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind LabelText}" Cli| /></DataGrid>""");
+        await CheckAttribute(grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><local:Column Bind="LabelCode" Cli| /></DataGrid>""");
+        await CheckAttribute(grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind |}" /></DataGrid>""",
             "CanReturn", "Draft", "Due", "LabelCode", "LabelText", "RowStatus");
-        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind La|}" /></DataGrid>""",
+        await CheckAttribute(grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind La|}" /></DataGrid>""",
             "LabelCode", "LabelText");
-        await CheckAttribute(compactTemporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind La|}" /></DataGrid>""");
-        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind Draft.Na|}" /></DataGrid>""",
+        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind La|}" /></DataGrid>""");
+        await CheckAttribute(grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{Bind Draft.Na|}" /></DataGrid>""",
             "Name");
-        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind La|}" /></DataGrid>""",
+        await CheckAttribute(grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind La|}" /></DataGrid>""",
             "LabelCode", "LabelText");
-        await CheckAttribute(grid34Temporal, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind La|}" /></DataGrid.Columns></DataGrid>""",
+        await CheckAttribute(grid35Temporal, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind La|}" /></DataGrid.Columns></DataGrid>""",
             "LabelCode", "LabelText");
         const string clipboardColumn = """<DataGrid ItemsSource="{Bind Rows}"><Column Header="Code" Bind="LabelCode" Format="G" ClipboardContentBinding="{Bind LabelText}"/></DataGrid>""";
-        await CheckFormHover(grid34Temporal, clipboardColumn, "ClipboardContentBinding", "Lookup and Format columns copy displayed or formatted text automatically.");
-        await CheckFormHover(compactTemporal, clipboardColumn, "ClipboardContentBinding", null);
-        await CheckFormHover(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column AutoHeader="True" Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" DisplayMemberPath="LabelText" ClipboardContentBinding="{Binding LabelText}"/></DataGrid>""",
+        await CheckFormHover(grid35Temporal, clipboardColumn, "ClipboardContentBinding", "Bound lookups copy the displayed label.");
+        await CheckFormHover(grid34Temporal, clipboardColumn, "ClipboardContentBinding", null);
+        await CheckFormHover(grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column AutoHeader="True" Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" DisplayMemberPath="LabelText" ClipboardContentBinding="{Binding LabelText}"/></DataGrid>""",
             "ClipboardContentBinding", "Column.ClipboardContentBinding");
-        await CheckFormHover(grid34Temporal, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind LabelText}"/></DataGrid.Columns></DataGrid>""",
+        await CheckFormHover(grid35Temporal, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind LabelText}"/></DataGrid.Columns></DataGrid>""",
             "ClipboardContentBinding", "Column.ClipboardContentBinding");
-        await CheckFormHover(grid34Temporal, """<DataGrid ItemsSource="{Bind Rows}"><DataGrid.Columns><DataGridTextColumn Binding="{Bind LabelCode}" ClipboardContentBinding="{Bind LabelText}"/></DataGrid.Columns></DataGrid>""",
+        await CheckFormHover(grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><DataGrid.Columns><DataGridTextColumn Binding="{Bind LabelCode}" ClipboardContentBinding="{Bind LabelText}"/></DataGrid.Columns></DataGrid>""",
             "ClipboardContentBinding", null);
 
         var clipboardPage = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", clipboardColumn);
         var clipPropPos = clipboardPage.IndexOf("ClipboardContentBinding=\"{Bind LabelText}\"", StringComparison.Ordinal) + "ClipboardContentBinding=\"{Bind ".Length;
-        var clipDef = await XamlBindingNavigation.FindDefinitionAsync(new[] { grid34Temporal }, new[] { projectPath },
+        var clipDef = await XamlBindingNavigation.FindDefinitionAsync(new[] { grid35Temporal }, new[] { projectPath },
             path, clipboardPage, new TextSpan(clipPropPos + 1, 0), token);
-        var clipTip = await XamlPropertyQuickInfoProvider.FindAsync(new[] { grid34Temporal }, new[] { projectPath },
+        var clipTip = await XamlPropertyQuickInfoProvider.FindAsync(new[] { grid35Temporal }, new[] { projectPath },
             path, clipboardPage, clipPropPos + 1, token);
         Require(clipDef is not null && clipDef.Text.ToString(clipDef.Span) == "LabelText" &&
             clipTip is { } clipHover && clipHover.Span == new TextSpan(clipPropPos, "LabelText".Length) &&
             clipHover.Content.Contains("CheckoutRow.LabelText"),
             "Expected definition and hover inside Column.ClipboardContentBinding, got " + clipTip?.Content);
-        var clipColors = await XamlExpressionColors.FindAsync(new[] { grid34Temporal }, new[] { projectPath },
+        var clipColors = await XamlExpressionColors.FindAsync(new[] { grid35Temporal }, new[] { projectPath },
             path, SourceText.From(clipboardPage), token);
         Require(clipColors.Any(c => clipboardPage.Substring(c.Span.Start, c.Span.Length) == "LabelText"),
             "Column.ClipboardContentBinding {Bind ...} should be expression-colored.");
 
         // Typed Column.Filter hover & completion on enum, Boolean, scalar, and key-backed lookup columns.
-        await CheckFormHover(grid34Temporal, grid34Full, "Filter", "enum, Boolean, scalar, or key-backed lookup");
+        await CheckFormHover(grid34Temporal, grid34Full, "Filter", "direct text column");
+        await CheckFormHover(grid35Temporal, grid34Full, "Filter", "enum, Boolean, scalar, or key-backed lookup");
         foreach (var (columnAttrs, filterPrefix, expectedVm) in new[]
         {
             ("""Bind="RowStatus" """, "Sta|", new[] { "Status" }),
             ("""Bind="CanReturn" """, "Can|", new[] { "CanEdit" }),
-            ("""Bind="Due" """, "Disp|", new[] { "DisplayText", "DisplayTitle" }),
+            ("""Bind="Due" """, "Disp|", Array.Empty<string>()),
             ("""Bind="LabelCode" Lookup="{Bind Rows}" SelectedValuePath="LabelCode" DisplayMemberPath="LabelText" """, "Disp|", new[] { "DisplayText", "DisplayTitle" })
         })
         {
             var attrProbe = $$"""<DataGrid ItemsSource="{Bind Rows}"><Column {{columnAttrs}}Fil| /></DataGrid>""";
-            await CheckAttribute(grid34Temporal, attrProbe, "Filter");
+            await CheckAttribute(grid35Temporal, attrProbe, "Filter");
+            await CheckAttribute(grid34Temporal, attrProbe);
             await CheckAttribute(compactTemporal, attrProbe);
             var valueProbe = $$"""<DataGrid ItemsSource="{Bind Rows}"><Column {{columnAttrs}}Filter="{Bind {{filterPrefix}}}" /></DataGrid>""";
-            await CheckAttribute(grid34Temporal, valueProbe, expectedVm);
+            await CheckAttribute(grid35Temporal, valueProbe, expectedVm);
+            await CheckAttribute(grid34Temporal, valueProbe);
             await CheckAttribute(compactTemporal, valueProbe);
             var filterHoverMarkup = $$"""<DataGrid ItemsSource="{Bind Rows}"><Column {{columnAttrs}}Filter="{Bind Name}" /></DataGrid>""";
-            await CheckFormHover(grid34Temporal, filterHoverMarkup, "Filter", "enum, Boolean, scalar, or key-backed lookup");
+            await CheckFormHover(grid35Temporal, filterHoverMarkup, "Filter", "enum, Boolean, scalar, or key-backed lookup");
+            await CheckFormHover(grid34Temporal, filterHoverMarkup, "Filter", null);
             await CheckFormHover(compactTemporal, filterHoverMarkup, "Filter", null);
         }
 
@@ -1028,7 +1186,7 @@ internal static partial class Program
             (grid34, """<DataGrid ItemsSource="{Bind Rows}" tx:Items.Search="{Bind Name}"><Column Bind="LabelCode" Searchable="True"/></DataGrid>""", "tx:Items.Search", "Search"),
             (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Lookup="{tx:Bind Rows}" SelectedValuePath="LabelCode"/></DataGrid>""", "tx:Bind", "Bind"),
             (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Filter="{tx:Bind Name}"/></DataGrid>""", "tx:Bind", "Bind"),
-            (grid34, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind LabelText}"/></DataGrid>""", "tx:Bind", "Bind")
+            (grid35Temporal, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" ClipboardContentBinding="{tx:Bind LabelText}"/></DataGrid>""", "tx:Bind", "Bind")
         })
         {
             var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", body);
@@ -1053,7 +1211,7 @@ internal static partial class Program
         {
             var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", broken);
             var pos = markup.IndexOf(typo, StringComparison.Ordinal);
-            var repairFix = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { grid34 },
+            var repairFix = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { grid35Temporal },
                 new[] { projectPath }, path, markup, new TextSpan(pos + 1, 0), token);
             Require(repairFix is { SuggestedMember: var member } && member == repairedToken &&
                 repairFix.TryApply(markup, out var fixedMarkup) && fixedMarkup == markup.Replace(typo, repairedToken),
@@ -1699,6 +1857,22 @@ internal static partial class Program
             await ListMembers(typedTargets.RemoveProject(secondProjectId)).ConfigureAwait(false) is null,
             "The member list ignored an opted-out or missing framework.");
 
+        // A VSIX can open the same view with different row types or package versions.
+        var summaryMarkup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""",
+            """<DataGrid ItemsSource="{tx:Bind Rows}"><tx:Column Bind="LabelText" Summary="SuM"/></DataGrid>""");
+        var summaryStart = summaryMarkup.IndexOf("SuM", StringComparison.Ordinal);
+        Task<WpfBindingMemberCompletion?> SummaryMembers(Solution active) => XamlBindingMemberCompletionProvider.FindMembersAsync(
+            active.Projects.ToArray(), owners, path, summaryMarkup, summaryStart, CancellationToken.None);
+        var summaryTargets = typedTargets.WithAnalyzerConfigDocumentText(firstConfigId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net48", targetFrameworks: frameworks, grid35: true)))
+            .WithDocumentText(secondSourceId, SourceText.From(ModelSource.Replace("string LabelText", "int LabelText")));
+        Require(await SummaryMembers(summaryTargets) is null, "All targets must support column summaries.");
+        summaryTargets = summaryTargets.WithAnalyzerConfigDocumentText(secondConfigId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net481", targetFrameworks: frameworks, grid35: true)));
+        Require(await SummaryMembers(summaryTargets) is { } summaries &&
+            summaries.Span == new TextSpan(summaryStart, 3) && summaries.Members.SequenceEqual(new[] { "Count", "Max", "Min" }),
+            "Summary completion must replace the full word and offer only aggregates available on both targets.");
+
         var differingTargets = typedTargets.WithDocumentText(secondSourceId, SourceText.From(ModelSource.Replace(" Name ", " Neam ")));
         Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(differingTargets.GetProject(secondProjectId)!,
                     path, typedXaml, typedSelection, CancellationToken.None).ConfigureAwait(false) is { SuggestedMember: "Neam" },
@@ -1947,7 +2121,8 @@ internal static partial class Program
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
         string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false,
-        bool selectionShorthand = true, bool forms = true, bool advancedForms = true, bool collections = true) =>
+        bool selectionShorthand = true, bool forms = true, bool advancedForms = true, bool collections = true,
+        bool grid35 = false) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
@@ -1960,6 +2135,7 @@ internal static partial class Program
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsColumnEditors = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsEditableColumns = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsButtonStyles = true" : "")}
+        {(grid35 ? "build_property._TypedXamlSupportsGrid34 = true\nbuild_property._TypedXamlSupportsGrid35 = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

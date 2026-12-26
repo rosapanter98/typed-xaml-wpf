@@ -439,9 +439,10 @@ internal static partial class WpfNativeDirectBindingEmitter
                 private volatile object? target;
                 private readonly BindingQueue queue;
                 private global::System.ComponentModel.PropertyChangedEventHandler? changed;
-                private volatile global::System.Windows.Threading.DispatcherOperationCallback? deliver;
 
-            #if {{SharedDispatcherQueueSymbol}}
+            #if !{{SharedDispatcherQueueSymbol}}
+                private volatile global::System.Windows.Threading.DispatcherOperationCallback? deliver;
+            #else
                 private readonly SharedQueue sharedQueue;
                 private long pendingMask;
 
@@ -450,12 +451,20 @@ internal static partial class WpfNativeDirectBindingEmitter
                     internal readonly {{name}} Owner;
                     internal readonly int Route;
                     internal readonly global::System.ComponentModel.PropertyChangedEventArgs? Raw;
+                    internal readonly global::System.Threading.ExecutionContext? Context;
 
                     internal WorkItem({{name}} owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
                     {
                         Owner = owner;
                         Route = route;
                         Raw = raw;
+                        Context = global::System.Threading.ExecutionContext.Capture();
+                    }
+
+                    internal void Deliver()
+                    {
+                        if (Raw is not null) Owner.DeliverRaw(Raw);
+                        else Owner.Deliver(Route);
                     }
                 }
 
@@ -463,18 +472,22 @@ internal static partial class WpfNativeDirectBindingEmitter
                 // route bursts across all observations sharing a Dispatcher.
                 private sealed class SharedQueue
                 {
-                    private const int CoalescedRoute = -3;
                     private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Threading.Dispatcher, SharedQueue> Queues = new();
 
                     private sealed class DrainRun
                     {
                         internal readonly SharedQueue Owner;
                         internal readonly global::System.EventHandler Aborted;
+                        internal int AbortHandled;
+                        private WorkItem current;
+                        private global::System.Threading.SynchronizationContext? uiContext;
+                        private global::System.Globalization.CultureInfo? culture;
+                        private global::System.Globalization.CultureInfo? uiCulture;
 
-                        internal DrainRun(SharedQueue owner)
+                        internal DrainRun(SharedQueue owner, int retriesRemaining)
                         {
                             Owner = owner;
-                            Aborted = (_, _) => owner.OnAborted(this);
+                            Aborted = (_, _) => owner.OnAborted(this, retriesRemaining);
                         }
 
                         internal static readonly global::System.Windows.Threading.DispatcherOperationCallback Callback = static state =>
@@ -483,6 +496,50 @@ internal static partial class WpfNativeDirectBindingEmitter
                             run.Owner.Drain(run);
                             return null!;
                         };
+
+                        private void CaptureCultures()
+                        {
+                            culture = global::System.Globalization.CultureInfo.CurrentCulture;
+                            uiCulture = global::System.Globalization.CultureInfo.CurrentUICulture;
+                        }
+
+                        private void ApplyCultures()
+                        {
+                            if (!ReferenceEquals(global::System.Globalization.CultureInfo.CurrentCulture, culture))
+                                global::System.Globalization.CultureInfo.CurrentCulture = culture!;
+                            if (!ReferenceEquals(global::System.Globalization.CultureInfo.CurrentUICulture, uiCulture))
+                                global::System.Globalization.CultureInfo.CurrentUICulture = uiCulture!;
+                        }
+
+                        // Like WPF, start with the UI cultures and propagate changes
+                        // made by the callback back to the dispatcher, even on failure.
+                        private static readonly global::System.Threading.ContextCallback Apply = static state =>
+                        {
+                            var run = (DrainRun)state!;
+                            if (!ReferenceEquals(global::System.Threading.SynchronizationContext.Current, run.uiContext))
+                                global::System.Threading.SynchronizationContext.SetSynchronizationContext(run.uiContext);
+                            run.ApplyCultures();
+                            try { run.current.Deliver(); }
+                            finally { run.CaptureCultures(); }
+                        };
+
+                        internal void Invoke(WorkItem item)
+                        {
+                            // A producer suppressing context flow gets the dispatcher's context.
+                            var context = item.Context ?? global::System.Threading.ExecutionContext.Capture();
+                            if (context is null) { item.Deliver(); return; }
+                            current = item;
+                            uiContext = global::System.Threading.SynchronizationContext.Current;
+                            CaptureCultures();
+                            try { global::System.Threading.ExecutionContext.Run(context, Apply, this); }
+                            finally
+                            {
+                                current = default;
+                                uiContext = null;
+                                ApplyCultures();
+                                culture = uiCulture = null;
+                            }
+                        }
                     }
 
                     private readonly global::System.WeakReference<global::System.Windows.Threading.Dispatcher> ownerDispatcher;
@@ -495,38 +552,36 @@ internal static partial class WpfNativeDirectBindingEmitter
                     internal static SharedQueue For(global::System.Windows.Threading.Dispatcher dispatcher) =>
                         Queues.GetValue(dispatcher, static d => new SharedQueue(d));
 
-                    private static long OrMask(ref long location, long bit)
+                    private static long RouteBit(int route) =>
+                        route == BindingQueue.All ? long.MinValue : route >= 0 && route < 63 ? 1L << route : 0;
+
+                    private static long UpdateMask(ref long location, long bit, bool add)
                     {
-            #if NET5_0_OR_GREATER
-                        return global::System.Threading.Interlocked.Or(ref location, bit);
-            #else
                         while (true)
                         {
                             long observed = global::System.Threading.Volatile.Read(ref location);
-                            long next = observed | bit;
+                            long next = add ? (observed < 0 ? observed : observed | bit) : observed & ~bit;
                             // Always execute an atomic RMW so prior plain VM writes are visible to Drain.
                             if (global::System.Threading.Interlocked.CompareExchange(ref location, next, observed) == observed)
                                 return observed;
                         }
-            #endif
                     }
 
                     internal void Post({{name}} owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
                     {
                         if (owner.dispatcher.HasShutdownStarted) { Clear(); return; }
-                        if (raw is null && (route == BindingQueue.All || (uint)route < 63))
+                        // A property keeps its first queued context and reads the current
+                        // value. A wildcard covers all ordinary pending property reads.
+                        long bit = RouteBit(route);
+                        if (bit != 0)
                         {
-                            long bit = route == BindingQueue.All ? long.MinValue : (1L << route);
-                            if (OrMask(ref owner.pendingMask, bit) == 0)
+                            long pending = UpdateMask(ref owner.pendingMask, bit, add: true);
+                            if (pending < 0 || (pending & bit) != 0)
                             {
-                                items.Enqueue(new WorkItem(owner, CoalescedRoute, null));
-                                Schedule(owner.dispatcher, retriesRemaining: 2);
+                                if (global::System.Threading.Volatile.Read(ref activeRun) is null)
+                                    Schedule(owner.dispatcher, retriesRemaining: 2);
+                                return;
                             }
-                            else if (global::System.Threading.Volatile.Read(ref activeRun) is null)
-                            {
-                                Schedule(owner.dispatcher, retriesRemaining: 2);
-                            }
-                            return;
                         }
                         items.Enqueue(new WorkItem(owner, route, raw));
                         Schedule(owner.dispatcher, retriesRemaining: 2);
@@ -536,8 +591,8 @@ internal static partial class WpfNativeDirectBindingEmitter
                     {
                         while (items.TryDequeue(out var dropped))
                         {
-                            if (dropped.Route == CoalescedRoute)
-                                global::System.Threading.Interlocked.Exchange(ref dropped.Owner.pendingMask, 0);
+                            long bit = RouteBit(dropped.Route);
+                            if (bit != 0) UpdateMask(ref dropped.Owner.pendingMask, bit, add: false);
                         }
                     }
 
@@ -546,7 +601,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                         // Full fence prevents StoreLoad reordering between ConcurrentQueue.Enqueue and activeRun read.
                         global::System.Threading.Thread.MemoryBarrier();
                         if (global::System.Threading.Volatile.Read(ref activeRun) is not null) return;
-                        var next = new DrainRun(this);
+                        var next = new DrainRun(this, retriesRemaining);
                         if (global::System.Threading.Interlocked.CompareExchange(ref activeRun, next, null) is not null) return;
                         if (dispatcher.HasShutdownStarted)
                         {
@@ -557,7 +612,12 @@ internal static partial class WpfNativeDirectBindingEmitter
                         global::System.Windows.Threading.DispatcherOperation operation;
                         try
                         {
-                            operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, DrainRun.Callback, next);
+                            // No producer owns the shared drain, including retries and continuations.
+                            if (global::System.Threading.ExecutionContext.IsFlowSuppressed())
+                                operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, DrainRun.Callback, next);
+                            else
+                                using (global::System.Threading.ExecutionContext.SuppressFlow())
+                                    operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, DrainRun.Callback, next);
                         }
                         catch
                         {
@@ -566,26 +626,22 @@ internal static partial class WpfNativeDirectBindingEmitter
                         }
                         operation.Aborted += next.Aborted;
                         if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                        {
-                            global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, next);
-                            if (dispatcher.HasShutdownStarted) Clear();
-                            else if (retriesRemaining > 0 && !items.IsEmpty) Schedule(dispatcher, retriesRemaining - 1);
-                        }
+                            OnAborted(next, retriesRemaining);
                     }
 
-                    private void OnAborted(DrainRun run)
+                    private void OnAborted(DrainRun run, int retriesRemaining)
                     {
-                        if (global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, run) != run) return;
-                        if (!ownerDispatcher.TryGetTarget(out var d) || d.HasShutdownStarted)
-                        {
-                            Clear();
-                            return;
-                        }
-                        if (!items.IsEmpty)
-                        {
-                            try { Schedule(d, retriesRemaining: 1); }
-                            catch { }
-                        }
+                        // The event and the post-time status check can observe the same abort.
+                        // Keep the gate until terminal cancellation has discarded its entries.
+                        if (global::System.Threading.Interlocked.Exchange(ref run.AbortHandled, 1) != 0 ||
+                            global::System.Threading.Volatile.Read(ref activeRun) != run) return;
+                        bool stopped = !ownerDispatcher.TryGetTarget(out var d) || d.HasShutdownStarted;
+                        if (stopped || retriesRemaining == 0) Clear();
+                        global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, run);
+                        // New items may have arrived between clearing and releasing the gate.
+                        if (stopped || items.IsEmpty) return;
+                        try { Schedule(d!, retriesRemaining == 0 ? 2 : retriesRemaining - 1); }
+                        catch { }
                     }
 
                     private void Drain(DrainRun run)
@@ -599,53 +655,13 @@ internal static partial class WpfNativeDirectBindingEmitter
                             while (processed < 256 && items.TryDequeue(out var item))
                             {
                                 processed++;
-                                if (item.Route == CoalescedRoute)
+                                long bit = RouteBit(item.Route);
+                                if (bit != 0)
                                 {
-                                    long mask = global::System.Threading.Interlocked.Exchange(ref item.Owner.pendingMask, 0);
-                                    if (mask == 0 || item.Owner.target is null) continue;
-                                    if (mask < 0)
-                                    {
-                                        item.Owner.Deliver(BindingQueue.All);
-                                    }
-                                    else
-                                    {
-                                        long remaining = mask;
-                                        try
-                                        {
-            #if NETCOREAPP3_0_OR_GREATER
-                                            while (remaining != 0 && item.Owner.target is not null)
-                                            {
-                                                int routeIndex = global::System.Numerics.BitOperations.TrailingZeroCount((ulong)remaining);
-                                                remaining &= remaining - 1;
-                                                item.Owner.Deliver(routeIndex);
-                                            }
-            #else
-                                            int routeIndex = 0;
-                                            while (remaining != 0 && routeIndex < 63 && item.Owner.target is not null)
-                                            {
-                                                long bit = 1L << routeIndex;
-                                                if ((remaining & bit) != 0)
-                                                {
-                                                    remaining &= ~bit;
-                                                    item.Owner.Deliver(routeIndex);
-                                                }
-                                                routeIndex++;
-                                            }
-            #endif
-                                        }
-                                        catch
-                                        {
-                                            if (remaining != 0 && item.Owner.target is not null)
-                                            {
-                                                if (OrMask(ref item.Owner.pendingMask, remaining) == 0)
-                                                    items.Enqueue(new WorkItem(item.Owner, CoalescedRoute, null));
-                                            }
-                                            throw;
-                                        }
-                                    }
+                                    long pending = UpdateMask(ref item.Owner.pendingMask, bit, add: false);
+                                    if (pending < 0 && item.Route != BindingQueue.All) continue;
                                 }
-                                else if (item.Raw is not null) item.Owner.DeliverRaw(item.Raw);
-                                else item.Owner.Deliver(item.Route);
+                                if (item.Owner.target is not null) run.Invoke(item);
                             }
                         }
                         finally
@@ -989,7 +1005,7 @@ internal static partial class WpfNativeDirectBindingEmitter
     }
 
     // Whole numbers use the culture for a minus sign only. They read it once per update, without an observer.
-    private static bool FollowsLanguage(WpfNativeDirectBindingPlanner.DirectEntry entry)
+    internal static bool FollowsLanguage(WpfNativeDirectBindingPlanner.DirectEntry entry)
     {
         if (entry.FormatNumber) return true;
         if (entry.OneTime || !IsFrameworkElementOrContent(entry.TargetOwnerType)) return false;
@@ -998,14 +1014,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         var type = entry.IsExpression ? entry.ExpressionResultType : entry.Steps[entry.Steps.Length - 1].PropertyType;
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) type = nullable.TypeArguments[0];
         return entry.StringFormat is not null && type?.SpecialType != SpecialType.System_String ||
-            type?.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_DateTime or SpecialType.System_Object ||
-            IsTemporalFormattable(type) ||
-            type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }, Name: "TimeSpan" } ||
-            (type is not null && type.SpecialType is not (SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Boolean or SpecialType.System_String) &&
-             type.TypeKind != TypeKind.Enum &&
-             (type.TypeKind is TypeKind.Dynamic or TypeKind.TypeParameter ||
-              type.ToDisplayString() == "System.IFormattable" ||
-              type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormattable")));
+            WpfExpressionBinding.IsLanguageSensitiveType(type);
     }
 
     private static bool IsFrameworkElementOrContent(INamedTypeSymbol type)
@@ -1728,9 +1737,12 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(";");
             }
             sb.Append(indent).AppendLine("}");
-            sb.Append(indent).AppendLine("catch (global::System.Exception error) when (error is global::System.Runtime.CompilerServices.SwitchExpressionException or global::System.NullReferenceException or global::System.IndexOutOfRangeException or global::System.ArgumentOutOfRangeException or global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidCastException or global::System.DivideByZeroException or global::System.OverflowException or global::System.FormatException)");
+            // As in the WPF converter, avoid a hard reference to SwitchExpressionException
+            // on .NET Framework and never include user data from a getter in the trace.
+            sb.Append(indent).AppendLine("catch (global::System.Exception error) when (error is global::System.NullReferenceException or global::System.IndexOutOfRangeException or global::System.ArgumentOutOfRangeException or global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidCastException or global::System.DivideByZeroException or global::System.OverflowException or global::System.FormatException ||");
+            sb.Append(indent).AppendLine("    error.GetType().FullName == \"System.Runtime.CompilerServices.SwitchExpressionException\")");
             sb.Append(indent).AppendLine("{");
-            sb.Append(indent).AppendLine("    global::System.Diagnostics.Trace.TraceWarning(\"TX0401: Direct expression failed: {0}\", error.Message);");
+            sb.Append(indent).AppendLine("    global::System.Diagnostics.PresentationTraceSources.DataBindingSource.TraceEvent(global::System.Diagnostics.TraceEventType.Warning, 401, \"TX0401 Direct expression failed with \" + error.GetType().Name + \".\");");
             CheckCurrentRead("    ");
             EmitMissingSource(sb, indent + "    ", entry);
             sb.Append(indent).AppendLine("    return;");
@@ -2060,6 +2072,19 @@ internal static partial class WpfNativeDirectBindingEmitter
             {
                 sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
                     .Append(" = ").Append(valueExpr).AppendLine(".ToString();");
+            }
+            else if (IsTemporalFormattable(nullableUnderlying ?? leafType))
+            {
+                // Plain rows cannot use the notifying WPF path. Use the same
+                // converter for their unformatted DateOnly, TimeOnly or DateTimeOffset.
+                sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ");
+                if (isNullableValueType) sb.Append(valueExpr).Append(" is { } __nv ? ");
+                sb.Append("global::System.ComponentModel.TypeDescriptor.GetConverter(typeof(")
+                    .Append((nullableUnderlying ?? leafType).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .Append(")).ConvertToString(null, ").Append(cultureExpr).Append(", ")
+                    .Append(isNullableValueType ? "__nv" : valueExpr).Append(") ?? \"\"");
+                if (isNullableValueType) sb.Append(" : ").Append(nullVal);
+                sb.AppendLine(";");
             }
             else if (IsDirectFormattable(leafType))
             {

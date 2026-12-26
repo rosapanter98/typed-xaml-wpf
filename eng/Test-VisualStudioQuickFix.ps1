@@ -1,6 +1,9 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputRoot)
+param(
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')][string]$PackageVersion
+)
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The Visual Studio quick fix smoke requires Windows.' }
@@ -32,8 +35,29 @@ $environment = @{
 }
 $previous = @{}
 $extensionProject = 'src/TypedXaml.Wpf.VisualStudio/TypedXaml.Wpf.VisualStudio.csproj'
+# Match a local Test-Native candidate without editing the repository release version.
+$versionOverride = @()
+if ($PackageVersion) { $versionOverride += "-p:WxsgReleaseVersion=$PackageVersion" }
 $versionQuery = @($extensionProject,'-nologo','-nr:false','-v:q',
     '-getProperty:PackageVersion','-getTargetResult:GetVsixVersion')
+
+function Assert-EditorCapabilities([string]$Config, [string]$Phase) {
+    # The VSIX reads GlobalOptions. A per-file entry must not satisfy the contract.
+    $globalLines = ($Config -split '(?m)^\[', 2)[0] -split '\r?\n'
+    if (!($globalLines -match '^is_global\s*=\s*true\s*$')) {
+        throw "The $Phase editorconfig must be global."
+    }
+    foreach ($name in '_TypedXamlSupportsSelectionShorthand', '_TypedXamlSupportsForms',
+        '_TypedXamlSupportsAdvancedForms', '_TypedXamlSupportsCollectionViews', '_TypedXamlSupportsCollections25',
+        '_TypedXamlSupportsColumnEditors', '_TypedXamlSupportsEditableColumns', '_TypedXamlSupportsButtonStyles',
+        '_TypedXamlSupportsGrid34', '_TypedXamlSupportsGrid35') {
+        $entries = @($globalLines -match "^build_property\.$name\s*=")
+        if ($entries.Count -ne 1 -or $entries[0] -notmatch '=\s*true\s*$') {
+            throw "Expected one global build_property.$name = true in the $Phase editorconfig."
+        }
+    }
+}
+
 Push-Location $repo
 try {
     foreach ($name in $environment.Keys) {
@@ -42,12 +66,18 @@ try {
     }
 
     $versionLog = Join-Path $OutputRoot 'vsix-version.log'
-    & $msbuild @versionQuery > $versionLog
+    & $msbuild @versionQuery @versionOverride > $versionLog
     if ($LASTEXITCODE -ne 0) { throw "Could not resolve the VSIX version. See $versionLog." }
     $version = Get-Content -LiteralPath $versionLog -Raw | ConvertFrom-Json
-    $packageVersion = [string]$version.Properties.PackageVersion
+    $resolvedVersion = [string]$version.Properties.PackageVersion
     $expectedIdentity = [string]$version.TargetResults.GetVsixVersion.Items[0].Identity
-    if (!$packageVersion -or !$expectedIdentity) { throw 'MSBuild did not return both package and VSIX versions.' }
+    if (!$resolvedVersion -or !$expectedIdentity) { throw 'MSBuild did not return both package and VSIX versions.' }
+    if ($PackageVersion -and $resolvedVersion -cne $PackageVersion) {
+        throw "Expected package version $PackageVersion, but MSBuild resolved $resolvedVersion."
+    }
+    if ($resolvedVersion -match '^\d+\.\d+\.\d+$' -and $expectedIdentity -cne "$resolvedVersion.40000") {
+        throw "Expected stable VSIX identity $resolvedVersion.40000, got $expectedIdentity."
+    }
 
     # Verify upgrade order, including the boundary between prerelease stages and
     # the previously built three-part identity.
@@ -71,7 +101,7 @@ try {
     $arguments = @($project,'-restore','-t:Build','-m:1','-nr:false','-nologo',
         '-p:Configuration=Release','-p:UseArtifactsOutput=true',"-p:ArtifactsPath=$build",
         '-p:UseSharedCompilation=false','-p:DeployExtension=false')
-    & $msbuild @arguments *> $log
+    & $msbuild @arguments @versionOverride *> $log
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $log -Tail 40 | Write-Host
         throw "The Visual Studio quick fix build failed. See $log."
@@ -109,7 +139,7 @@ try {
         $identity = $manifest.PackageManifest.Metadata.Identity
         $vsixVersion = [string]$identity.Version
         if ($identity.Id -cne 'TypedXaml.Wpf.VisualStudio' -or $vsixVersion -cne $expectedIdentity) {
-            throw "The VSIX archive identity did not match the computed $expectedIdentity for $packageVersion."
+            throw "The VSIX archive identity did not match the computed $expectedIdentity for $resolvedVersion."
         }
         $metadata = $manifest.PackageManifest.Metadata
         if ($identity.Publisher -cne 'rosapanter98' -or $metadata.License -cne 'LICENSE' -or
@@ -119,8 +149,13 @@ try {
         }
         $assets = @($manifest.PackageManifest.Assets.Asset)
         $targets = @($manifest.PackageManifest.Installation.InstallationTarget)
+        $editor = @($manifest.PackageManifest.Prerequisites.Prerequisite | Where-Object Id -ceq 'Microsoft.VisualStudio.Component.CoreEditor')
+        $framework = @($manifest.PackageManifest.Dependencies.Dependency | Where-Object Id -ceq 'Microsoft.Framework.NDP')
         if ($assets.Count -ne 1 -or $assets[0].Type -cne 'Microsoft.VisualStudio.MefComponent' -or
             $assets[0].Path -cne 'TypedXaml.Wpf.VisualStudio.dll' -or $targets.Count -ne 2 -or
+            $editor.Count -ne 1 -or $editor[0].Version -cne '[17.8,)' -or
+            $framework.Count -ne 1 -or $framework[0].Version -cne '[4.8,)' -or
+            @($targets | Where-Object Id -cne 'Microsoft.VisualStudio.Community').Count -ne 0 -or
             @($targets | Where-Object Version -cne '[17.8,19.0)').Count -ne 0 -or
             (($targets.ProductArchitecture | Sort-Object) -join ',') -cne 'amd64,arm64') {
             throw 'The VSIX does not register its XAML editor component with the expected Visual Studio targets.'
@@ -131,7 +166,8 @@ try {
     $probeLog = Join-Path $OutputRoot 'editor-probe.log'
     $analyzer = Join-Path $build 'bin/TypedXaml.Wpf.Generator/release/TypedXaml.Wpf.Generator.dll'
     & $probe $analyzer *> $probeLog
-    if ($LASTEXITCODE -ne 0) {
+    if ($LASTEXITCODE -ne 0 -or
+        !(Select-String -LiteralPath $probeLog -Pattern '^Visual Studio quick-fix smoke passed\.$' -CaseSensitive -Quiet)) {
         Get-Content -LiteralPath $probeLog -Tail 35 | Write-Host
         throw "The headless Roslyn workspace probe failed. See $probeLog."
     }
@@ -203,18 +239,7 @@ try {
     $vendorSections = [regex]::Matches($config, '(?ms)^' + [regex]::Escape($vendorHeader) + '\r?\n(?<body>.*?)(?=^\[|\z)')
     if ($vendorSections.Count -ne 1) { throw "Expected one editorconfig section for $vendorHeader." }
     $vendorLines = $vendorSections[0].Groups['body'].Value -split '\r?\n'
-    if ($config -notmatch '(?m)^build_property\._TypedXamlSupportsCollectionViews = true\s*$') {
-        throw 'The design-time project must advertise collection support to the VSIX.'
-    }
-    if ($config -notmatch '(?m)^build_property\._TypedXamlSupportsAdvancedForms = true\s*$') {
-        throw 'The design-time project must advertise advanced form support to the VSIX.'
-    }
-    if ($config -notmatch '(?m)^build_property\._TypedXamlSupportsForms = true\s*$') {
-        throw 'The design-time project must advertise layout and form support to the VSIX.'
-    }
-    if ($config -notmatch '(?m)^build_property\._TypedXamlSupportsSelectionShorthand = true\s*$') {
-        throw 'The design-time project must advertise support for SelectedItems shorthand to the VSIX.'
-    }
+    Assert-EditorCapabilities $config 'initial'
     if ($config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFramework = net8\.0-windows\s*$' -or
         $config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFrameworks = net8\.0-windows,net10\.0-windows\s*$' -or
         $vendorLines -cnotcontains 'build_metadata.AdditionalFiles.TargetPath = Vendor/AnalyzerInput.data' -or
@@ -233,7 +258,10 @@ try {
     $selectedPages = @($selected.Items.AdditionalFiles | Where-Object SourceItemGroup -ceq 'WxsgNativePage')
     $auto = @($selectedPages | Where-Object Filename -ceq 'Eligible')
     $explicit = @($selectedPages | Where-Object Filename -ceq 'ExplicitSelected')
-    $selectedConfig = Get-Content -LiteralPath $configPath -Raw
+    $selectedPath = $selected.Properties.GeneratedMSBuildEditorConfigFile
+    if (![IO.Path]::IsPathFullyQualified($selectedPath)) { $selectedPath = Join-Path $fixture $selectedPath }
+    $selectedConfig = Get-Content -LiteralPath $selectedPath -Raw
+    Assert-EditorCapabilities $selectedConfig 'automatic selection'
     if ($auto.Count -ne 1 -or $auto[0].TypedXamlAutomaticSelection -cne 'true' -or
         $explicit.Count -ne 1 -or $explicit[0].TypedXamlAutomaticSelection -or
         @($selected.Items.Page | Where-Object Filename -in @('Eligible','ExplicitSelected')).Count -ne 0 -or
@@ -242,7 +270,7 @@ try {
     }
 
     [pscustomobject]@{ Passed = $true; Vsix = $archive; VsixSHA256 = (Get-FileHash -LiteralPath $archive).Hash
-        VsixVersion = $vsixVersion; PackageVersion = $packageVersion
+        VsixVersion = $vsixVersion; PackageVersion = $resolvedVersion
         EditorContract = '17.8'; ManifestVerified = $true; HeadlessWorkspaceVerified = $true; NativeDesignTimeMetadataVerified = $true } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
 } finally {

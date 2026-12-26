@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Editor;
 using Microsoft.VisualStudio.Language.Intellisense;
@@ -110,7 +111,19 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 started = true;
                 var diagnosticSeconds = DiagnosticTimeoutSeconds(process.MainModule.FileVersionInfo);
                 Write(run, $"Editor. PID={processId}; File={document.FilePath}; ContentType={document.TextBuffer.ContentType.TypeName}; DiagnosticSeconds={diagnosticSeconds}");
-                await ObserveAsync(run, fixture, document.TextBuffer, view, diagnosticSeconds);
+                using var stop = new CancellationTokenSource();
+                var responsiveness = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1"
+                    ? ObserveDispatcherAsync(view.VisualElement.Dispatcher, run, stop.Token)
+                    : Task.CompletedTask;
+                try
+                {
+                    await ObserveAsync(run, fixture, document.TextBuffer, view, diagnosticSeconds);
+                }
+                finally
+                {
+                    stop.Cancel();
+                    await responsiveness;
+                }
                 Write(run, $"PRIMARY_COMPLETE=True; PID={processId};");
             }
             catch (Exception exception)
@@ -118,6 +131,32 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Write(run, $"PRIMARY_COMPLETE=False; PID={processId}; {exception}");
             }
         });
+    }
+
+    // The isolated desktop gets no input. In an idle VS session even short editor
+    // continuations can wait for seconds. Sample the UI queue from a worker during
+    // functional checks only. Keep one request outstanding and never count samples
+    // as progress toward the host's inactivity deadline.
+    private static async Task ObserveDispatcherAsync(Dispatcher dispatcher, string run, CancellationToken stop)
+    {
+        var samples = 0;
+        long longest = 0;
+        var delay = new Stopwatch();
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(35, stop).ConfigureAwait(false);
+                delay.Restart();
+                await dispatcher.InvokeAsync(() =>
+                {
+                    longest = Math.Max(longest, delay.ElapsedMilliseconds);
+                    samples++;
+                }, DispatcherPriority.Normal, stop).Task.ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Write(run, $"Dispatcher.Samples={samples}; MaxWaitMs={longest}");
     }
 
     // The VS broker can cancel a tooltip when the private desktop has no foreground
@@ -614,13 +653,13 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 view.Caret.MoveTo(at);
                 view.Caret.EnsureVisible();
                 var point = view.TextSnapshot.CreateTrackingPoint(at.Position, PointTrackingMode.Positive);
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                using var providerTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 var summary = "string EditorModel.Name" + Environment.NewLine + "Name of the selected equipment.";
                 var provider = QuickInfoSources.Single(source => source.Metadata.TryGetValue("Name", out var name) &&
                     Equals(name, "Typed XAML property Quick Info")).Value;
                 using var source = provider.TryCreateQuickInfoSource(buffer);
                 var request = new HoverRequest(view, marker);
-                var item = await Task.Run(() => source.GetQuickInfoItemAsync(request, timeout.Token));
+                var item = await Task.Run(() => source.GetQuickInfoItemAsync(request, providerTimeout.Token));
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 var span = fallback is null ? new SnapshotSpan(buffer.CurrentSnapshot, start, 4) :
                     new SnapshotSpan(buffer.CurrentSnapshot, page.IndexOf(fallback, StringComparison.Ordinal), fallback.Length);
@@ -641,7 +680,9 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     Write(run, $"{scenario}.Decision={code}; Applicable=True");
                 }
 
-                session = await quickInfo.TriggerQuickInfoAsync(view, point, QuickInfoSessionOptions.None, timeout.Token);
+                // A cold provider can consume most of its budget before the broker even starts.
+                using var brokerTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                session = await quickInfo.TriggerQuickInfoAsync(view, point, QuickInfoSessionOptions.None, brokerTimeout.Token);
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 var visible = session?.State == QuickInfoSessionState.Visible;
                 if (visible && !session!.Content.OfType<string>().Contains(expected))
@@ -649,7 +690,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 var fromBroker = visible;
                 if (!visible)
                 {
-                    var result = await quickInfo.GetQuickInfoItemsAsync(view, point, timeout.Token);
+                    var result = await quickInfo.GetQuickInfoItemsAsync(view, point, brokerTimeout.Token);
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                     fromBroker = result?.Items?.OfType<string>().Contains(expected) == true &&
                         result.ApplicableToSpan?.GetSpan(view.TextSnapshot).Contains(at) == true;

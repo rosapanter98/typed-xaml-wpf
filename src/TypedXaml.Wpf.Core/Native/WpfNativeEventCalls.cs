@@ -22,11 +22,11 @@ internal sealed class WpfNativeEventCalls
 {
     internal const string DiagnosticId = "TX0233";
     internal const string GuardExceptionFilter =
-        "catch (global::System.Exception error) when (error is global::System.NullReferenceException or " +
-        "global::System.IndexOutOfRangeException or global::System.ArgumentOutOfRangeException or " +
-        "global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidCastException or " +
-        "global::System.DivideByZeroException or global::System.OverflowException or global::System.FormatException or " +
-        "global::System.InvalidOperationException)";
+        "catch (global::System.Exception error) when (error is global::System.NullReferenceException || " +
+        "error is global::System.IndexOutOfRangeException || error is global::System.ArgumentOutOfRangeException || " +
+        "error is global::System.Collections.Generic.KeyNotFoundException || error is global::System.InvalidCastException || " +
+        "error is global::System.DivideByZeroException || error is global::System.OverflowException || error is global::System.FormatException || " +
+        "error is global::System.InvalidOperationException)";
     private static readonly MarkupExpressionParser Parser = new();
     private readonly Dictionary<(int Line, int Column), Call> calls = new();
     private readonly HashSet<XamlObjectNode> guardedReceivers = new();
@@ -83,7 +83,7 @@ internal sealed class WpfNativeEventCalls
         var modelName = TypeName(model);
         var parameters = modelName + " __context, " + receiverName + " __sender, " + argsType + " __args";
         if (!TryValidateInvocation(assignment, context, ParseInvocation(context, source), parameters,
-                eventOperands: true, out var rewritten, out var awaits))
+                eventOperands: true, out var rewritten, out var awaits, out var receiverChecks, out var receiverLocals))
             return true;
 
         string? guardExpression = null;
@@ -111,8 +111,10 @@ internal sealed class WpfNativeEventCalls
         handler = "__WXSG_Call_" + assignment.Line.ToString(CultureInfo.InvariantCulture) +
             "_" + assignment.Column.ToString(CultureInfo.InvariantCulture);
         var inFlightField = awaits && guardExpression is not null ? handler + "_InFlight" : null;
+        var runMethod = awaits ? handler + "_Run" : null;
         if (owner.GetMembers(handler).Length != 0 ||
-            inFlightField is not null && owner.GetMembers(inFlightField).Length != 0)
+            inFlightField is not null && owner.GetMembers(inFlightField).Length != 0 ||
+            runMethod is not null && owner.GetMembers(runMethod).Length != 0)
         {
             Report(context, assignment, "The generated tx:Call handler or its execution state conflicts with a member already declared on the view.");
             handler = null;
@@ -120,7 +122,8 @@ internal sealed class WpfNativeEventCalls
         }
 
         calls.Add((assignment.Line, assignment.Column),
-            new Call(handler, receiverName, senderType, argsType, modelName, rewritten, awaits, guardExpression, inFlightField));
+            new Call(handler, receiverName, senderType, argsType, modelName, rewritten, awaits, guardExpression, inFlightField,
+                runMethod, receiverChecks, receiverLocals));
         return true;
     }
 
@@ -134,10 +137,13 @@ internal sealed class WpfNativeEventCalls
 
     internal static bool TryValidateInvocation(XamlPropertyAssignment assignment, BindingContext context,
         InvocationExpressionSyntax? call, string parameters, bool eventOperands, out string rewritten, out bool awaits,
-        bool parentCall = false, bool rowCall = false)
+        out ImmutableArray<string> receiverChecks, out ImmutableArray<string> receiverLocals,
+        bool parentCall = false, bool rowCall = false, INamedTypeSymbol? parentType = null)
     {
         rewritten = string.Empty;
         awaits = false;
+        receiverChecks = ImmutableArray<string>.Empty;
+        receiverLocals = ImmutableArray<string>.Empty;
         if (call is not InvocationExpressionSyntax
             { Expression: IdentifierNameSyntax method, ContainsDiagnostics: false } invocation ||
             invocation.ArgumentList.Arguments.Any(argument => argument.RefKindKeyword.RawKind != 0))
@@ -146,16 +152,21 @@ internal sealed class WpfNativeEventCalls
             return false;
         }
 
+        var candidateMethods = FindCandidateMethods(context, parentCall ? parentType : context.DataType,
+            method.Identifier.ValueText, invocation.ArgumentList.Arguments.Count);
         var expressions = ImmutableArray.CreateBuilder<ArgumentSyntax>();
-        foreach (var argument in invocation.ArgumentList.Arguments)
+        for (var index = 0; index < invocation.ArgumentList.Arguments.Count; index++)
         {
+            var argument = invocation.ArgumentList.Arguments[index];
             if (context.NativePathQuery?.ProbeMember is { } marker &&
                 argument.Expression is IdentifierNameSyntax identifier && identifier.Identifier.ValueText == marker)
             {
                 expressions.Add(argument.WithExpression(SyntaxFactory.ParseExpression("__context." + marker)));
                 continue;
             }
-            var expression = WpfExpressionBinding.RewriteCallExpression(argument.Expression, context, eventOperands, out var argumentError, parentCall, rowCall);
+            var candidateEnums = CollectCandidateEnumTypes(candidateMethods, argument, index);
+            var expression = WpfExpressionBinding.RewriteCallExpression(argument.Expression, context, eventOperands,
+                out var argumentError, parentCall, rowCall, candidateEnums);
             if (expression is null)
             {
                 Report(context, assignment, argumentError!);
@@ -179,7 +190,7 @@ internal sealed class WpfNativeEventCalls
                 return TryValidateInvocation(assignment, context, invocation.ReplaceNodes(characters, (_, literal) =>
                     SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
                         SyntaxFactory.Literal(((LiteralExpressionSyntax)literal).Token.ValueText))), parameters,
-                    eventOperands, out rewritten, out awaits, parentCall, rowCall);
+                    eventOperands, out rewritten, out awaits, out receiverChecks, out receiverLocals, parentCall, rowCall, parentType);
             Report(context, assignment, invocationError);
             return false;
         }
@@ -189,6 +200,139 @@ internal sealed class WpfNativeEventCalls
             Report(context, assignment, "tx:Call requires an instance method returning void, Task, or ValueTask.");
             return false;
         }
+        if (body is InvocationExpressionSyntax validatedInvocation)
+            rewritten = EmitNullSafeReceiverGuards(validatedInvocation, validation.Model, out receiverChecks, out receiverLocals);
+        return true;
+    }
+
+    private static IReadOnlyList<IMethodSymbol> FindCandidateMethods(BindingContext context, INamedTypeSymbol? receiver,
+        string methodName, int argumentCount)
+    {
+        if (receiver is null) return Array.Empty<IMethodSymbol>();
+        var owner = context.Document.ClassFullName is { Length: > 0 } className
+            ? context.Compilation.GetTypeByMetadataName(className)
+            : null;
+        ISymbol within = owner ?? (ISymbol)context.Compilation.Assembly;
+        List<IMethodSymbol>? methods = null;
+        foreach (var type in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(receiver))
+        {
+            foreach (var candidate in type.GetMembers(methodName).OfType<IMethodSymbol>())
+            {
+                if (candidate is not { IsStatic: false, MethodKind: MethodKind.Ordinary } ||
+                    !context.Compilation.IsSymbolAccessibleWithin(candidate, within, receiver))
+                    continue;
+                var minArgs = candidate.Parameters.Count(parameter => !parameter.IsOptional && !parameter.IsParams);
+                var hasParams = candidate.Parameters.Length > 0 && candidate.Parameters[candidate.Parameters.Length - 1].IsParams;
+                if (argumentCount < minArgs || !hasParams && argumentCount > candidate.Parameters.Length)
+                    continue;
+                methods ??= new List<IMethodSymbol>();
+                methods.Add(candidate);
+            }
+        }
+        return methods ?? (IReadOnlyList<IMethodSymbol>)Array.Empty<IMethodSymbol>();
+    }
+
+    private static IReadOnlyList<INamedTypeSymbol>? CollectCandidateEnumTypes(
+        IReadOnlyList<IMethodSymbol> methods, ArgumentSyntax argument, int position)
+    {
+        if (methods.Count == 0) return null;
+        List<INamedTypeSymbol>? enums = null;
+        foreach (var method in methods)
+        {
+            IParameterSymbol? parameter;
+            if (argument.NameColon is { } named)
+                parameter = method.Parameters.FirstOrDefault(item => item.Name == named.Name.Identifier.ValueText);
+            else if (position < method.Parameters.Length)
+                parameter = method.Parameters[position];
+            else if (method.Parameters.Length > 0 && method.Parameters[method.Parameters.Length - 1].IsParams)
+                parameter = method.Parameters[method.Parameters.Length - 1];
+            else
+                parameter = null;
+
+            if (parameter is null) continue;
+            var type = parameter.IsParams && parameter.Type is IArrayTypeSymbol array ? array.ElementType : parameter.Type;
+            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+                type = nullable.TypeArguments[0];
+            if (type is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType)
+            {
+                enums ??= new List<INamedTypeSymbol>();
+                if (!enums.Any(existing => SymbolEqualityComparer.Default.Equals(existing, enumType)))
+                    enums.Add(enumType);
+            }
+        }
+        return enums;
+    }
+
+    private static string EmitNullSafeReceiverGuards(InvocationExpressionSyntax invocation, SemanticModel model,
+        out ImmutableArray<string> checks, out ImmutableArray<string> locals)
+    {
+        var checkBuilder = ImmutableArray.CreateBuilder<string>();
+        var localBuilder = ImmutableArray.CreateBuilder<string>();
+        var rewrittenArgs = new List<string>(invocation.ArgumentList.Arguments.Count);
+        var modified = false;
+
+        for (var argIndex = 0; argIndex < invocation.ArgumentList.Arguments.Count; argIndex++)
+        {
+            var argument = invocation.ArgumentList.Arguments[argIndex];
+            if (TryGuardMemberChain(argument.Expression, model, argIndex, checkBuilder, localBuilder, out var guardedExpression))
+            {
+                modified = true;
+                rewrittenArgs.Add(argument.NameColon is { } nameColon
+                    ? nameColon.ToString().Trim() + " " + guardedExpression
+                    : guardedExpression);
+            }
+            else
+                rewrittenArgs.Add(argument.ToString());
+        }
+
+        checks = checkBuilder.ToImmutable();
+        locals = localBuilder.ToImmutable();
+        return modified
+            ? invocation.Expression + "(" + string.Join(", ", rewrittenArgs) + ")"
+            : invocation.ToString();
+    }
+
+    private static bool TryGuardMemberChain(ExpressionSyntax expression, SemanticModel model, int argIndex,
+        ImmutableArray<string>.Builder checks, ImmutableArray<string>.Builder locals, out string rewritten)
+    {
+        rewritten = string.Empty;
+        if (expression is not MemberAccessExpressionSyntax leaf) return false;
+
+        var segments = new List<MemberAccessExpressionSyntax>();
+        ExpressionSyntax cursor = leaf;
+        while (cursor is MemberAccessExpressionSyntax access)
+        {
+            segments.Add(access);
+            cursor = access.Expression;
+        }
+        if (segments.Count < 2 || cursor is not IdentifierNameSyntax root ||
+            root.Identifier.ValueText is not ("__context" or "__parent" or "__item" or "__sender" or "__args"))
+            return false;
+
+        segments.Reverse();
+        var current = root.ToString();
+        var hoisted = false;
+        var step = 0;
+        for (var index = 0; index < segments.Count - 1; index++)
+        {
+            var segment = segments[index];
+            current += "." + segment.Name;
+            var type = model.GetTypeInfo(segment).Type;
+            if (type is { IsReferenceType: true })
+            {
+                var local = "__arg" + argIndex.ToString(CultureInfo.InvariantCulture) + "_" +
+                    step.ToString(CultureInfo.InvariantCulture);
+                step++;
+                locals.Add(local);
+                checks.Add("var " + local + " = " + current + ";");
+                checks.Add("if (global::System.Object.ReferenceEquals(" + local + ", null)) return;");
+                current = local;
+                hoisted = true;
+            }
+        }
+
+        if (!hoisted) return false;
+        rewritten = current + "." + segments[segments.Count - 1].Name;
         return true;
     }
 
@@ -326,13 +470,16 @@ internal sealed class WpfNativeEventCalls
             builder.Append("        if (!(__origin is ").Append(call.ReceiverType)
                 .Append(" __sender) || !(__sender.DataContext is ").Append(call.ModelType).AppendLine(" __context)) return;");
             if (call.Awaits)
-                EmitAsyncInvocation(builder, call);
+                builder.Append("        ").Append(call.RunMethod).AppendLine("(__context, __sender, __args);");
             else
             {
                 EmitGuard(builder, call, "        ");
+                EmitReceiverChecks(builder, call, "        ");
                 builder.Append("        ").Append(call.Invocation).AppendLine(";");
             }
             builder.AppendLine("    }");
+            if (call.Awaits)
+                EmitAsyncInvocation(builder, call);
         }
         builder.AppendLine("}");
         if (namespaceName.Length != 0) builder.AppendLine("}");
@@ -347,37 +494,46 @@ internal sealed class WpfNativeEventCalls
         builder.Append(indent).Append(GuardExceptionFilter).AppendLine(" { return; }");
     }
 
+    private static void EmitReceiverChecks(StringBuilder builder, Call call, string indent)
+    {
+        foreach (var statement in call.ReceiverChecks)
+            builder.Append(indent).AppendLine(statement);
+    }
+
     private static void EmitAsyncInvocation(StringBuilder builder, Call call)
     {
-        // A static local keeps the view out of the state machine, including in Debug builds.
-        // Release the event operands after invoking the model, before suspending the handler.
-        builder.AppendLine("        __Run(__context, __sender, __args);");
-        builder.Append("        static async void __Run(").Append(call.ModelType).Append(" __context, ")
+        // A static helper method keeps the view out of the state machine, including in Debug builds,
+        // and compiles under C# 7.3 (net48). Release operands after invoking the model, before awaiting.
+        builder.Append("    private static async void ").Append(call.RunMethod)
+            .Append('(').Append(call.ModelType).Append(" __context, ")
             .Append(call.ReceiverType).Append(" __sender, ").Append(call.ArgsType).AppendLine(" __args)");
-        builder.AppendLine("        {");
-        var indent = "            ";
+        builder.AppendLine("    {");
+        var indent = "        ";
         EmitGuard(builder, call, indent);
+        EmitReceiverChecks(builder, call, indent);
         if (call.InFlightField is { } field)
         {
             // The dispatcher serializes entry and completion. Only this token needs to survive the await.
-            builder.Append("            var __busy = ").Append(field).AppendLine(".GetOrCreateValue(__sender);");
-            builder.AppendLine("            if (__busy.Value) return;");
-            builder.AppendLine("            __busy.Value = true;");
-            builder.AppendLine("            try");
-            builder.AppendLine("            {");
+            builder.Append("        var __busy = ").Append(field).AppendLine(".GetOrCreateValue(__sender);");
+            builder.AppendLine("        if (__busy.Value) return;");
+            builder.AppendLine("        __busy.Value = true;");
+            builder.AppendLine("        try");
+            builder.AppendLine("        {");
             indent += "    ";
         }
         builder.Append(indent).Append("var __pending = ").Append(call.Invocation).AppendLine(";");
         builder.Append(indent).AppendLine("__context = default;");
         builder.Append(indent).AppendLine("__sender = default;");
         builder.Append(indent).AppendLine("__args = default;");
+        foreach (var local in call.ReceiverLocals)
+            builder.Append(indent).Append(local).AppendLine(" = default;");
         builder.Append(indent).AppendLine("await __pending;");
         if (call.InFlightField is not null)
         {
-            builder.AppendLine("            }");
-            builder.AppendLine("            finally { __busy.Value = false; }");
+            builder.AppendLine("        }");
+            builder.AppendLine("        finally { __busy.Value = false; }");
         }
-        builder.AppendLine("        }");
+        builder.AppendLine("    }");
     }
 
     internal static void Report(BindingContext context, XamlPropertyAssignment assignment, string message)
@@ -466,5 +622,6 @@ internal sealed class WpfNativeEventCalls
     }
 
     private sealed record Call(string Handler, string ReceiverType, string SenderType, string ArgsType, string ModelType,
-        string Invocation, bool Awaits, string? Guard, string? InFlightField);
+        string Invocation, bool Awaits, string? Guard, string? InFlightField, string? RunMethod,
+        ImmutableArray<string> ReceiverChecks, ImmutableArray<string> ReceiverLocals);
 }

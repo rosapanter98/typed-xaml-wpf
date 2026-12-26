@@ -961,10 +961,11 @@ internal static class WpfExpressionBinding
     }
 
     internal static ExpressionSyntax? RewriteCallExpression(ExpressionSyntax expression, BindingContext context,
-        bool eventOperands, out string? error, bool parentCall = false, bool rowCall = false)
+        bool eventOperands, out string? error, bool parentCall = false, bool rowCall = false,
+        IReadOnlyList<INamedTypeSymbol>? candidateEnumTypes = null)
     {
         var rewriter = new PropertyRewriter(context.DataType!, context.Compilation.GetSpecialType(SpecialType.System_Object),
-            context, explicitElement: null, allowDirectElements: false, eventOperands, parentCall, rowCall);
+            context, explicitElement: null, allowDirectElements: false, eventOperands, parentCall, rowCall, candidateEnumTypes);
         var rewritten = rewriter.Rewrite(expression);
         error = rewriter.Error;
         return error is null ? rewritten : null;
@@ -983,12 +984,14 @@ internal static class WpfExpressionBinding
         private readonly bool eventOperands;
         private readonly bool parentCall;
         private readonly bool rowCall;
+        private readonly IReadOnlyList<INamedTypeSymbol>? candidateEnumTypes;
         private List<ElementInput>? elements;
         private HashSet<string>? knownValueProviders;
         private Dictionary<string, IFieldSymbol>? enumConstants;
         private Dictionary<string, IPropertySymbol>? localizedFormats;
         public PropertyRewriter(INamedTypeSymbol dataType, ITypeSymbol targetType, BindingContext context,
-            ElementInput? explicitElement, bool allowDirectElements, bool eventOperands = false, bool parentCall = false, bool rowCall = false)
+            ElementInput? explicitElement, bool allowDirectElements, bool eventOperands = false, bool parentCall = false, bool rowCall = false,
+            IReadOnlyList<INamedTypeSymbol>? candidateEnumTypes = null)
         {
             this.dataType = dataType;
             this.targetType = targetType;
@@ -999,6 +1002,7 @@ internal static class WpfExpressionBinding
             this.eventOperands = eventOperands;
             this.parentCall = parentCall;
             this.rowCall = rowCall;
+            this.candidateEnumTypes = candidateEnumTypes;
         }
         public bool HasModelProperty { get; private set; }
         public bool UsesExplicitElement { get; private set; }
@@ -1218,24 +1222,71 @@ internal static class WpfExpressionBinding
         private bool TryRewriteTargetEnum(MemberAccessExpressionSyntax member, out ExpressionSyntax constant)
         {
             constant = member;
-            if (targetType.TypeKind != TypeKind.Enum || member.Name is not IdentifierNameSyntax ||
+            if (member.Name is not IdentifierNameSyntax ||
                 member.Expression is PredefinedTypeSyntax || IsModelRoot(member.Expression)) return false;
+
             var qualifier = member.Expression.ToString();
-            var fullTypeName = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            var simpleTypeName = targetType.Name;
-            if (qualifier != simpleTypeName && qualifier != targetType.ToDisplayString() && qualifier != fullTypeName)
-                return false;
             var name = member.Name.Identifier.ValueText;
-            var field = targetType.GetMembers(name).OfType<IFieldSymbol>()
-                .FirstOrDefault(candidate => candidate.IsConst && candidate.HasConstantValue);
-            if (field is null)
+            var unwrappedTarget = targetType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+                ? nullable.TypeArguments[0]
+                : targetType;
+            if (unwrappedTarget.TypeKind == TypeKind.Enum && MatchesEnumQualifier(unwrappedTarget, qualifier))
             {
-                if (IsDirectElementQualifier(member.Expression)) return false;
-                Error ??= "'" + name + "' is not an enum member of " + targetType.Name + ".";
+                var field = unwrappedTarget.GetMembers(name).OfType<IFieldSymbol>()
+                    .FirstOrDefault(candidate => candidate.IsConst && candidate.HasConstantValue);
+                if (field is null)
+                {
+                    if (IsDirectElementQualifier(member.Expression)) return false;
+                    Error ??= "'" + name + "' is not an enum member of " + unwrappedTarget.Name + ".";
+                    return true;
+                }
+                constant = EnumConstant(field, member);
                 return true;
             }
-            constant = EnumConstant(field, member);
+
+            if (candidateEnumTypes is not { Count: > 0 }) return false;
+            List<INamedTypeSymbol>? matches = null;
+            foreach (var enumType in candidateEnumTypes)
+            {
+                if (!MatchesEnumQualifier(enumType, qualifier)) continue;
+                matches ??= new List<INamedTypeSymbol>();
+                matches.Add(enumType);
+            }
+            if (matches is null) return false;
+
+            IFieldSymbol? resolvedField = null;
+            foreach (var enumType in matches)
+            {
+                var candidate = enumType.GetMembers(name).OfType<IFieldSymbol>()
+                    .FirstOrDefault(item => item.IsConst && item.HasConstantValue);
+                if (candidate is null) continue;
+                if (resolvedField is not null)
+                {
+                    Error ??= "Enum reference '" + member + "' is ambiguous between candidate parameter types; qualify the enum type name.";
+                    return true;
+                }
+                resolvedField = candidate;
+            }
+
+            if (resolvedField is null)
+            {
+                if (IsDirectElementQualifier(member.Expression)) return false;
+                Error ??= "'" + name + "' is not an enum member of " + (matches.Count == 1 ? matches[0].Name : qualifier) + ".";
+                return true;
+            }
+
+            constant = EnumConstant(resolvedField, member);
             return true;
+
+            static bool MatchesEnumQualifier(ITypeSymbol enumType, string value)
+            {
+                if (value == enumType.Name ||
+                    value == enumType.ToDisplayString() ||
+                    value == enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    return true;
+                return enumType.ContainingType is { } containing &&
+                    value == containing.Name + "." + enumType.Name;
+            }
         }
 
         private bool TryRewriteEnum(MemberAccessExpressionSyntax member, out ExpressionSyntax constant)
@@ -1304,7 +1355,10 @@ internal static class WpfExpressionBinding
                 eventOperands && root is ("sender" or "args") ||
                 parentCall && root is ("Parent" or "Item") || rowCall && root == "Item" ||
                 TypeMemberFinder.EnumerateInstanceMemberLookupTypes(dataType)
-                    .Any(type => !type.GetMembers(root).IsDefaultOrEmpty));
+                    .Any(type => type.GetMembers(root).Any(member =>
+                        !(member is INamedTypeSymbol { TypeKind: TypeKind.Enum } nestedEnum &&
+                          candidateEnumTypes is { Count: > 0 } &&
+                          candidateEnumTypes.Any(candidate => SymbolEqualityComparer.Default.Equals(candidate, nestedEnum))))));
         }
 
         private bool IsDirectElementQualifier(ExpressionSyntax expression) =>

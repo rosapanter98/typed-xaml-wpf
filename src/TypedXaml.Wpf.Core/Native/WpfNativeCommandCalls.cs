@@ -119,7 +119,8 @@ internal static class WpfNativeCommandCalls
         var parameters = modelName + " __context" + (parentName is null ? "" : ", " + parentName + " __parent") +
             (rowName is null ? "" : ", " + rowName + " __item");
         if (!WpfNativeEventCalls.TryValidateInvocation(assignment, context, call, parameters,
-                eventOperands: false, out var invocation, out var awaits, parentCall: parentName is not null, rowCall: rowName is not null))
+                eventOperands: false, out var invocation, out var awaits, out var receiverChecks, out _,
+                parentCall: parentName is not null, rowCall: rowName is not null, parentType: itemParent))
             return null;
 
         // Implicit Binding(".") can retain an Equals-equal row when a container is recycled.
@@ -150,7 +151,8 @@ internal static class WpfNativeCommandCalls
 
         const string args = "(__context, __parent) => ";
         var property = attachedOwner is null ? Command : assignment.PropertyName.Substring(assignment.PropertyName.IndexOf('.') + 1);
-        var body = rowName is null ? "" : "var __item = (" + rowName + ")__parent; ";
+        var receiverPrelude = receiverChecks.IsDefaultOrEmpty ? "" : string.Join(" ", receiverChecks) + " ";
+        var body = (rowName is null ? "" : "var __item = (" + rowName + ")__parent; ") + receiverPrelude;
         if (rowName is not null)
             guardExpression = "__parent is " + rowName + " __item" +
                 (guardExpression is null ? "" : " && (" + guardExpression + ")");

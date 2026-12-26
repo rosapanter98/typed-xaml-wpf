@@ -254,7 +254,7 @@ internal sealed class WpfNativeXamlDiscovery
         return false;
     }
 
-    internal static bool IsImplicitExtensionName(string name) => name is "Bind" or "Call" or "Visible";
+    internal static bool IsImplicitExtensionName(string name) => name is "Bind" or "Call" or "Visible" or "Loc";
 
     // This is an automatic-selection signal. The compiler owns parsing and validation.
     private static bool HasMarkupSignal(string attribute, XmlNamespaceManager authoredNamespaces,

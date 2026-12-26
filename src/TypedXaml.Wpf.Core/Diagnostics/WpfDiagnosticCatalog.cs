@@ -149,7 +149,8 @@ public static class WpfDiagnosticCatalog
             Create("TX0238", "Invalid WPF control template part"),
             Create("TX0239", "Incompatible WPF static resource"),
             Create("TX0240", "Invalid WPF visual state pair"),
-            Create("TX0241", "Direct binding coverage report", DiagnosticSeverity.Info)
+            Create("TX0241", "Direct binding coverage report", DiagnosticSeverity.Info),
+            Create("TX0243", "Invalid WPF localization")
         };
         return descriptors.ToImmutableDictionary(descriptor => descriptor.Id, StringComparer.Ordinal);
     }

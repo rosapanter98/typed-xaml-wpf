@@ -24,9 +24,9 @@ internal static partial class Program
     private const uint WaitTimeout = 258;
     private const uint CleanupExit = 125;
     private const int DefaultSolutionStartupSeconds = 85;
-    private const int HostedVisualStudio2022StartupSeconds = 180;
-    // Cold hosted installs can still be loading bundled designers after four minutes.
-    private const int HostedVisualStudio2026StartupSeconds = 360;
+    // Cold hosted profiles can still be loading Driver Kit or designer packages
+    // after three minutes. WaitForSolution returns as soon as the fixture opens.
+    private const int HostedSolutionStartupSeconds = 360;
     private static int ObserverSeconds =>
         // The full editor matrix includes per-item Tab commits and buffer restores.
         // WaitForObserver still stops stalled extended runs after 45 seconds of silence.
@@ -100,9 +100,9 @@ internal static partial class Program
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted";
         var version = FileVersionInfo.GetVersionInfo(inputs.Devenv);
         if (version.FileMajorPart == 18)
-            return (hosted ? HostedVisualStudio2026StartupSeconds : DefaultSolutionStartupSeconds, true, hosted);
-        if (hosted && !inputs.Designer && version.FileMajorPart == 17 && version.FileMinorPart == 14)
-            return (HostedVisualStudio2022StartupSeconds, true, false);
+            return (hosted ? HostedSolutionStartupSeconds : DefaultSolutionStartupSeconds, true, hosted);
+        if (hosted && version.FileMajorPart == 17 && version.FileMinorPart == 14)
+            return (HostedSolutionStartupSeconds, !inputs.Designer, false);
         return (DefaultSolutionStartupSeconds, Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1", false);
     }
 

@@ -292,20 +292,20 @@ public sealed class WpfNativeBindingCompiler
 
         var bindingDefaults = ReadBindingDefaults(capture.Document.Root, capture.IgnoredNamespaces, input, diagnostics, namespaceOnly);
         if (HasErrors(diagnostics)) return Failure(diagnostics);
-        var declarativeTriggers = new WpfNativeDeclarativeTriggers(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
-        var compactStyles = new WpfNativeCompactStyles(capture.Document.Root, capture.IgnoredNamespaces, implicitProperties, cancellationToken);
-        document = declarativeTriggers.Normalize(document, compactStyles);
-        var stateMatches = new WpfNativeMatch(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
-        document = stateMatches.Normalize(document, cancellationToken);
         WpfNativeControlFlow? flow = null;
         if (controlFlow || namespaceOnly && capture.Document.Root.Descendants().Any(e =>
-                e.Name.NamespaceName == WpfXmlNamespaces.TypedXaml && e.Name.LocalName is "If" or "For" or "Switch" or "Await"))
+                e.Name.NamespaceName == WpfXmlNamespaces.TypedXaml && e.Name.LocalName is "If" or "For" or "Switch" or "Await" or "Match"))
         {
             flow = new WpfNativeControlFlow();
             document = flow.Normalize(document, capture.Document.Root, capture.IgnoredNamespaces,
                 compilation, implicitProperties, diagnostics, cancellationToken);
             if (HasErrors(diagnostics)) return Failure(diagnostics);
         }
+        var declarativeTriggers = new WpfNativeDeclarativeTriggers(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
+        var compactStyles = new WpfNativeCompactStyles(capture.Document.Root, capture.IgnoredNamespaces, implicitProperties, cancellationToken);
+        document = declarativeTriggers.Normalize(document, compactStyles);
+        var stateMatches = new WpfNativeMatch(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
+        document = stateMatches.Normalize(document, cancellationToken);
 
         WpfNativeDetails? details = null;
         if (input.Text.IndexOf("DetailOf", StringComparison.Ordinal) >= 0 ||
@@ -406,6 +406,7 @@ public sealed class WpfNativeBindingCompiler
         var nativeMarkup = new WpfNativeMarkupRewriter(capture.Document.Root, settings.GlobalXmlnsPrefixes.Keys)
         {
             IsDesignerPreview = CompactPreviewLine is not null,
+            DirectBindings = DirectBindings && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null && pathQuery is null,
             ImplicitProperties = aliases,
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources, resourceConstants)
             {
@@ -423,7 +424,7 @@ public sealed class WpfNativeBindingCompiler
             : null;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches,
-            boundScopeTypes, recordMarkupArgument, details, compactStyles, implicitProperties, directPlanner);
+            boundScopeTypes, recordMarkupArgument, details, compactStyles, implicitProperties, directPlanner, flow);
         visitor.Visit(document.RootObject, context);
         details?.Bind((template, scope, row) =>
         {
@@ -445,6 +446,7 @@ public sealed class WpfNativeBindingCompiler
         if (validationSession?.HasPending == true)
             throw new WpfPendingBindingValidationException(validationSession);
         deferredLoad?.ReportUnbound();
+        flow?.ReportUnbound(context);
         focus?.ReportUnbound();
         declarativeTriggers.ReportUnvisited(context);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
@@ -667,7 +669,7 @@ public sealed class WpfNativeBindingCompiler
         gridShorthand.Apply(nativeMarkup);
         nativeMarkup.ApplyFormFields(context);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
-        flow?.Apply();
+        flow?.Apply(document, CompactPreviewLine);
         deferredLoad?.Apply();
         focus?.Apply();
         declarativeTriggers.Apply();
@@ -762,7 +764,8 @@ public sealed class WpfNativeBindingCompiler
         var generated = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
             markupBindings.ToImmutable(), support, includeLocalSupport: sharedDescriptors is null,
             includeOwningViewSource: owningViewBindings.HasBindings, exposeRunning: nativeMarkup.ShowsBusy) +
-            eventCalls.Emit(document) + (focus?.Emit() ?? string.Empty) + nativeMarkup.EmitControlBehaviors(document.ClassNamespace) +
+            eventCalls.Emit(document) + (focus?.Emit() ?? string.Empty) + (flow?.Emit(document, CompactPreviewLine is not null) ?? string.Empty) +
+            nativeMarkup.EmitControlBehaviors(document.ClassNamespace) +
             nativeMarkup.EmitColumnEditors(document.ClassNamespace) +
             directGenerated + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
@@ -1142,7 +1145,8 @@ public sealed class WpfNativeBindingCompiler
         WpfNativeOwningViewBindings owningViewBindings, WpfNativeDeclarativeTriggers declarativeTriggers, WpfNativeMatch stateMatches,
         ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundScopeTypes,
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument,
-        WpfNativeDetails? details, WpfNativeCompactStyles compactStyles, bool implicitProperties, WpfNativeDirectBindingPlanner? directPlanner = null)
+        WpfNativeDetails? details, WpfNativeCompactStyles compactStyles, bool implicitProperties, WpfNativeDirectBindingPlanner? directPlanner = null,
+        WpfNativeControlFlow? flow = null)
     {
         internal void Visit(XamlObjectNode node, BindingContext inherited,
             WpfNativeStyleScope? setterScope = null, WpfNativeStyleScope? styleScope = null,
@@ -1222,6 +1226,12 @@ public sealed class WpfNativeBindingCompiler
             var context = nativeMarkup.ApplyLiveEditing(node, scope.Context);
             if (isControlTemplate && deferredLoad?.InheritsSource(node) == true)
                 context = context.WithDataType(inherited.DataType, inherited.MissingTypeReason);
+            else if (flow?.TryGetMatchBranchScope(node, inherited, context, out var matchScope, out var matchBranchType) == true)
+            {
+                context = matchScope;
+                if (matchBranchType is not null)
+                    boundScopeTypes[(node.Line, node.Column)] = matchBranchType;
+            }
             // Resource bindings declare their own source contract. Depending on the
             // resource, WPF resolves it from the consumer or the dictionary owner.
             var typedResource = resourcePlacement != ResourcePlacement.None &&
@@ -1274,6 +1284,8 @@ public sealed class WpfNativeBindingCompiler
                 compactStyles.BindInline(node, scope.Type, context, bindings);
                 if (deferredLoad?.Bind(node, scope.Type, context) is { } guard)
                     bindings.Add(guard);
+                if (flow?.BindMatch(node, scope.Type, context) is { } matchBinding)
+                    bindings.Add(matchBinding);
                 if (focus?.Bind(node, scope.Type, context, eager: !namespaceOnly && !deferredCalls) is { } focusGuard)
                     bindings.Add(focusGuard);
             }

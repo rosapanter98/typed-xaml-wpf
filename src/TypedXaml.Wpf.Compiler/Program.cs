@@ -641,6 +641,17 @@ internal static class Program
             }
             if (failed) return false;
         }
+        else
+        {
+            foreach (var diagnostic in WpfNativeThemeParity.Analyze(documents, resources, compilation,
+                WpfNativeThemeParity.ParseResourceConstants(manifest.ResourceConstantFingerprints), cancellationToken))
+            {
+                Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, diagnostic.IsError ? "error" : "warning",
+                    diagnostic.Id, diagnostic.Message);
+                failed |= diagnostic.IsError;
+            }
+            if (failed) return false;
+        }
         // Peer generators can read any XAML file. Check their actual output and
         // the shared resources before skipping even an untouched page.
         var bindingContext = manifest.Pages.Length > 1

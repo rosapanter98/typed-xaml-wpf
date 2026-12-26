@@ -11,8 +11,13 @@ namespace TypedXaml.Wpf.Core.Native;
 
 internal sealed partial class WpfNativeResourceLookup
 {
-    internal void ValidateKeys(CancellationToken cancellationToken) =>
+    internal void ValidateKeys(CancellationToken cancellationToken)
+    {
         new ResourceKeyAudit(this, cancellationToken).Run();
+        foreach (var diagnostic in WpfNativeThemeParity.Analyze(
+            documents, referencedResources, context.Compilation, resourceConstants, cancellationToken))
+            context.Diagnostics.Add(diagnostic);
+    }
 
     private sealed class ResourceKeyAudit(WpfNativeResourceLookup lookup, CancellationToken cancellationToken)
     {

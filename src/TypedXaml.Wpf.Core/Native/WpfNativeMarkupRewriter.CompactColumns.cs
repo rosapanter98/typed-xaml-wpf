@@ -336,6 +336,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             var automatic = edit == ColumnEdit.Standard && !IsDesignerPreview &&
                 (temporal || nonFlagsEnum || numeric && format is not null);
             if (automatic) PrepareColumnEditor(element, type, context);
+            else if (!lookup && !editor && !check && !IsDesignerPreview)
+                TryPrepareDirectColumn(element, rowType, path, type, format, context);
             var targetName = editor ? "Text" : automatic && nonFlagsEnum ? "SelectedItemBinding" :
                 !lookup ? "Binding" : Has("SelectedValuePath") ? "SelectedValueBinding" : "SelectedItemBinding";
             var writes = edit is ColumnEdit.Lookup or ColumnEdit.Standard;
@@ -494,10 +496,13 @@ internal sealed partial class WpfNativeMarkupRewriter
             else
             {
                 column.Add(target);
-                if (!isReadOnly && !check && !IsDesignerPreview && !ApplyColumnEditor(column))
+                if (!ApplyDirectColumn(column) && !isReadOnly && !check && !IsDesignerPreview && !ApplyColumnEditor(column))
+                    column.Add(new XElement(wpf + "DataGridTextColumn.EditingElementStyle", new XElement(TextEditor.Style)));
+                else if (directColumns is not null && directColumns.ContainsKey(column) && !isReadOnly)
                     column.Add(new XElement(wpf + "DataGridTextColumn.EditingElementStyle", new XElement(TextEditor.Style)));
             }
             if (column.Name == wpf + "DataGridTextColumn" ||
+                (directColumns is not null && directColumns.ContainsKey(column)) ||
                 columnEditors is not null && columnEditors.TryGetValue(column, out var generated) && generated.Choices is null)
                 column.Add(TextDisplay.CreateElementStyle());
             else if (!check && editor is null)

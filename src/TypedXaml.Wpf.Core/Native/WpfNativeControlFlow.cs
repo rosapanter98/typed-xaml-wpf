@@ -14,7 +14,7 @@ namespace TypedXaml.Wpf.Core.Native;
 
 // Expand only explicit control-flow elements. Bind the resulting stock templates
 // with the ordinary compiler so item inference, name scopes and diagnostics agree.
-internal sealed class WpfNativeControlFlow
+internal sealed partial class WpfNativeControlFlow
 {
     private static readonly XNamespace Tx = WpfXmlNamespaces.TypedXaml;
     private static readonly XNamespace Wpf = WpfXmlNamespaces.Presentation;
@@ -45,7 +45,7 @@ internal sealed class WpfNativeControlFlow
 
     internal static bool IsDeclaration(XamlObjectNode node)
     {
-        if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "If" or "For" or "Switch" or "Await") return true;
+        if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "If" or "For" or "Switch" or "Await" or "Match") return true;
         if (node.XmlNamespace == WpfXmlNamespaces.Presentation && node.XmlTypeName == "ContentControl") return false;
         foreach (var assignment in node.PropertyAssignments)
             if (assignment.PropertyName == "Load" && WpfXmlNamespaces.IsTypedXaml(assignment.XmlNamespace)) return true;
@@ -57,7 +57,7 @@ internal sealed class WpfNativeControlFlow
         CancellationToken cancellationToken)
     {
         var declarations = root.DescendantsAndSelf()
-            .Where(e => e.Name == Tx + "If" || e.Name == Tx + "For" || e.Name == Tx + "Switch" || e.Name == Tx + "Await" ||
+            .Where(e => e.Name == Tx + "If" || e.Name == Tx + "For" || e.Name == Tx + "Switch" || e.Name == Tx + "Await" || e.Name == Tx + "Match" ||
                 e.Name != Wpf + "ContentControl" && e.Attribute(Tx + "Load") is not null)
             .Where(e => !e.AncestorsAndSelf().Any(a => a.Name.NamespaceName == WpfXmlNamespaces.BlendDesign ||
                 ignored.Contains(a.Name.NamespaceName)))
@@ -81,9 +81,10 @@ internal sealed class WpfNativeControlFlow
 
             var isAwait = element.Name == Tx + "Await";
             var isSwitch = element.Name == Tx + "Switch";
+            var isMatch = element.Name == Tx + "Match";
             var repeat = element.Name == Tx + "For";
-            var wrap = !repeat && !isSwitch && !isAwait && element.Name != Tx + "If";
-            var directive = wrap ? Tx + "Load" : XName.Get(repeat ? "Each" : isSwitch ? "Value" : isAwait ? "Task" : "When");
+            var wrap = !repeat && !isSwitch && !isMatch && !isAwait && element.Name != Tx + "If";
+            var directive = wrap ? Tx + "Load" : XName.Get(repeat ? "Each" : isSwitch || isMatch ? "Value" : isAwait ? "Task" : "When");
             if (!document.IsClassBacked || element == root || node.Key is not null || node.Condition is not null ||
                 !node.ConstructorArguments.IsDefaultOrEmpty || node.FactoryMethod is not null)
                 return Fail("Control flow requires an inline child of a class-backed WPF view.");
@@ -93,6 +94,8 @@ internal sealed class WpfNativeControlFlow
                 return Fail("Supply a binding for " + directive.LocalName + ".");
 
             var (line, column) = WpfBindingMigrationEdits.Position(source);
+            if (isMatch)
+                return NormalizeMatch(document, node, element, source, line, column, implicitProperties, diagnostics);
             if (isAwait)
             {
                 if (!TryExtractAwaitTaskPath(element, source.Value, out var taskPath))
@@ -483,8 +486,9 @@ internal sealed class WpfNativeControlFlow
 
     private const string ErrorTemplateKey = "__tx_await_error";
 
-    internal void Apply()
+    internal void Apply(XamlDocumentModel? document = null, int? previewLine = null)
     {
+        ApplyMatches(document, previewLine);
         // Synthetic attributes have no authored line number. Add them only after
         // source mapping and diagnostics have consumed the original locations.
         foreach (var (host, template, elseTemplate) in conditionals)

@@ -62,6 +62,28 @@ internal sealed partial class WpfNativeResourceLookup
     {
         replacement = null;
         string? verifiedToken = null;
+        if (WpfNativeThemeParity.IsDeclaration(assignment))
+        {
+            if (!ReferenceEquals(node, context.Document.RootObject))
+                AddDiagnostic("TX0218", "tx:ThemeGroup belongs on the root ResourceDictionary.", true);
+            else if (GetDictionaryKind(nodeType) == DictionaryKind.None)
+                AddDiagnostic("TX0218", "tx:ThemeGroup requires a ResourceDictionary root.", true);
+            else if (assignment.Condition is not null)
+                AddDiagnostic("TX0218", "Conditional tx:ThemeGroup declarations are not supported.", true);
+            else if (string.IsNullOrWhiteSpace(assignment.Value))
+                AddDiagnostic("TX0218", "tx:ThemeGroup requires a non-empty theme group name.", true);
+            else
+            {
+                root.Attributes().Where(attribute => WpfNativeThemeParity.IsDeclaration(attribute.Name)).Remove();
+                if (TemplateQuery is null && valueContext.NativePathQuery is null && documents.Count > 0)
+                {
+                    foreach (var diagnostic in WpfNativeThemeParity.AnalyzeForDocument(
+                        context.Document, documents, referencedResources, context.Compilation, resourceConstants))
+                        valueContext.Diagnostics.Add(diagnostic);
+                }
+            }
+            return true;
+        }
         var raw = assignment.Value.Trim();
         var mentionsResource = raw.IndexOf(":Resource", StringComparison.Ordinal) >= 0;
         var typed = mentionsResource && IsResourceHead(raw, valueContext);
@@ -355,7 +377,7 @@ internal sealed partial class WpfNativeResourceLookup
         return false;
     }
 
-    private bool TryGetResourceType(XamlObjectNode entry, string? assemblyName, out ITypeSymbol? symbol)
+    internal bool TryGetResourceType(XamlObjectNode entry, string? assemblyName, out ITypeSymbol? symbol)
     {
         symbol = null;
         if (IsNullResource(entry)) return true;
@@ -883,7 +905,7 @@ internal sealed partial class WpfNativeResourceLookup
         return nullMatch;
     }
 
-    private bool TryGetDictionaryLinks(XamlObjectNode dictionary, out ImmutableArray<XamlObjectNode> merged,
+    internal bool TryGetDictionaryLinks(XamlObjectNode dictionary, out ImmutableArray<XamlObjectNode> merged,
         out string? source)
     {
         merged = ImmutableArray<XamlObjectNode>.Empty;
@@ -910,7 +932,7 @@ internal sealed partial class WpfNativeResourceLookup
         return source is not null;
     }
 
-    private bool TryResolveDictionary(XamlDocumentModel document, string? assemblyName, string source,
+    internal bool TryResolveDictionary(XamlDocumentModel document, string? assemblyName, string source,
         out XamlDocumentModel target, out string? targetAssembly)
     {
         target = null!;
@@ -1006,7 +1028,7 @@ internal sealed partial class WpfNativeResourceLookup
         return unknownKey ? Lookup.Unknown : Lookup.Missing;
     }
 
-    private (string? Text, bool Unresolved) ReadStringKey(string raw, ImmutableDictionary<string, string>? namespaces,
+    internal (string? Text, bool Unresolved) ReadStringKey(string raw, ImmutableDictionary<string, string>? namespaces,
         string? assemblyName)
     {
         if (ReadLiteralKey(raw) is { } literal) return (literal, false);
@@ -1022,7 +1044,7 @@ internal sealed partial class WpfNativeResourceLookup
         return (null, !IsNonStringKey(markup.Name, scoped));
     }
 
-    private static (string Owner, string Name)? ReadStaticMember(MarkupExtensionInfo markup, BindingContext context)
+    internal static (string Owner, string Name)? ReadStaticMember(MarkupExtensionInfo markup, BindingContext context)
     {
         if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markup.Name, ':', out var extensionAlias, out var extension) ||
             extension is not ("Static" or "StaticExtension") || !context.XmlNamespaces.TryGetValue(extensionAlias, out var extensionNamespace) ||
@@ -1231,7 +1253,7 @@ internal sealed partial class WpfNativeResourceLookup
 
     private bool IsResourceDictionary(XamlObjectNode node) => GetDictionaryKind(ResolveType(node)) == DictionaryKind.Stock;
 
-    private DictionaryKind GetDictionaryKind(INamedTypeSymbol? type)
+    internal DictionaryKind GetDictionaryKind(INamedTypeSymbol? type)
     {
         if (type is null ||
             !WpfKnownTypeResolver.TryResolve("System.Windows", "ResourceDictionary", context.Compilation, out var expected) ||
@@ -1245,7 +1267,7 @@ internal sealed partial class WpfNativeResourceLookup
         WpfKnownTypeResolver.TryResolve("System.Windows.Markup", "MarkupExtension", context.Compilation, out var expected) &&
         expected is not null && TypeMemberFinder.IsSameOrDerivedFrom(type, expected);
 
-    private enum DictionaryKind { None, Stock, Custom }
+    internal enum DictionaryKind { None, Stock, Custom }
     private bool IsApplication(XamlObjectNode node) => IsWpfType(node, "Application");
 
     private bool IsWpfType(XamlObjectNode node, string name) => IsWpfType(ResolveType(node), name);
@@ -1254,7 +1276,7 @@ internal sealed partial class WpfNativeResourceLookup
         type is not null && WpfKnownTypeResolver.TryResolve(typeNamespace, name, context.Compilation, out var expected) &&
         SymbolEqualityComparer.Default.Equals(type, expected);
 
-    private INamedTypeSymbol? ResolveType(XamlObjectNode node, string? assemblyName = null)
+    internal INamedTypeSymbol? ResolveType(XamlObjectNode node, string? assemblyName = null)
     {
         node = WpfNativeCompactStyles.NormalizeOwner(node, CompactStyles?.ImplicitProperties == true);
         var namespaces = node.XmlNamespaces;

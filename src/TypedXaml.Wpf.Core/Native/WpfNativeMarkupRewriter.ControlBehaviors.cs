@@ -347,7 +347,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                         return;
                     }
                 }
-                var dirtyContext = context.NativeBindingDefaults.Mode == "TwoWay"
+                var dirtyContext = context.NativeBindingDefaults.Mode == "TwoWay" &&
+                    context.NativeBindingDefaults.UpdateSourceTrigger is null or "PropertyChanged"
                     ? context
                     : new BindingContext(
                         context.Document, context.Compilation, context.XmlnsMap, context.Diagnostics,
@@ -356,7 +357,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         context.CompiledBindingsAllowed, context.NativeTemplateFactoryOwner, context.ValidationSession,
                         context.NativeElementNames, context.NativeBindingArguments, context.NativeStockBindings,
                         context.NativePathQuery, context.RecordMissingBindingMember, context.SharedDescriptors,
-                        context.RecordAttributeValueSpan, ("TwoWay", context.NativeBindingDefaults.UpdateSourceTrigger),
+                        context.RecordAttributeValueSpan, ("TwoWay", "PropertyChanged"),
                         context.ImplicitExtensions, context.RecordRefresh);
                 var dirtyDiagnosticsBefore = context.Diagnostics.Count;
                 WpfCompiledBinding.BoundValueType? dirtySource = null;

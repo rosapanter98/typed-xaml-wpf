@@ -1003,7 +1003,9 @@ internal static partial class WpfNativeDirectBindingEmitter
             type is INamedTypeSymbol { ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }, Name: "TimeSpan" } ||
             (type is not null && type.SpecialType is not (SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Boolean or SpecialType.System_String) &&
              type.TypeKind != TypeKind.Enum &&
-             type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormattable"));
+             (type.TypeKind is TypeKind.Dynamic or TypeKind.TypeParameter ||
+              type.ToDisplayString() == "System.IFormattable" ||
+              type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormattable")));
     }
 
     private static bool IsFrameworkElementOrContent(INamedTypeSymbol type)

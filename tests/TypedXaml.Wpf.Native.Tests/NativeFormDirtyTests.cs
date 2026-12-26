@@ -375,8 +375,12 @@ public sealed class NativeFormDirtyTests
             nameBox.Text = "WhileUnloaded";
             Assert.False((bool)vm.IsDirty);
 
-            // Re-loading captures current state and re-attaches handlers
+            // Re-loading preserves the original baseline across tab switches and reconciles dirty state
             editor.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            Assert.True((bool)vm.IsDirty);
+
+            // Reverting back to the preserved baseline clears dirty
+            nameBox.Text = "Alice";
             Assert.False((bool)vm.IsDirty);
 
             nameBox.Text = "AfterReload";

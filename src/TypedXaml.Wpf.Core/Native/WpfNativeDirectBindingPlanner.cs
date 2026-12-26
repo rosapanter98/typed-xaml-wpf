@@ -973,13 +973,12 @@ internal sealed partial class WpfNativeDirectBindingPlanner
 
     private static bool HasDependencyProperty(INamedTypeSymbol targetOwner, string propertyName)
     {
+        var prop = TypeMemberFinder.FindProperty(targetOwner, propertyName);
+        if (prop is null) return false;
         var fieldName = propertyName + "Property";
-        for (var owner = targetOwner; owner is not null; owner = owner.BaseType)
-            if (owner.GetMembers(fieldName).OfType<IFieldSymbol>().Any(f => f.IsStatic &&
-                f.DeclaredAccessibility == Accessibility.Public &&
-                f.Type.ToDisplayString() == "System.Windows.DependencyProperty"))
-                return true;
-        return false;
+        return prop.ContainingType.GetMembers(fieldName).OfType<IFieldSymbol>().Any(f => f.IsStatic &&
+            f.DeclaredAccessibility == Accessibility.Public &&
+            f.Type.ToDisplayString() == "System.Windows.DependencyProperty");
     }
 
     private static bool IsDirectlyAssignable(ITypeSymbol source, ITypeSymbol target, Compilation compilation)

@@ -73,16 +73,19 @@ internal static partial class WpfNativeControlBehaviorEmitter
             private sealed class FormDirtyTracker
             {
                 private readonly global::System.Windows.FrameworkElement form;
+                private readonly global::System.Windows.Controls.TextChangedEventHandler textChangedHandler;
                 private readonly global::System.Collections.Generic.List<FieldEntry> entries =
                     new global::System.Collections.Generic.List<FieldEntry>();
                 private global::System.Windows.Threading.DispatcherOperation pendingReset;
                 private bool attached;
+                private bool hasSnapshot;
                 private bool updating;
                 private bool resetting;
 
                 internal FormDirtyTracker(global::System.Windows.FrameworkElement form)
                 {
                     this.form = form;
+                    textChangedHandler = OnTextChanged;
                     form.Loaded += OnLoaded;
                     form.Unloaded += OnUnloaded;
                     form.DataContextChanged += OnDataContextChanged;
@@ -90,27 +93,40 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
                 internal void Attach()
                 {
+                    if (attached) return;
                     attached = true;
                     CancelPendingReset();
                     resetting = false;
-                    CaptureSnapshot();
+                    if (!hasSnapshot)
+                    {
+                        CaptureSnapshot();
+                        hasSnapshot = true;
+                    }
+                    else
+                    {
+                        for (var i = 0; i < entries.Count; i++)
+                            Subscribe(entries[i]);
+                        Recompute();
+                    }
                 }
 
                 internal void AttachDeferred()
                 {
                     attached = true;
+                    hasSnapshot = false;
                     resetting = true;
                     CancelPendingReset();
                     pendingReset = form.Dispatcher.BeginInvoke(
-                        global::System.Windows.Threading.DispatcherPriority.DataBind,
+                        global::System.Windows.Threading.DispatcherPriority.Loaded,
                         new global::System.Action(CompleteDataContextReset));
                 }
 
                 internal void Dispose()
                 {
                     CancelPendingReset();
-                    DetachEntries();
+                    DetachEntries(clearList: true);
                     attached = false;
+                    hasSnapshot = false;
                     resetting = false;
                     form.Loaded -= OnLoaded;
                     form.Unloaded -= OnUnloaded;
@@ -121,6 +137,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 {
                     if (updating || resetting || !attached) return;
                     CaptureSnapshot();
+                    hasSnapshot = true;
                 }
 
                 private void OnLoaded(object sender, global::System.Windows.RoutedEventArgs args)
@@ -131,18 +148,24 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 private void OnUnloaded(object sender, global::System.Windows.RoutedEventArgs args)
                 {
                     CancelPendingReset();
-                    DetachEntries();
+                    // Keep baselines across TabControl tab switches / reloads; only detach handlers.
+                    DetachEntries(clearList: false);
                     attached = false;
                     resetting = false;
                 }
 
                 private void OnDataContextChanged(object sender, global::System.Windows.DependencyPropertyChangedEventArgs args)
                 {
-                    if (!attached) return;
+                    hasSnapshot = false;
+                    if (!attached)
+                    {
+                        DetachEntries(clearList: true);
+                        return;
+                    }
                     resetting = true;
                     CancelPendingReset();
                     pendingReset = form.Dispatcher.BeginInvoke(
-                        global::System.Windows.Threading.DispatcherPriority.DataBind,
+                        global::System.Windows.Threading.DispatcherPriority.Loaded,
                         new global::System.Action(CompleteDataContextReset));
                 }
 
@@ -155,6 +178,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                         return;
                     }
                     CaptureSnapshot();
+                    hasSnapshot = true;
                     resetting = false;
                     if (GetIsDirty(form) == true)
                         SetDirty(false);
@@ -171,7 +195,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
                 private void CaptureSnapshot()
                 {
-                    DetachEntries();
+                    DetachEntries(clearList: true);
                     var visited = new global::System.Collections.Generic.HashSet<global::System.Windows.DependencyObject>();
                     var queue = new global::System.Collections.Generic.Queue<global::System.Windows.DependencyObject>();
                     queue.Enqueue(form);
@@ -180,6 +204,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
                         var current = queue.Dequeue();
                         if (!visited.Add(current)) continue;
                         if (!global::System.Object.ReferenceEquals(current, form) && HasOwnFormDirty(current)) continue;
+                        if (current is global::System.Windows.Controls.DataGrid ||
+                            current is global::System.Windows.Controls.TreeView) continue;
 
                         var kind = Classify(current);
                         if (kind != 0)
@@ -210,11 +236,11 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     }
                 }
 
-                private void DetachEntries()
+                private void DetachEntries(bool clearList)
                 {
                     for (var i = 0; i < entries.Count; i++)
                         Unsubscribe(entries[i]);
-                    entries.Clear();
+                    if (clearList) entries.Clear();
                 }
 
                 private void Recompute()
@@ -260,13 +286,18 @@ internal static partial class WpfNativeControlBehaviorEmitter
                             toggle.Indeterminate += OnRoutedChanged;
                             break;
                         case 3:
-                            ((global::System.Windows.Controls.Primitives.Selector)entry.Control).SelectionChanged += OnSelectionChanged;
+                            var sel = (global::System.Windows.Controls.Primitives.Selector)entry.Control;
+                            sel.SelectionChanged += OnSelectionChanged;
+                            if (sel is global::System.Windows.Controls.ComboBox combo)
+                                combo.AddHandler(global::System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent, textChangedHandler);
                             break;
                         case 4:
                             ((global::System.Windows.Controls.Primitives.RangeBase)entry.Control).ValueChanged += OnRangeValueChanged;
                             break;
                         case 5:
-                            ((global::System.Windows.Controls.DatePicker)entry.Control).SelectedDateChanged += OnSelectionChanged;
+                            var picker = (global::System.Windows.Controls.DatePicker)entry.Control;
+                            picker.SelectedDateChanged += OnSelectionChanged;
+                            picker.AddHandler(global::System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent, textChangedHandler);
                             break;
                         case 6:
                             ((global::System.Windows.Controls.PasswordBox)entry.Control).PasswordChanged += OnRoutedChanged;
@@ -288,13 +319,18 @@ internal static partial class WpfNativeControlBehaviorEmitter
                             toggle.Indeterminate -= OnRoutedChanged;
                             break;
                         case 3:
-                            ((global::System.Windows.Controls.Primitives.Selector)entry.Control).SelectionChanged -= OnSelectionChanged;
+                            var sel = (global::System.Windows.Controls.Primitives.Selector)entry.Control;
+                            sel.SelectionChanged -= OnSelectionChanged;
+                            if (sel is global::System.Windows.Controls.ComboBox combo)
+                                combo.RemoveHandler(global::System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent, textChangedHandler);
                             break;
                         case 4:
                             ((global::System.Windows.Controls.Primitives.RangeBase)entry.Control).ValueChanged -= OnRangeValueChanged;
                             break;
                         case 5:
-                            ((global::System.Windows.Controls.DatePicker)entry.Control).SelectedDateChanged -= OnSelectionChanged;
+                            var picker = (global::System.Windows.Controls.DatePicker)entry.Control;
+                            picker.SelectedDateChanged -= OnSelectionChanged;
+                            picker.RemoveHandler(global::System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent, textChangedHandler);
                             break;
                         case 6:
                             ((global::System.Windows.Controls.PasswordBox)entry.Control).PasswordChanged -= OnRoutedChanged;
@@ -328,17 +364,45 @@ internal static partial class WpfNativeControlBehaviorEmitter
                         case 3:
                             var selector = (global::System.Windows.Controls.Primitives.Selector)control;
                             var value = selector.SelectedValue ?? selector.SelectedItem;
-                            if (value != null) return value;
-                            return selector.SelectedIndex >= 0 ? (object)selector.SelectedIndex : FormDirtyNoSelection;
+                            var selVal = value != null
+                                ? value
+                                : (selector.SelectedIndex >= 0 ? (object)new SelectorIndex(selector.SelectedIndex) : FormDirtyNoSelection);
+                            if (selector is global::System.Windows.Controls.ComboBox comboBox && comboBox.IsEditable)
+                                return new PairSnapshot(selVal, comboBox.Text ?? string.Empty);
+                            return selVal;
                         case 4:
                             return ((global::System.Windows.Controls.Primitives.RangeBase)control).Value;
                         case 5:
-                            return ((global::System.Windows.Controls.DatePicker)control).SelectedDate;
+                            var datePicker = (global::System.Windows.Controls.DatePicker)control;
+                            return new PairSnapshot(datePicker.SelectedDate, datePicker.Text ?? string.Empty);
                         case 6:
                             return ((global::System.Windows.Controls.PasswordBox)control).Password ?? string.Empty;
                         default:
                             return null;
                     }
+                }
+
+                private readonly struct SelectorIndex : global::System.IEquatable<SelectorIndex>
+                {
+                    private readonly int index;
+                    internal SelectorIndex(int index) => this.index = index;
+                    public bool Equals(SelectorIndex other) => index == other.index;
+                    public override bool Equals(object obj) => obj is SelectorIndex other && Equals(other);
+                    public override int GetHashCode() => index;
+                }
+
+                private readonly struct PairSnapshot : global::System.IEquatable<PairSnapshot>
+                {
+                    private readonly object first;
+                    private readonly string second;
+                    internal PairSnapshot(object first, string second) { this.first = first; this.second = second; }
+                    public bool Equals(PairSnapshot other) =>
+                        global::System.Object.Equals(first, other.first) &&
+                        string.Equals(second, other.second, global::System.StringComparison.Ordinal);
+                    public override bool Equals(object obj) => obj is PairSnapshot other && Equals(other);
+                    public override int GetHashCode() =>
+                        ((first == null ? 0 : first.GetHashCode()) * 397) ^
+                        (second == null ? 0 : global::System.StringComparer.Ordinal.GetHashCode(second));
                 }
 
                 private sealed class FieldEntry

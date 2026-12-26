@@ -588,6 +588,7 @@ internal static class WpfExpressionBinding
         return stringType.GetMembers("Create").OfType<IMethodSymbol>().Any(m =>
             m.IsStatic && m.DeclaredAccessibility == Accessibility.Public &&
             m.Parameters.Length == 2 &&
+            m.Parameters[1].RefKind == RefKind.Ref &&
             SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, formatProviderType) &&
             SymbolEqualityComparer.Default.Equals(m.Parameters[1].Type, handlerType));
     }
@@ -602,31 +603,39 @@ internal static class WpfExpressionBinding
 
         public override SyntaxNode VisitInterpolatedStringExpression(InterpolatedStringExpressionSyntax node)
         {
+            var converted = semanticModel.GetTypeInfo(node).ConvertedType;
+            var isTargetTypedNonString = converted is not null && converted.SpecialType != SpecialType.System_String;
             var nodeUsesCulture = false;
             var nodeFollowsLanguage = false;
-            foreach (var interpolation in node.Contents.OfType<InterpolationSyntax>())
+            var hasDynamicHole = false;
+            if (!isTargetTypedNonString)
             {
-                var type = semanticModel.GetTypeInfo(interpolation.Expression).Type;
-                var unwrapped = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
-                    ? nullable.TypeArguments[0]
-                    : type;
-                var hasFormat = interpolation.FormatClause is not null;
-                if (hasFormat && unwrapped?.SpecialType != SpecialType.System_String)
+                foreach (var interpolation in node.Contents.OfType<InterpolationSyntax>())
                 {
-                    nodeUsesCulture = true;
-                    nodeFollowsLanguage = true;
-                }
-                else if (IsLanguageSensitiveType(unwrapped))
-                {
-                    nodeUsesCulture = true;
-                    nodeFollowsLanguage = true;
-                }
-                else if (unwrapped is null ||
-                    unwrapped.SpecialType is not (SpecialType.System_String or SpecialType.System_Char or SpecialType.System_Boolean or
-                        SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64) &&
-                    unwrapped.TypeKind != TypeKind.Enum)
-                {
-                    nodeUsesCulture = true;
+                    var type = semanticModel.GetTypeInfo(interpolation.Expression).Type;
+                    var unwrapped = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+                        ? nullable.TypeArguments[0]
+                        : type;
+                    if (unwrapped?.TypeKind == TypeKind.Dynamic)
+                        hasDynamicHole = true;
+                    var hasFormat = interpolation.FormatClause is not null;
+                    if (hasFormat && unwrapped?.SpecialType != SpecialType.System_String)
+                    {
+                        nodeUsesCulture = true;
+                        nodeFollowsLanguage = true;
+                    }
+                    else if (IsLanguageSensitiveType(unwrapped))
+                    {
+                        nodeUsesCulture = true;
+                        nodeFollowsLanguage = true;
+                    }
+                    else if (unwrapped is null ||
+                        unwrapped.SpecialType is not (SpecialType.System_String or SpecialType.System_Char or SpecialType.System_Boolean or
+                            SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64) &&
+                        unwrapped.TypeKind != TypeKind.Enum)
+                    {
+                        nodeUsesCulture = true;
+                    }
                 }
             }
 
@@ -639,7 +648,7 @@ internal static class WpfExpressionBinding
                 FollowsLanguage = true;
 
             var core = visited.WithoutTrivia().ToFullString();
-            var wrapped = useStringCreate
+            var wrapped = useStringCreate && !hasDynamicHole
                 ? "string.Create(__culture, " + core + ")"
                 : "((global::System.FormattableString)" + core + ").ToString(__culture)";
             return SyntaxFactory.ParseExpression(wrapped, options: parseOptions).WithTriviaFrom(node);
@@ -648,6 +657,7 @@ internal static class WpfExpressionBinding
         private static bool IsLanguageSensitiveType(ITypeSymbol? type)
         {
             if (type is null) return true;
+            if (type.TypeKind is TypeKind.Dynamic or TypeKind.TypeParameter) return true;
             if (type.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or
                 SpecialType.System_DateTime or SpecialType.System_Object)
                 return true;
@@ -661,7 +671,8 @@ internal static class WpfExpressionBinding
                 SpecialType.System_Boolean or SpecialType.System_String or SpecialType.System_Char ||
                 type.TypeKind == TypeKind.Enum)
                 return false;
-            return type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormattable");
+            return type.ToDisplayString() == "System.IFormattable" ||
+                type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IFormattable");
         }
     }
 

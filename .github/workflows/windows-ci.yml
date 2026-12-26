@@ -514,3 +514,57 @@ jobs:
       artifact-id: ${{ needs.native-package.outputs.artifact-id }}
       archive: ${{ needs.native-package.outputs.archive }}
       sha256: ${{ needs.native-package.outputs.sha256 }}
+
+  # Validation branch only. Keep the original Windows CI jobs and test the
+  # original ae69953 inputs with the adjusted private-desktop observer.
+  verified-editor-archive:
+    name: Verify the four archived VS inputs from ae69953
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci/vs2022-3.5.0-ae69953' && inputs.live-editor == 'skip'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52000659579
+          artifact-ids: '17932529829'
+          merge-multiple: true
+          path: ${{ runner.temp }}/original-editor
+      - name: Compare the archived packages and verification records byte for byte
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'original-editor'
+          $files = @{
+            'package/result.json' = '9719D4DEA3EDA70645C61A54E5889EC30433A5280CF09F9527DD6CC82FEF2108'
+            'package/TypedXaml.Wpf.3.5.0.nupkg' = '1494F2F8EC2A2C433A1BD1336A2433C3895299EF61390CE85688B700C6605B8A'
+            'vsix/result.json' = 'F3F1913C9EEC69C5A2149D616AC03BD916C406D66616BEB078DE407AA14F1C54'
+            'vsix/TypedXaml.Wpf.VisualStudio.vsix' = 'ABF704F4612D02F0F8F7BF332118C4E1ECE7A1B6F918D843B7D756BBFEC1AD33'
+          }
+          if (@(Get-ChildItem $root -Recurse -Force -File).Count -ne $files.Count) { throw 'Unexpected input set' }
+          foreach ($item in $files.GetEnumerator()) {
+              $hash = (Get-FileHash -LiteralPath (Join-Path $root $item.Key)).Hash
+              if ($hash -cne $item.Value) { throw "Archive member changed: $($item.Key)" }
+              Write-Output "$($item.Key) $hash"
+          }
+      - id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-editor-ae69953-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/original-editor
+          if-no-files-found: error
+          retention-days: 7
+
+  live-2022-replay:
+    name: Check ae69953 on VS 2022
+    needs: verified-editor-archive
+    uses: ./.github/workflows/verify-live-visual-studio.yml
+    with:
+      artifact-id: ${{ needs.verified-editor-archive.outputs.artifact-id }}
+      package-sha256: '1494F2F8EC2A2C433A1BD1336A2433C3895299EF61390CE85688B700C6605B8A'
+      vsix-sha256: 'ABF704F4612D02F0F8F7BF332118C4E1ECE7A1B6F918D843B7D756BBFEC1AD33'
+      visual-studio: '2022'

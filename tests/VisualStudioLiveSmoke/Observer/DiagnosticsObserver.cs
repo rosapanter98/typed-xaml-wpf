@@ -45,6 +45,9 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private const string ResourceTypeDiagnosticCode = "TX0227";
     private const string ResourceTypeMessage = "which cannot be assigned";
     private const string DiagnosticHelp = "https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Diagnostics.md#";
+    private const int DefaultWaitSeconds = 18;
+    private static readonly string[] DiagnosticCodes =
+        [DiagnosticCode, OrdinaryDiagnosticCode, ResourceTypeDiagnosticCode, CommandParameterCode, CommandCallCode];
 
     private readonly ITextDocumentFactoryService documents;
     private readonly IViewTagAggregatorFactoryService tagFactory;
@@ -105,8 +108,9 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
 
                 if (document is null || !PathsEqual(document.FilePath, fixture)) return;
                 started = true;
-                Write(run, $"Editor. PID={processId}; File={document.FilePath}; ContentType={document.TextBuffer.ContentType.TypeName}");
-                await ObserveAsync(run, fixture, document.TextBuffer, view);
+                var diagnosticSeconds = DiagnosticTimeoutSeconds(process.MainModule.FileVersionInfo);
+                Write(run, $"Editor. PID={processId}; File={document.FilePath}; ContentType={document.TextBuffer.ContentType.TypeName}; DiagnosticSeconds={diagnosticSeconds}");
+                await ObserveAsync(run, fixture, document.TextBuffer, view, diagnosticSeconds);
                 Write(run, $"PRIMARY_COMPLETE=True; PID={processId};");
             }
             catch (Exception exception)
@@ -144,7 +148,17 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         return null;
     }
 
-    private async Task ObserveAsync(string run, string fixture, ITextBuffer buffer, IWpfTextView view)
+    private static int DiagnosticTimeoutSeconds(FileVersionInfo ide)
+    {
+        // On hosted 17.14, even successful reanalysis of a small edit can take 15–17 seconds.
+        // Keep the host's independent progress and overall deadlines in force.
+        var hosted2022 = ide.FileMajorPart == 17 && ide.FileMinorPart == 14 &&
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted";
+        return hosted2022 ? 36 : DefaultWaitSeconds;
+    }
+
+    private async Task ObserveAsync(string run, string fixture, ITextBuffer buffer, IWpfTextView view, int diagnosticSeconds)
     {
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         using var tags = tagFactory.CreateTagAggregator<IErrorTag>(view);
@@ -168,7 +182,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             await ObserveColorsAsync();
         else
             await Task.Delay(1800);
-        await WaitUntilAsync(view, "clean baseline", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+        await WaitForClearAsync("clean baseline");
         Write(run, "Baseline.NoDiagnosticRow=True; NoErrorTag=True");
         Capture(run, "before-valid", view);
 
@@ -308,8 +322,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             RestoreTypo(stockMemberOffset, stockTypo, stockMember);
             RestoreTypo(barrierOffset, barrierTypo, stockMember);
         }
-        await WaitUntilAsync(view, "ordinary binding: cleared TX0210 row and warning underline",
-            () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+        await WaitForClearAsync("ordinary binding: cleared TX0210 row and warning underline");
         AssertBuffer(initial, "Ordinary binding cleanup");
         Write(run, "OrdinaryBinding.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
 
@@ -550,7 +563,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 await WaitForDiagnosticAsync("CompactView", DiagnosticCode, "EC_ERROR",
                     PredefinedErrorTypeNames.OtherError, offset, "Nmae", "'Name'");
                 Replace(buffer, offset, "Nmae", "Name");
-                await WaitUntilAsync(view, "compact view repair", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+                await WaitForClearAsync("compact view repair");
                 await ObserveQuickInfoAsync(page, offset, "CompactView.QuickInfo");
             }
             finally
@@ -911,7 +924,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     exactSpan = tag.Span.Start.Position == offset + prefix.Length + extension.Length && tag.Span.GetText() == operand;
                     Write(run, $"{scenario}.Typo.Code={CommandParameterCode}; Line={row.Line + 1}; Column={row.Column + 1}; Text={tag.Span.GetText()}; Severity={row.Severity}; Tag={tag.Type}; HelpLink={row.HelpLink}; Message={row.Message}");
                     return true;
-                });
+                }, timeoutSeconds: diagnosticSeconds);
                 AssertBuffer(initial.Insert(offset, brokenButton), "Command parameter type error");
                 Capture(run, captureName, view);
 
@@ -936,8 +949,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 RestoreTypo(barrierOffset, repairWitness, stockMember);
             }
 
-            await WaitUntilAsync(view, "command parameter: restored original buffer and cleared diagnostics",
-                () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            await WaitForClearAsync("command parameter: restored original buffer and cleared diagnostics");
             AssertBuffer(initial, "Command parameter cleanup");
             Write(run, scenario + ".Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
             if (!exactSpan) throw new InvalidOperationException("TX0225 must underline the authored command parameter operand: " + operand);
@@ -980,8 +992,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 RestoreTypo(barrierOffset, barrierTypo, stockMember);
             }
 
-            await WaitUntilAsync(view, scenario + ": cleared TX0227 row and underline",
-                () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            await WaitForClearAsync(scenario + ": cleared TX0227 row and underline");
             AssertBuffer(initial, "Resource key cleanup");
             Write(run, scenario + ".Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
         }
@@ -992,7 +1003,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             var memberOffset = start + before.IndexOf(member, StringComparison.Ordinal);
             await ApplyQuickActionAsync(memberOffset, "Convert to {Bind}",
                 initial.Remove(start, before.Length).Insert(start, after), scenario);
-            await WaitUntilAsync(view, scenario + ": clean migrated binding", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            await WaitForClearAsync(scenario + ": clean migrated binding");
             UndoTo(initial, scenario);
             Write(run, $"{scenario}.QuickAction.Applied=True; EditorClean=True; OneUndoRestoredBinding=True; DiskIntact=True");
         }
@@ -1195,10 +1206,30 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 RestoreTypo(start, invalid, original);
             }
 
-            await WaitUntilAsync(view, option + ": cleared TX0215 row and underline",
-                () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            await WaitForClearAsync(option + ": cleared TX0215 row and underline");
             AssertBuffer(initial, option + " cleanup");
             Write(run, option + ".Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True");
+        }
+
+        async Task WaitForClearAsync(string phase)
+        {
+            var time = Stopwatch.StartNew();
+            string? pending = null;
+            try
+            {
+                await WaitUntilAsync(view, phase, () =>
+                {
+                    pending = PendingDiagnostic(table, fixture, tags, buffer.CurrentSnapshot);
+                    return pending is null;
+                }, timeoutSeconds: diagnosticSeconds);
+            }
+            catch (TimeoutException)
+            {
+                Write(run, $"Diagnostic.Timeout={phase}; WaitMs={time.ElapsedMilliseconds}; Pending={pending}");
+                throw;
+            }
+            if (time.Elapsed >= TimeSpan.FromSeconds(DefaultWaitSeconds))
+                Write(run, $"Diagnostic.Cleared={phase}; WaitMs={time.ElapsedMilliseconds}");
         }
 
         async Task WaitForDiagnosticAsync(string scenario, string code, string severity, string tagType,
@@ -1225,7 +1256,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
 
                 Write(run, $"{scenario}.Typo.Code={code}; Line={line.LineNumber + 1}; Column={column + 1}; Span=[{offset}..{offset + typo.Length}); Text={typo}; Severity={severity}; Tag={tagType}; HelpLink={row.HelpLink}; Message={row.Message}");
                 return true;
-            }, pollMilliseconds);
+            }, pollMilliseconds, diagnosticSeconds);
         }
 
         async Task ObserveModelRenameAsync()
@@ -1335,8 +1366,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     VerifyUnchangedFiles(before);
                 }
 
-                await WaitUntilAsync(view, $"{scenario}: C# undo cleared TX0215",
-                    () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+                await WaitForClearAsync($"{scenario}: C# undo cleared TX0215");
                 VerifyUnchangedFiles(before);
                 Write(run, $"{scenario}.UnsavedCSharpRename=True; XamlSnapshotUnchanged=True; OwnedUndoTransaction=True; DiagnosticClearedByOneUndo=True; DiskIntact=True");
 
@@ -1401,8 +1431,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 RestoreTypo(witnessOffset, witnessTypo, witnessMember);
             }
 
-            await WaitUntilAsync(view, $"{scenario}: cleared TX0210 rows and underlines", () =>
-                IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            await WaitForClearAsync($"{scenario}: cleared TX0210 rows and underlines");
             AssertBuffer(initial, scenario + " cleanup");
 
             Task WaitForOrdinaryWarningAsync(string phase, int position, string name) =>
@@ -1423,8 +1452,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 var broken = buffer.CurrentSnapshot.GetText();
                 await ApplyQuickActionAsync(offset, "Replace binding property with '" + member + "'", initial, scenario);
 
-                await WaitUntilAsync(view, $"{scenario}: Quick Action cleared TX0215", () =>
-                    IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+                await WaitForClearAsync($"{scenario}: Quick Action cleared TX0215");
                 UndoTo(broken, scenario);
 
                 Write(run, $"{scenario}.QuickAction.Applied=True; DiagnosticCleared=True; OneUndoRestoredTypo=True; DiskIntact=True");
@@ -1435,8 +1463,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 RestoreTypo(offset, typo, member);
             }
 
-            await WaitUntilAsync(view, $"{scenario}: cleared TX0215 row and underline", () =>
-                IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            await WaitForClearAsync($"{scenario}: cleared TX0215 row and underline");
             AssertBuffer(initial, scenario + " cleanup");
 
             Write(run, $"{scenario}.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True");
@@ -1445,7 +1472,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         async Task ApplyQuickActionAsync(int offset, string actionLabel, string expected, string scenario)
         {
             var time = Stopwatch.StartNew();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+            var deadline = TimeSpan.FromSeconds(diagnosticSeconds);
+            using var timeout = new CancellationTokenSource(deadline);
             var original = buffer.CurrentSnapshot;
             var originalText = original.GetText();
             var declined = ImmutableArray.CreateBuilder<ISuggestedAction>();
@@ -1454,7 +1482,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
 
             try
             {
-                while (time.Elapsed < TimeSpan.FromSeconds(18))
+                while (time.Elapsed < deadline)
                 {
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(timeout.Token);
                     AssertUnchanged();
@@ -1538,7 +1566,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         public void Complete() { }
     }
 
-    private static async Task WaitUntilAsync(IWpfTextView view, string phase, Func<bool> predicate, int pollMilliseconds = 250, int timeoutSeconds = 18)
+    private static async Task WaitUntilAsync(IWpfTextView view, string phase, Func<bool> predicate, int pollMilliseconds = 250, int timeoutSeconds = DefaultWaitSeconds)
     {
         var time = Stopwatch.StartNew();
         do
@@ -1552,17 +1580,26 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         throw new TimeoutException($"Timed out waiting for {phase}.");
     }
 
-    private static bool IsClear(ErrorListObserver table, string fixture, ITagAggregator<IErrorTag> tags,
-        ITextSnapshot snapshot) =>
-        !table.Find(fixture, DiagnosticCode).Any() && !table.Find(fixture, OrdinaryDiagnosticCode).Any() &&
-        !table.Find(fixture, ResourceTypeDiagnosticCode).Any() && !table.Find(fixture, CommandParameterCode).Any() &&
-        !table.Find(fixture, CommandCallCode).Any() &&
-        !GetDiagnosticTags(tags, snapshot).Any(tag =>
-            IsResourceTypeTag(tag.Tooltip) || IsCommandParameterTag(tag.Tooltip) ||
-            tag.Tooltip.IndexOf(DiagnosticCode, StringComparison.Ordinal) >= 0 ||
-            tag.Tooltip.IndexOf(OrdinaryDiagnosticCode, StringComparison.Ordinal) >= 0 ||
-            tag.Tooltip.IndexOf("Compiled binding:", StringComparison.Ordinal) >= 0 ||
-            tag.Tooltip.IndexOf("Binding path '", StringComparison.Ordinal) >= 0);
+    private static string? PendingDiagnostic(ErrorListObserver table, string fixture, ITagAggregator<IErrorTag> tags,
+        ITextSnapshot snapshot)
+    {
+        foreach (var code in DiagnosticCodes)
+        {
+            var row = table.Find(fixture, code).FirstOrDefault();
+            if (row is not null)
+                return $"Error List {code} at {row.Line + 1},{row.Column + 1}: {row.Message}";
+        }
+        foreach (var tag in GetDiagnosticTags(tags, snapshot))
+        {
+            if (IsResourceTypeTag(tag.Tooltip) || IsCommandParameterTag(tag.Tooltip) ||
+                tag.Tooltip.IndexOf(DiagnosticCode, StringComparison.Ordinal) >= 0 ||
+                tag.Tooltip.IndexOf(OrdinaryDiagnosticCode, StringComparison.Ordinal) >= 0 ||
+                tag.Tooltip.IndexOf("Compiled binding:", StringComparison.Ordinal) >= 0 ||
+                tag.Tooltip.IndexOf("Binding path '", StringComparison.Ordinal) >= 0)
+                return $"Underline at {tag.Span.Start.Position}: {tag.Tooltip}";
+        }
+        return null;
+    }
 
     private static bool IsCommandParameterTag(string tooltip) =>
         tooltip.IndexOf(CommandParameterCode, StringComparison.Ordinal) >= 0 ||

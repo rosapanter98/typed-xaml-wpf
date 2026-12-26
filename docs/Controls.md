@@ -33,8 +33,8 @@ See the [3.0 upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/
 
 | Control | Use it for |
 | --- | --- |
-| [`Form`, `Section`, `FormActions`](Forms.md) | Edit a draft, track changes and save or revert fields |
-| [`ValidationSummary`, `ConfirmButton`](Forms.md) | Navigate errors or confirm a command |
+| [`Form`, `Section`, `FormActions`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md) | Edit a draft, track changes and save or revert fields |
+| [`ValidationSummary`, `ConfirmButton`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md) | Navigate errors or confirm a command |
 | `Field` | One labeled editor inferred from a property and its annotations |
 | `PropertyGrid` | A vertical set of editors for an object's supported public properties |
 | `NumberBox` | Nullable numeric editing, bounds, increment and display format |
@@ -65,9 +65,9 @@ See the [3.0 upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/
 | `EmptyState`, `SplitContainer` | Themed empty-state placeholder with CTA and two-pane resizable split container |
 | `Clip.Radius`, `DataGridBehaviors.ColumnChooser` | Frozen rounded-corner clipping for any `FrameworkElement` and right-click `DataGrid` column visibility menu |
 
-See the [input controls](InputControls.md), [specialized editors](Specialized.md), [dialogs and notifications](Feedback.md), [responsive layout](Layout.md) and [loading and error states](AsyncState.md) guides.
-[LoanWorkspace.xaml](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml) uses these controls in an editable WPF view.
-[Gallery.xaml](../tests/ControlsSmoke/Gallery.xaml) shows the ten original controls. [MoreControls.xaml](../tests/ControlsSmoke/MoreControls.xaml) adds six specialized editors, notifications and stock text boxes.
+See the [input controls](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/InputControls.md), [specialized editors](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Specialized.md), [dialogs and notifications](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Feedback.md), [responsive layout](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Layout.md) and [loading and error states](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/AsyncState.md) guides.
+[LoanWorkspace.xaml](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/LoanWorkspace.xaml) uses these controls in an editable WPF view.
+[Gallery.xaml](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/tests/ControlsSmoke/Gallery.xaml) shows the ten original controls. [MoreControls.xaml](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/tests/ControlsSmoke/MoreControls.xaml) adds six specialized editors, notifications and stock text boxes.
 
 ## Scope a theme
 
@@ -133,7 +133,7 @@ Import the controls namespace as shown above to use these controls and stock But
 
 Use `Variant` for Secondary, Primary, Danger, Success or Ghost. `Size` accepts Small, Normal and Large. `Icon` accepts Add, Edit, Save, Delete, Search, Check or None. Use a text label or supply `AutomationProperties.Name` for icon-only buttons. These options keep WPF content, commands and access keys. An explicit style takes precedence. Base it on `Tx.Button` to retain the triggers.
 
-In ordinary WPF use `ui:ButtonStyle.Variant`, `ui:ButtonStyle.Size` and `ui:ButtonStyle.Icon`. A scoped theme updates button colors, density and the `CardPadding` and `CardRadius` resources. [Try the gallery](../tests/ControlsSmoke/SurfacesGallery.xaml) to see the states together.
+In ordinary WPF use `ui:ButtonStyle.Variant`, `ui:ButtonStyle.Size` and `ui:ButtonStyle.Icon`. A scoped theme updates button colors, density and the `CardPadding` and `CardRadius` resources. [Try the gallery](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/tests/ControlsSmoke/SurfacesGallery.xaml) to see the states together.
 
 ## Settings
 
@@ -157,7 +157,7 @@ Use a card for a single setting and an expander for related settings. The card l
 </StackPanel>
 ~~~
 
-Open the menu with Enter, Space, F4 or Alt+Down. The button is disabled without a menu. For both `DropDownButton` and `SplitButton`, the menu follows the trigger's `DataContext` unless you supply one on the menu or in its style. A replacement template needs a `ButtonBase` named `PART_TriggerButton`. Collapsing a `SettingsExpander` while focus is inside its content returns keyboard focus to the header. [Try the settings gallery](../tests/ControlsSmoke/SettingsGallery.xaml).
+Open the menu with Enter, Space, F4 or Alt+Down. The button is disabled without a menu. For both `DropDownButton` and `SplitButton`, the menu follows the trigger's `DataContext` unless you supply one on the menu or in its style. A replacement template needs a `ButtonBase` named `PART_TriggerButton`. Collapsing a `SettingsExpander` while focus is inside its content returns keyboard focus to the header. [Try the settings gallery](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/tests/ControlsSmoke/SettingsGallery.xaml).
 
 ## Search and password hints
 
@@ -187,7 +187,7 @@ Escape clears an editable query. A second Escape reaches the surrounding dialog.
 </Grid>
 ~~~
 
-Place the palette last in a Grid and call `Palette.Open()` or bind `IsOpen`. Filter by title or shortcut, move with the arrows, press Enter to run an enabled command or Escape to close. `Shortcut` is a searchable hint. Register the gesture on the host, as in [Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml.cs).
+Place the palette last in a Grid and call `Palette.Open()` or bind `IsOpen`. Filter by title or shortcut, move with the arrows, press Enter to run an enabled command or Escape to close. `Shortcut` is a searchable hint. Register the gesture on the host, as in [Checkout](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/LoanWorkspace.xaml.cs).
 
 Search keeps the host's collection filter intact. Hidden, collapsed and disabled commands are skipped by keyboard navigation. `HasMatches` indicates whether the query matches any visible command, including disabled commands.
 

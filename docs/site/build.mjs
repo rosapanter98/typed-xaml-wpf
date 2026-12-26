@@ -14,7 +14,10 @@ const output = resolve(outputArgument)
 const repository = 'https://github.com/rosapanter98/typed-xaml-wpf'
 const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
-const gallery = ['gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'favicon.png', 'guide.css']
+const gallery = [
+  'gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'favicon.png', 'guide.css',
+  'vsix-showcase.jpg'
+]
 const tutorials = [
   { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.5',
     description: 'Upgrade to TypedXaml.Wpf 3.5, check grid editing and clipboard behavior, and verify direct formatting and Controls defaults.' },
@@ -417,9 +420,10 @@ const html = new Map(pages)
 const inspected = new Map([...html].map(([name, body]) => [name, inspectHtml(body, name)]))
 const assets = new Set([...gallery, ...pages.keys(), 'llms.txt', 'robots.txt', 'sitemap.xml'])
 const sitePath = new URL(site).pathname
-for (const [name, { links }] of inspected) {
+function checkPagesLinks(name, links, base) {
   for (const link of links) {
-    const target = new URL(link, site + name)
+    if (!base && !URL.canParse(link)) throw new Error(`Use an absolute URL in ${name}: ${link}`)
+    const target = new URL(link, base)
     if (target.origin !== new URL(site).origin) continue
     const file = decodeURIComponent(target.pathname.slice(sitePath.length)) || 'index.html'
     const fragment = decodeURIComponent(target.hash.slice(1))
@@ -428,6 +432,15 @@ for (const [name, { links }] of inspected) {
       throw new Error(`Broken Pages link from ${name}: ${link}`)
     }
   }
+}
+
+for (const [name, { links }] of inspected) checkPagesLinks(name, links, site + name)
+
+// NuGet strips relative links. The Marketplace also references images hosted on Pages.
+const listings = new MarkdownIt({ html: true })
+for (const name of ['docs/nuget/README.md', 'docs/nuget/Tool.md', 'docs/nuget/VsixOverview.md', 'docs/Controls.md']) {
+  const listing = listings.render(readFileSync(join(source, name), 'utf8'))
+  checkPagesLinks(name, inspectHtml(listing, name).links)
 }
 
 mkdirSync(dirname(output), { recursive: true })

@@ -21,6 +21,9 @@ try
 {
     using var package = ZipFile.OpenRead(args[0]);
     using var symbols = ZipFile.OpenRead(args[1]);
+    var uncheckedSymbols = symbols.Entries.Select(entry => entry.FullName)
+        .Where(path => path.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
+        .ToHashSet(StringComparer.Ordinal);
     var checkout = args.Length == 5 ? Path.GetFullPath(args[4]) : null;
     if (package.Entries.Any(entry => entry.FullName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)))
         throw new InvalidDataException("Debug symbols belong in the .snupkg archive.");
@@ -52,6 +55,8 @@ try
 
     Verify(toolDirectory + "TypedXaml.Wpf.Generator.dll", product, args[2],
         "src/TypedXaml.Wpf.Generator/WpfXamlSourceGenerator.cs", checkout);
+    Verify(toolDirectory + "TypedXaml.Wpf.Components.dll", product, args[2],
+        "src/TypedXaml.Wpf.Components/WpfComponentGenerator.cs", checkout);
     Verify(toolDirectory + bindingEngine, product, args[2],
         "src/TypedXaml.Wpf.Core/Native/WpfNativeBindingCompiler.cs", checkout);
     var compilerCheckout = checkout is null ? null : Path.Combine(checkout, "external", "XamlToCSharpGenerator");
@@ -65,6 +70,8 @@ try
     foreach (var target in new[] { "net8.0-windows", "net48" })
         Verify($"tools/design-time/{target}/TypedXaml.Wpf.DesignTime.dll", product, args[2],
             "src/TypedXaml.Wpf.DesignTime/BindExtension.cs", checkout);
+    if (uncheckedSymbols.Count != 0)
+        throw new InvalidDataException($"Missing source checks for {string.Join(", ", uncheckedSymbols)}.");
     return 0;
 
     void Verify(string assemblyPath, string repository, string commit, string sourcePath, string? gitDirectory)
@@ -76,7 +83,9 @@ try
         if (!metadata.IsAssembly || metadata.GetString(metadata.GetAssemblyDefinition().Name) != assembly)
             throw new InvalidDataException($"{assembly}: packaged DLL has the wrong assembly name.");
 
-        var pdbBytes = ReadEntry(symbols, Path.ChangeExtension(assemblyPath, ".pdb"));
+        var symbolPath = Path.ChangeExtension(assemblyPath, ".pdb");
+        var pdbBytes = ReadEntry(symbols, symbolPath);
+        uncheckedSymbols.Remove(symbolPath);
         using var stream = new MemoryStream(pdbBytes, writable: false);
         using var provider = MetadataReaderProvider.FromPortablePdbStream(stream);
         var pdb = provider.GetMetadataReader();

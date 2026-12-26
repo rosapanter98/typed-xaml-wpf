@@ -14,6 +14,8 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" ExcludeAssets="analyzers" />
   </ItemGroup>
   <ItemGroup Condition="Exists('Designer/DesignerViews.cs')">
+    <!-- Keep the private Designer rendering when Windows has no active display. -->
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Media.ShouldRenderEvenWhenNoDisplayDevicesAreAvailable" Value="true" />
     <AssemblyMetadata Include="TypedXamlDesignerFixtureDirectory" Value="$(MSBuildProjectDirectory)" />
     <Page Update="Designer/WithData.xaml;Designer/WithoutData.xaml;Designer/Legacy.xaml" TypedXamlCompile="true" />
   </ItemGroup>

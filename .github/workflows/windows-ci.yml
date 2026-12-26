@@ -568,3 +568,56 @@ jobs:
       package-sha256: '1494F2F8EC2A2C433A1BD1336A2433C3895299EF61390CE85688B700C6605B8A'
       vsix-sha256: 'ABF704F4612D02F0F8F7BF332118C4E1ECE7A1B6F918D843B7D756BBFEC1AD33'
       visual-studio: '2022'
+
+  verified-2026-archive:
+    name: Verify the four archived VS 2026 inputs from ae69953
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ci/vs2022-3.5.0-ae69953' && inputs.live-editor == 'skip'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52008306541
+          artifact-ids: '17935912754'
+          merge-multiple: true
+          path: ${{ runner.temp }}/original-editor
+      - name: Compare the archived packages and verification records byte for byte
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'original-editor'
+          $files = @{
+            'package/result.json' = 'E4268B59B5E4A136CB17BBF3995042FE894605B9B2306C48362E00F45CD47E69'
+            'package/TypedXaml.Wpf.3.5.0.nupkg' = 'FEA641DFB73FD5A3F2D6AB7C221424F44144391183B740C12E2764544190DFFB'
+            'vsix/result.json' = '362A4D01746EFCEC58A91A1432F2D568EC3E1704867B9B3DA3208E012074E244'
+            'vsix/TypedXaml.Wpf.VisualStudio.vsix' = '433318DACAF7B41C398E891C20F9C8E3173846E7574EB0BF5E81F8A0AED307FE'
+          }
+          if (@(Get-ChildItem $root -Recurse -Force -File).Count -ne $files.Count) { throw 'Unexpected input set' }
+          foreach ($item in $files.GetEnumerator()) {
+              $hash = (Get-FileHash -LiteralPath (Join-Path $root $item.Key)).Hash
+              if ($hash -cne $item.Value) { throw "Archive member changed: $($item.Key)" }
+              Write-Output "$($item.Key) $hash"
+          }
+      - id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-2026-ae69953-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/original-editor
+          if-no-files-found: error
+          retention-days: 7
+
+  live-2026-replay:
+    name: Check ae69953 on VS 2026
+    needs: verified-2026-archive
+    uses: ./.github/workflows/verify-live-visual-studio.yml
+    with:
+      artifact-id: ${{ needs.verified-2026-archive.outputs.artifact-id }}
+      package-sha256: 'FEA641DFB73FD5A3F2D6AB7C221424F44144391183B740C12E2764544190DFFB'
+      vsix-sha256: '433318DACAF7B41C398E891C20F9C8E3173846E7574EB0BF5E81F8A0AED307FE'
+      visual-studio: '2026'
+      verify-release-actions: true

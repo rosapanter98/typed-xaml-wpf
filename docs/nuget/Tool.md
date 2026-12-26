@@ -8,10 +8,12 @@ On Windows, run these commands from your repository with the .NET 10 or 11 SDK.
 Replace `MyApp.csproj` with your project path.
 
 ~~~powershell
-dotnet tool install --global TypedXaml.Wpf.Tool --version 3.5.0
+dotnet tool install --global TypedXaml.Wpf.Tool --version 3.6.0
 dotnet typed-xaml doctor .\MyApp.sln
 dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json
+dotnet typed-xaml analyze .\MyApp.sln --perf
+dotnet typed-xaml analyze .\MyApp.sln --perf --json
 dotnet typed-xaml migrate .\MyApp.csproj
 dotnet typed-xaml fix .\MyApp.csproj --json
 ~~~
@@ -23,6 +25,10 @@ It returns exit code `1` if it finds issues and supports `--json`.
 `analyze` reports valid, broken, convertible and unverified bindings (including
 read-only code-behind `DataContext` inference). Pass `--summary`, `--broken-only`,
 `--fail-on-broken`, or `--json` for CI checks.
+Pass `--perf` (optionally with `--json`) to statically analyze XAML files for
+unvirtualized lists/grids (`PERF001`), `DataTrigger`s (`PERF002`),
+`DynamicResource`s (`PERF003`), `MultiBinding`s/converters (`PERF004`), and
+uncompiled bindings (`PERF005`) inside `DataTemplate`s without running a build.
 Use `analyze MyApp.csproj --compact-preview` to check for naming conflicts
 before adopting 2.0 defaults. Preview a project change with
 `dotnet typed-xaml opt-out MyApp.csproj`. Add `--properties` or `--extensions`

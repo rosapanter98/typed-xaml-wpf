@@ -302,8 +302,8 @@ internal static partial class PerfAnalyzer
                     "Use {StaticResource ...} or {tx:Resource ...} for static lookups, or hoist dynamic theme lookups outside the template."));
             }
 
-            // PERF004: <MultiBinding> element syntax inside DataTemplate.
-            if (localName is "MultiBinding" or "MultiBindingExtension")
+            // PERF004: <MultiBinding> / <PriorityBinding> element syntax inside DataTemplate.
+            if (localName is "MultiBinding" or "MultiBindingExtension" or "PriorityBinding" or "PriorityBindingExtension")
             {
                 var (line, col) = GetLineInfo(element);
                 findings.Add(new PerfFinding(
@@ -313,7 +313,7 @@ internal static partial class PerfAnalyzer
                     filePath,
                     line,
                     col,
-                    "<MultiBinding> inside <DataTemplate> boxes values per row and creates multiple BindingExpressions on realization/scroll.",
+                    $"<{localName}> inside <DataTemplate> boxes values per row and creates multiple BindingExpressions on realization/scroll.",
                     "Replace with a compiled inline {= ...} expression or direct string interpolation."));
             }
 
@@ -509,7 +509,8 @@ internal static partial class PerfAnalyzer
         List<PerfFinding> findings)
     {
         var parentLocalName = element.Parent?.Name.LocalName;
-        var isInsideMultiBinding = parentLocalName is "MultiBinding" or "MultiBindingExtension" or "MultiBinding.Bindings";
+        var isInsideMultiBinding = parentLocalName is "MultiBinding" or "MultiBindingExtension" or "MultiBinding.Bindings"
+            or "PriorityBinding" or "PriorityBindingExtension" or "PriorityBinding.Bindings";
         var isTriggerBinding = parentLocalName is "DataTrigger.Binding" or "Condition.Binding";
 
         var hasConverter = FindAttribute(element, "Converter") is not null ||
@@ -592,7 +593,7 @@ internal static partial class PerfAnalyzer
                 $"{{DynamicResource}} on '{attribute.Name.LocalName}' inside <DataTemplate> incurs per-row dynamic resource lookup overhead on realization/scroll.",
                 "Use {StaticResource ...} or {tx:Resource ...} for static lookups, or hoist dynamic theme lookups outside the template."));
         }
-        else if (ext is "MultiBinding" or "MultiBindingExtension")
+        else if (ext is "MultiBinding" or "MultiBindingExtension" or "PriorityBinding" or "PriorityBindingExtension")
         {
             findings.Add(new PerfFinding(
                 Perf004.Id,
@@ -601,10 +602,10 @@ internal static partial class PerfAnalyzer
                 filePath,
                 line,
                 col,
-                $"{{MultiBinding}} on '{attribute.Name.LocalName}' inside <DataTemplate> boxes values per row on scroll/realization.",
+                $"{{{ext}}} on '{attribute.Name.LocalName}' inside <DataTemplate> boxes values per row on scroll/realization.",
                 "Replace with a compiled inline {= ...} expression or direct string interpolation."));
         }
-        else if (ext is "Binding" or "BindingExtension" or "Bind" or "BindExtension" or "PriorityBinding" or "PriorityBindingExtension")
+        else if (ext is "Binding" or "BindingExtension" or "Bind" or "BindExtension")
         {
             var hasConverter = node.Arguments.Any(a =>
                 string.Equals(a.Name, "Converter", StringComparison.Ordinal));
@@ -894,7 +895,7 @@ internal static partial class PerfAnalyzer
         var enableDefaultPageItems = !string.Equals(ReadProp("EnableDefaultPageItems"), "false", StringComparison.OrdinalIgnoreCase);
 
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (isSdkStyle && enableDefaultItems && enableDefaultPageItems)
+        if (isWpfProject && isSdkStyle && enableDefaultItems && enableDefaultPageItems)
         {
             foreach (var file in EnumerateXamlFilesInDirectory(projectDir, stopAtNestedProject: true))
                 files.Add(file);

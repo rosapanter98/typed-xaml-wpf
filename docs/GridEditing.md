@@ -132,3 +132,23 @@ Columns without a unique path are skipped. Bound widths and visibility
 stay in control, and a bound display index prevents reordering.
 Change the key to start a fresh layout.
 [See the saved layout example](../samples/EquipmentCheckout/Verification/GridLayout34Probe.xaml).
+
+## Zero-allocation direct cells
+
+In 3.6, enabling `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`
+automatically compiles eligible compact `<Column Bind="..." />` definitions on
+class-backed Native views into a generated `DataGridTextColumn` subclass with
+no per-cell WPF `BindingExpression`.
+
+- **Eligible columns:** Single-hop `Bind` properties on the row type that are
+  `string`, `bool` (when not rendered as a checkbox column), enums without a
+  custom `TypeConverter`, numeric types, or `Format`-formatted numeric and
+  temporal (`DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`) types—provided
+  the column does not use a `Lookup`, custom `Editor`, or automatic column
+  editor (`Editable="True"` on dates/times, enums, or formatted numbers).
+- **Runtime behavior:** Realized cells observe `INotifyPropertyChanged` weakly,
+  detach on unload, coalesce background-thread notifications onto the
+  dispatcher, honor `ElementStyle` and column font/foreground settings, and
+  reformat culture-sensitive values when the cell's `Language` changes.
+- **Fallback:** Columns that use `Lookup`, `Editor`, nested paths, checkboxes,
+  or automatic editors keep their standard compiled column path automatically.

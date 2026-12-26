@@ -61,7 +61,9 @@ internal sealed class WpfNativeDirectDataTriggers
 
     private sealed record TriggerSpec(
         TriggerCondition Condition,
-        ImmutableArray<SetterSpec> Setters);
+        ImmutableArray<SetterSpec> Setters,
+        XAttribute BindingAttribute,
+        IPropertySymbol Property);
 
     private sealed record Entry(
         XElement TargetElement,
@@ -75,6 +77,12 @@ internal sealed class WpfNativeDirectDataTriggers
 
     internal bool HasEntries => entries.Count > 0;
     internal int TotalBindingCount => totalBindingCount;
+
+    internal IEnumerable<(XAttribute BindingAttribute, IPropertySymbol Property, ImmutableArray<string> TargetProperties)> DirectTriggers =>
+        entries.SelectMany(entry => entry.Triggers.Select(trigger => (
+            trigger.BindingAttribute,
+            trigger.Property,
+            trigger.Setters.Select(setter => setter.PropertyName).ToImmutableArray())));
 
     internal static string ClassName(string identity) => "__WXSG_DirectTriggers_" + identity;
 
@@ -208,9 +216,10 @@ internal sealed class WpfNativeDirectDataTriggers
             triggerSpecs.Add(spec);
         }
 
-        // In WPF, a local value on the element beats Style.Triggers. Reject if any triggered property
-        // already has a local attribute or property element on the element.
-        if (HasLocalValueForAny(targetElement, triggeredProperties))
+        // In WPF, a local value on the element beats Style.Triggers, and DataTemplate.Triggers also beat Style.Triggers.
+        // Reject if any triggered property already has a local value or if the enclosing template declares Template Triggers.
+        if (HasLocalValueForAny(targetElement, triggeredProperties) ||
+            HasEnclosingTemplateTriggers(templateRoot, targetElement, triggeredProperties))
             return false;
 
         var canRemoveStyleElement = baseSetterNodes.Count == 0 &&
@@ -302,7 +311,8 @@ internal sealed class WpfNativeDirectDataTriggers
         var hasNamespace = !string.IsNullOrWhiteSpace(document.ClassNamespace);
         if (hasNamespace)
         {
-            sb.Append("namespace ").AppendLine(document.ClassNamespace);
+            var escapedNamespace = string.Join(".", document.ClassNamespace.Split('.').Select(CodeGenUtilities.EscapeIdentifier));
+            sb.Append("namespace ").AppendLine(escapedNamespace);
             sb.AppendLine("{");
         }
         var indent = hasNamespace ? "    " : "";
@@ -719,7 +729,7 @@ internal sealed class WpfNativeDirectDataTriggers
         if (setterNodes.Count == 0)
             return false;
 
-        string? bindingAttr = null;
+        XAttribute? bindingAttr = null;
         string? valueAttr = null;
         foreach (var attr in triggerElement.Attributes())
         {
@@ -727,7 +737,7 @@ internal sealed class WpfNativeDirectDataTriggers
             if (attr.Name == "Binding" || attr.Name == "DataTrigger.Binding")
             {
                 if (bindingAttr is not null) return false;
-                bindingAttr = attr.Value;
+                bindingAttr = attr;
             }
             else if (attr.Name == "Value" || attr.Name == "DataTrigger.Value")
             {
@@ -743,9 +753,9 @@ internal sealed class WpfNativeDirectDataTriggers
             return false;
 
         var triggerContext = context.WithXmlNamespaces(triggerNode.XmlNamespaces);
-        if (!TryParseSimpleBindProperty(bindingAttr, triggerContext, out var propName))
+        if (!TryParseSimpleBindProperty(bindingAttr.Value, triggerContext, out var propName))
             return false;
-        if (!TryResolveTriggerCondition(rowType, propName, valueAttr, context.Compilation, out var condition))
+        if (!TryResolveTriggerCondition(rowType, propName, valueAttr, context.Compilation, out var condition, out var conditionProperty))
             return false;
 
         var settersByProp = new Dictionary<string, SetterSpec>(StringComparer.Ordinal);
@@ -763,13 +773,45 @@ internal sealed class WpfNativeDirectDataTriggers
         foreach (var key in setterOrder)
             orderedSetters.Add(settersByProp[key]);
 
-        spec = new TriggerSpec(condition, orderedSetters.ToImmutable());
+        spec = new TriggerSpec(condition, orderedSetters.ToImmutable(), bindingAttr, conditionProperty);
         return true;
+    }
+
+    private static bool HasEnclosingTemplateTriggers(XElement templateRoot, XElement targetElement, HashSet<string> triggeredProperties)
+    {
+        var templateElement = templateRoot.Parent;
+        if (templateElement is null) return false;
+        var triggersElem = templateElement.Element(Presentation + "DataTemplate.Triggers")
+            ?? templateElement.Element(Presentation + "HierarchicalDataTemplate.Triggers");
+        if (triggersElem is null) return false;
+
+        var elementName = (string?)targetElement.Attribute(Xaml + "Name") ?? (string?)targetElement.Attribute("Name");
+        foreach (var setter in triggersElem.Descendants(Presentation + "Setter"))
+        {
+            var prop = ((string?)setter.Attribute("Property"))?.Trim();
+            if (string.IsNullOrEmpty(prop)) return true;
+            var dot = prop!.LastIndexOf('.');
+            var shortProp = dot >= 0 ? prop.Substring(dot + 1) : prop;
+            if (!triggeredProperties.Contains(shortProp)) continue;
+
+            var targetName = (string?)setter.Attribute("TargetName");
+            if (string.IsNullOrEmpty(targetName))
+            {
+                if (ReferenceEquals(targetElement, templateRoot)) return true;
+            }
+            else if (string.Equals(targetName, elementName, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool TryParseSimpleBindProperty(string raw, BindingContext context, out string propertyName)
     {
         propertyName = string.Empty;
+        if (!WpfMarkupExtensionSemantics.IsMarkupAttribute(raw))
+            return false;
         var trimmed = raw.Trim();
         if (trimmed.Length < 4 || trimmed[0] != '{' || trimmed[trimmed.Length - 1] != '}')
             return false;
@@ -790,7 +832,7 @@ internal sealed class WpfNativeDirectDataTriggers
         }
         else
         {
-            if (!context.ImplicitExtensions || head != "Bind")
+            if (head != "Bind" || !WpfMarkupExtensionSemantics.IsImplicitExtension(head, raw, context))
                 return false;
         }
 
@@ -828,9 +870,11 @@ internal sealed class WpfNativeDirectDataTriggers
         string propName,
         string rawValue,
         Compilation compilation,
-        out TriggerCondition condition)
+        out TriggerCondition condition,
+        out IPropertySymbol property)
     {
         condition = null!;
+        property = null!;
         var membersByName = TypeMemberFinder.EnumerateInstanceMemberLookupTypes(rowType)
             .Select(type => type.GetMembers(propName)).FirstOrDefault(members => !members.IsEmpty);
         var prop = membersByName.IsDefaultOrEmpty ? null : membersByName.OfType<IPropertySymbol>().FirstOrDefault();
@@ -839,6 +883,7 @@ internal sealed class WpfNativeDirectDataTriggers
             rowType.TypeKind == TypeKind.Interface && rowType.GetMembers(propName).IsEmpty &&
                 rowType.AllInterfaces.Count(type => !type.GetMembers(propName).IsEmpty) > 1)
             return false;
+        property = prop;
 
         var inpc = compilation.GetTypeByMetadataName("System.ComponentModel.INotifyPropertyChanged");
         var notifies = inpc is not null && Implements(rowType, inpc);

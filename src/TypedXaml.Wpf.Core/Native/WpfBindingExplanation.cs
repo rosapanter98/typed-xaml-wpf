@@ -12,7 +12,8 @@ internal sealed record WpfBindingExplanation(TextSpan Span, LinePositionSpan Loc
     string ReasonCode, string Message, string? Suggestion)
 {
     internal static ImmutableArray<WpfBindingExplanation> Describe(WpfNativeDirectBindingPlanner planner,
-        IEnumerable<ResolvedPropertyAssignment> bindings, string text, WpfNativeControlFlow? flow)
+        IEnumerable<ResolvedPropertyAssignment> bindings, string text, WpfNativeControlFlow? flow,
+        WpfNativeDirectDataTriggers? directDataTriggers = null, WpfNativeMarkupRewriter? nativeMarkup = null)
     {
         var source = SourceText.From(text);
         var result = ImmutableArray.CreateBuilder<WpfBindingExplanation>();
@@ -21,9 +22,32 @@ internal sealed record WpfBindingExplanation(TextSpan Span, LinePositionSpan Loc
             var (line, column) = WpfBindingMigrationEdits.Position(entry.Attribute);
             Add(line, column, entry.TargetPropertyName, "Direct", DirectReason(entry));
         }
+        HashSet<(int Line, int Column)>? claimedTriggerBindings = null;
+        if (directDataTriggers is { HasEntries: true })
+        {
+            claimedTriggerBindings = new HashSet<(int Line, int Column)>();
+            foreach (var (bindingAttribute, property, targetProperties) in directDataTriggers.DirectTriggers)
+            {
+                var pos = WpfBindingMigrationEdits.Position(bindingAttribute);
+                claimedTriggerBindings.Add(pos);
+                var targets = string.Join(", ", targetProperties);
+                var description = $"Generated C# watches {property.Name} and applies {targets} directly.";
+                if (WpfRefreshDetails.ForProperty(property) is { } refresh)
+                    description += " " + refresh;
+                Add(pos.Line, pos.Column, "DataTrigger", "Direct", new("direct-data-trigger", description));
+            }
+        }
         foreach (var binding in bindings)
         {
-            if (binding.PropertyName == "Tag" && flow?.AwaitTaskLocation(binding.Line, binding.Column) is { } task)
+            if (claimedTriggerBindings is not null && claimedTriggerBindings.Contains((binding.Line, binding.Column)))
+                continue;
+            if (nativeMarkup is not null && nativeMarkup.TryGetDirectColumn(binding.Line, binding.Column, out var colProperty, out var colFormat))
+            {
+                var formatNote = colFormat is not null ? $" (format '{colFormat}')" : "";
+                Add(binding.Line, binding.Column, "DataGrid column", "Direct", new("direct-column",
+                    $"Generated C# reads {colProperty}{formatNote} directly into cells without BindingExpression."));
+            }
+            else if (binding.PropertyName == "Tag" && flow?.AwaitTaskLocation(binding.Line, binding.Column) is { } task)
                 Add(task.Line, task.Column, "Task", "WPF", new("await-status", "WPF tracks the task status to select the active template."));
             else
                 Add(binding.Line, binding.Column, binding.PropertyName, "WPF", planner.FallbackReason(binding.Line, binding.Column));

@@ -6,6 +6,8 @@ using System.Threading;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
@@ -179,19 +181,50 @@ internal sealed class WpfNativeLocalization
             return true;
         }
 
-        if (!HasPublicStaticStringProperty(sourceType, key))
+        if (valueContext.NativePathQuery is { Members: { } queryMembers, ProbeMember: { } marker } query &&
+            string.Equals(key, marker, StringComparison.Ordinal))
         {
-            var spelling = new WpfPropertySpelling(key);
             foreach (var candidate in EnumeratePublicStaticStringProperties(sourceType))
-                spelling.Consider(candidate);
-            var message = $"Localization key '{key}' is not a public static string property on '{sourceType.ToDisplayString()}'.";
-            if (!spelling.IsAmbiguous && spelling.Best is { } suggestion)
-                message += $" Did you mean '{suggestion}'?";
-            Report(assignment, message);
+            {
+                if (candidate.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
+                    queryMembers.Add(candidate);
+            }
             return true;
         }
 
-        usages.Add((assignment.Line, assignment.Column, key));
+        if (FindPublicStaticStringProperty(sourceType, key) is { } property)
+        {
+            valueContext.NativePathQuery?.RecordLocalization?.Invoke(assignment, rawToken, sourceType, property);
+            usages.Add((assignment.Line, assignment.Column, key));
+            return true;
+        }
+
+        var spelling = new WpfPropertySpelling(key);
+        string? prefixMatch = null;
+        var prefixTied = false;
+        foreach (var candidate in EnumeratePublicStaticStringProperties(sourceType))
+        {
+            spelling.Consider(candidate);
+            if (key.Length >= 2 && candidate.Length > key.Length &&
+                candidate.StartsWith(key, StringComparison.OrdinalIgnoreCase))
+            {
+                prefixTied |= prefixMatch is not null && !string.Equals(prefixMatch, candidate, StringComparison.Ordinal);
+                prefixMatch ??= candidate;
+            }
+        }
+        if (valueContext.NativePathQuery?.LocalizationCorrections is { } corrections && !spelling.IsAmbiguous)
+        {
+            if (spelling.Best is { } suggested)
+                corrections.Add(new WpfNativeLocalizationCorrection(assignment.Line, assignment.Column,
+                    assignment.Value, rawToken, key, suggested, IsPrefixCompletion: false));
+            else if (!prefixTied && prefixMatch is { } completed)
+                corrections.Add(new WpfNativeLocalizationCorrection(assignment.Line, assignment.Column,
+                    assignment.Value, rawToken, key, completed, IsPrefixCompletion: true));
+        }
+        var message = $"Localization key '{key}' is not a public static string property on '{sourceType.ToDisplayString()}'.";
+        if (!spelling.IsAmbiguous && spelling.Best is { } suggestion)
+            message += $" Did you mean '{suggestion}'?";
+        Report(assignment, message);
         return true;
     }
 
@@ -311,7 +344,7 @@ internal sealed class WpfNativeLocalization
                 !parser.TryParseMarkupExtension(raw, out var nested))
                 continue;
 
-            if (IsExplicitLocHead(nested.Name, valueContext) || ContainsNestedExplicitLoc(nested, valueContext))
+            if (IsLocHead(nested.Name, raw, valueContext) || ContainsNestedExplicitLoc(nested, valueContext))
                 return true;
         }
         return false;
@@ -362,7 +395,23 @@ internal sealed class WpfNativeLocalization
         return false;
     }
 
-    private static bool HasPublicStaticStringProperty(INamedTypeSymbol type, string key)
+    internal static INamedTypeSymbol? TryResolveSourceType(XElement root, BindingContext rootContext)
+    {
+        var declarations = root.Attributes()
+            .Where(attribute => IsDeclaration(attribute.Name.NamespaceName, attribute.Name.LocalName))
+            .ToArray();
+        if (declarations.Length != 1) return null;
+        var token = declarations[0].Value.Trim();
+        if (token.Length == 0) return null;
+        var resolved = ResolveSourceType(token, rootContext);
+        if (resolved is null || resolved.TypeKind == TypeKind.Error || resolved.Arity != 0 ||
+            !rootContext.Compilation.IsSymbolAccessibleWithin(resolved, rootContext.Compilation.Assembly) ||
+            !HasPublicStaticResourceManager(resolved, rootContext.Compilation))
+            return null;
+        return resolved;
+    }
+
+    internal static IPropertySymbol? FindPublicStaticStringProperty(INamedTypeSymbol type, string key)
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
@@ -372,13 +421,39 @@ internal sealed class WpfNativeLocalization
                     property.DeclaredAccessibility == Accessibility.Public &&
                     property.GetMethod is { DeclaredAccessibility: Accessibility.Public } &&
                     property.Type.SpecialType == SpecialType.System_String)
-                    return true;
+                    return property;
             }
         }
-        return false;
+        return null;
     }
 
-    private static IEnumerable<string> EnumeratePublicStaticStringProperties(INamedTypeSymbol type)
+    internal static string? TryExtractDefaultLiteral(IPropertySymbol property, CancellationToken cancellationToken)
+    {
+        if (property.DeclaringSyntaxReferences.Length != 1) return null;
+        if (property.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken) is not PropertyDeclarationSyntax declaration)
+            return null;
+
+        var expression = declaration.ExpressionBody?.Expression;
+        if (expression is null && declaration.AccessorList is { } accessors)
+        {
+            var getter = accessors.Accessors.FirstOrDefault(accessor => accessor.IsKind(SyntaxKind.GetAccessorDeclaration));
+            if (getter?.ExpressionBody is not null)
+                expression = getter.ExpressionBody.Expression;
+            else if (getter?.Body is { Statements.Count: 1 } body &&
+                     body.Statements[0] is ReturnStatementSyntax ret)
+                expression = ret.Expression;
+        }
+
+        if (expression is null) return null;
+        if (expression is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.StringLiteralExpression))
+            return literal.Token.ValueText;
+        if (expression is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression, Right: LiteralExpressionSyntax fallback } &&
+            fallback.IsKind(SyntaxKind.StringLiteralExpression))
+            return fallback.Token.ValueText;
+        return null;
+    }
+
+    internal static IEnumerable<string> EnumeratePublicStaticStringProperties(INamedTypeSymbol type)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var current = type; current is not null; current = current.BaseType)

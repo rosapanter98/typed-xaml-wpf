@@ -19,8 +19,8 @@ const gallery = [
   'vsix-showcase.jpg'
 ]
 const tutorials = [
-  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.5',
-    description: 'Upgrade to TypedXaml.Wpf 3.5, check grid editing and clipboard behavior, and verify direct formatting and Controls defaults.' },
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.6',
+    description: 'Upgrade to TypedXaml.Wpf 3.6 for direct DataGrid cells, compiled DataTriggers, tx:Match, tx:ThemeGroup parity, {tx:Loc} localization, parameterized {Call}, and analyze --perf.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',
@@ -48,7 +48,7 @@ const tutorials = [
   { source: 'docs/Components.md', file: 'components.html', label: 'WPF components',
     description: 'Generate WPF dependency properties, attached properties and view templates in the application assembly.' },
   { source: 'docs/ControlFlow.md', file: 'control-flow.html', label: 'Conditional and repeated content',
-    description: 'Conditional tx:Load, tx:If / tx:Else, and tx:For with WPF template name scopes. Use BindBack for two-way edits.' },
+    description: 'Conditional tx:Load, tx:If / tx:Else, tx:Switch, type-switching tx:Match / tx:When, tx:Await, and tx:For with WPF template name scopes.' },
   { source: 'docs/StronglyTypedBindings.md', file: 'strongly-typed-bindings-wpf.html', label: 'Strongly typed bindings in WPF',
     description: 'Catch a misspelled WPF binding path with TX0215 and fix it before launching the window.' },
   { source: 'docs/DataType.md', file: 'x-datatype-wpf.html', label: 'Using x:DataType in WPF',
@@ -81,7 +81,7 @@ const guides = [
   { source: 'docs/Diagnostics.md', file: 'diagnostics.html', label: 'Diagnostics',
     description: 'Look up a Typed XAML build diagnostic and see how to correct it in WPF.' },
   { source: 'docs/Migration.md', file: 'migration.html', label: 'Migration',
-    description: 'Audit WPF bindings, introduce Typed XAML one page at a time, or remove the package and keep your views.' },
+    description: 'Audit WPF bindings and template performance (--perf), introduce Typed XAML one page at a time, or remove the package and keep your views.' },
   { source: 'docs/SourceGen.md', file: 'sourcegen.html', label: 'Retired backends',
     description: 'Find the last versions that supported SourceGen and Visual Basic.' },
   { source: 'docs/BindingComparison.md', file: 'comparison.html', label: 'Binding library comparison',

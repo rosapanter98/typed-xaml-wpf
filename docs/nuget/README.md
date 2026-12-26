@@ -93,6 +93,15 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
+## What's new in 3.6.0
+
+- **Zero-allocation direct DataGrid cells and compiled `DataTrigger`s:** With `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`, eligible compact `<Column Bind="..." />` cells and inline literal-setter `<DataTrigger>`s inside `DataTemplate`s compile into direct weak-listener C# updaters with zero per-cell or per-row WPF trigger/binding allocations. See [direct bindings in 3.6](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36).
+- **Type-switching `<tx:Match>`:** Switch on a value's runtime CLR type with `<tx:Match Value="{Bind Page}">`, `<tx:When Type="...">`, and optional `<tx:Default>`, with per-branch `DataContext` narrowing and compile-time reachability checks (`TX0218`). See [control flow](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/ControlFlow.md#match-on-a-runtime-type).
+- **Theme dictionary parity (`tx:ThemeGroup`):** Tag Light/Dark/High-Contrast `ResourceDictionary` files with `tx:ThemeGroup="AppTheme"` to catch missing keys and incompatible resource types at build time (`TX0242`). See [theme parity](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup).
+- **Compile-time checked localization (`tx:LocSource` / `{tx:Loc}`):** Validate `.resx` resource keys at build time (`TX0243` with spelling suggestions) and refresh automatically on `Language` changes. See [localization](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md#localize-strings-with-txlocsource-and-txloc).
+- **Typed parameterized `{Call ...}`:** Pass literals (`{Call Export('csv', true)}`), unqualified parameter enum members, named arguments, and null-safe multi-hop property chains directly in command, event, and shortcut calls.
+- **Performance static analyzer (`analyze --perf`):** Run `dotnet typed-xaml analyze MyApp.sln --perf [--json]` to detect `PERF001`–`PERF005` scrolling and template allocation issues without a build. See [performance analysis](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md#analyze-performance-and-allocations).
+
 ## What's new in 3.5.0
 
 Use compact columns to edit enums, dates, times and nested properties in a stock WPF `DataGrid`. The compiler checks lookup paths against the items in the bound list.

@@ -66,6 +66,10 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
             return null;
 
+        if (attributeName && WpfTypedXamlSyntaxCompletion.TryComplete(input, compilation, options, namespaceOnly,
+                caret, cancellationToken) is { } syntaxCompletion)
+            return syntaxCompletion;
+
         var start = caret;
         var end = caret;
         while (start > 0 && SyntaxFacts.IsIdentifierPartCharacter(input.Text[start - 1])) start--;
@@ -428,7 +432,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         }
     }
 
-    // List Members also runs immediately after '(' or ',' before the user has
+    // List Members also runs immediately after '(', ',' or '{tx:Loc ' before the user has
     // finished the expression. Complete delimiters only in the probe copy.
     private static string CloseIncompleteCall(string source, TextSpan span, string marker, bool implicitExtensions)
     {
@@ -441,10 +445,20 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         var space = head.IndexOfAny([' ', '\t', '\r', '\n']);
         if (space <= 0) return marker;
         var name = head.Substring(0, space);
-        if (!name.EndsWith(":Call", StringComparison.Ordinal) && !(implicitExtensions && name == "Call")) return marker;
-        var expression = head.Substring(space) + marker;
-        if (SyntaxFactory.ParseExpression(expression) is InvocationExpressionSyntax { ArgumentList.CloseParenToken.IsMissing: true })
-            marker += ")";
-        return source[end] == '}' ? marker : marker + "}";
+        var isCall = name.EndsWith(":Call", StringComparison.Ordinal) || (implicitExtensions && name == "Call");
+        var isLoc = name.EndsWith(":Loc", StringComparison.Ordinal) || (implicitExtensions && name == "Loc");
+        if (!isCall && !isLoc) return marker;
+        if (isCall)
+        {
+            var expression = head.Substring(space) + marker;
+            if (SyntaxFactory.ParseExpression(expression) is InvocationExpressionSyntax { ArgumentList.CloseParenToken.IsMissing: true })
+                marker += ")";
+        }
+        if (source[end] == '}') return marker;
+        // If we are inside an inner quote (e.g. Text="{tx:Loc 'Sav'}"), check whether '}' follows the inner quote.
+        var afterQuote = end + 1;
+        while (afterQuote < source.Length && char.IsWhiteSpace(source[afterQuote])) afterQuote++;
+        if (afterQuote < source.Length && source[afterQuote] == '}') return marker;
+        return marker + "}";
     }
 }

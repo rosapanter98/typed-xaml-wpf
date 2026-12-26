@@ -258,16 +258,25 @@ public static class WpfNativeThemeParity
         var entries = new Dictionary<string, KeyedEntry>(StringComparer.Ordinal);
         var orderedKeys = new List<ResourceKeyId>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var completed = new Dictionary<string, List<(ResourceKeyId Key, KeyedEntry Entry)>>(StringComparer.OrdinalIgnoreCase);
 
-        CollectDictionary(rootDocument, rootDocument.RootObject, assemblyName: null, isRoot: true);
+        foreach (var (key, entry) in CollectDictionary(rootDocument, rootDocument.RootObject, assemblyName: null, isRoot: true))
+        {
+            if (!entries.ContainsKey(key.CanonicalId))
+                orderedKeys.Add(key);
+            entries[key.CanonicalId] = entry;
+        }
         return (entries, orderedKeys);
 
-        void CollectDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string? assemblyName, bool isRoot)
+        List<(ResourceKeyId Key, KeyedEntry Entry)> CollectDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string? assemblyName, bool isRoot)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (dictionary.Condition is not null) return;
+            if (dictionary.Condition is not null) return [];
             var visitKey = (assemblyName ?? "") + "|" + NormalizePath(document.FilePath) + "|" + dictionary.Line + ":" + dictionary.Column;
-            if (!visited.Add(visitKey)) return;
+            if (!isRoot && completed.TryGetValue(visitKey, out var cached))
+                return cached;
+            if (!visited.Add(visitKey)) return [];
+            var collected = new List<(ResourceKeyId Key, KeyedEntry Entry)>();
             try
             {
                 if (lookup.TryGetDictionaryLinks(dictionary, out var merged, out var source))
@@ -275,11 +284,11 @@ public static class WpfNativeThemeParity
                     if (source is not null &&
                         lookup.TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly))
                     {
-                        CollectDictionary(target, target.RootObject, targetAssembly, isRoot: false);
+                        collected.AddRange(CollectDictionary(target, target.RootObject, targetAssembly, isRoot: false));
                     }
 
                     foreach (var child in merged)
-                        CollectDictionary(document, child, assemblyName, isRoot: false);
+                        collected.AddRange(CollectDictionary(document, child, assemblyName, isRoot: false));
                 }
 
                 var seenLocal = new HashSet<string>(StringComparer.Ordinal);
@@ -292,15 +301,16 @@ public static class WpfNativeThemeParity
                     if (!seenLocal.Add(key.CanonicalId)) continue;
 
                     var hasKnownType = lookup.TryGetResourceType(entry, assemblyName, out var symbol);
-                    if (!entries.ContainsKey(key.CanonicalId))
-                        orderedKeys.Add(key);
-                    entries[key.CanonicalId] = new KeyedEntry(document, entry, IsDirect: isRoot, hasKnownType, symbol);
+                    collected.Add((key, new KeyedEntry(document, entry, IsDirect: isRoot, hasKnownType, symbol)));
                 }
             }
             finally
             {
                 visited.Remove(visitKey);
             }
+            if (!isRoot)
+                completed[visitKey] = collected;
+            return collected;
         }
     }
 
@@ -326,6 +336,12 @@ public static class WpfNativeThemeParity
             WpfNativeMarkupRewriter.TryResolveTypeQName(staticMember.Owner, scoped, out _, out _, out var ownerType) &&
             ownerType is not null)
         {
+            var constField = ownerType.GetMembers(staticMember.Name)
+                .OfType<IFieldSymbol>()
+                .FirstOrDefault(field => field.IsConst && field.HasConstantValue && field.ConstantValue is string);
+            if (constField?.ConstantValue is string constText)
+                return new ResourceKeyId("s:" + constText, constText);
+
             var canonical = "static:" + ownerType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + staticMember.Name;
             var display = ownerType.Name + "." + staticMember.Name;
             return new ResourceKeyId(canonical, display);

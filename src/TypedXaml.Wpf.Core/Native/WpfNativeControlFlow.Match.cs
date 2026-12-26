@@ -648,6 +648,12 @@ internal sealed partial class WpfNativeControlFlow
             if (to is INamedTypeSymbol toIface && toIface.TypeKind == TypeKind.Interface)
                 return fromArray.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, toIface));
         }
+        if (from is ITypeParameterSymbol fromParam)
+        {
+            foreach (var constraint in fromParam.ConstraintTypes)
+                if (IsAssignableTo(constraint, to)) return true;
+            if (fromParam.HasValueTypeConstraint && to.SpecialType == SpecialType.System_ValueType) return true;
+        }
         return false;
     }
 
@@ -655,6 +661,16 @@ internal sealed partial class WpfNativeControlFlow
     {
         if (IsAssignableTo(target, source) || IsAssignableTo(source, target))
             return true;
+        if (source is ITypeParameterSymbol typeParam)
+        {
+            if (typeParam.HasValueTypeConstraint && target.IsReferenceType && target.TypeKind != TypeKind.Interface)
+                return false;
+            if (typeParam.HasReferenceTypeConstraint && target.IsValueType)
+                return false;
+            foreach (var constraint in typeParam.ConstraintTypes)
+                if (!CanEverMatch(constraint, target)) return false;
+            return true;
+        }
         var sourceIsInterface = source.TypeKind == TypeKind.Interface;
         var targetIsInterface = target.TypeKind == TypeKind.Interface;
         if (sourceIsInterface && targetIsInterface)
@@ -668,7 +684,7 @@ internal sealed partial class WpfNativeControlFlow
 
     private static bool HasConverter(string value) =>
         new MarkupExpressionParser().TryParseMarkupExtension(value, out var markup) &&
-        markup.Arguments.Any(argument => argument is { IsNamed: true, Name: "Converter" or "StringFormat" });
+        markup.Arguments.Any(argument => argument is { IsNamed: true, Name: "Converter" });
 
     private static void ReportMatch(BindingContext context, XObject location, string message)
     {

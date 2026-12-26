@@ -1356,9 +1356,11 @@ internal static class WpfExpressionBinding
                 parentCall && root is ("Parent" or "Item") || rowCall && root == "Item" ||
                 TypeMemberFinder.EnumerateInstanceMemberLookupTypes(dataType)
                     .Any(type => type.GetMembers(root).Any(member =>
-                        !(member is INamedTypeSymbol { TypeKind: TypeKind.Enum } nestedEnum &&
+                        !(member is INamedTypeSymbol nestedType &&
                           candidateEnumTypes is { Count: > 0 } &&
-                          candidateEnumTypes.Any(candidate => SymbolEqualityComparer.Default.Equals(candidate, nestedEnum))))));
+                          candidateEnumTypes.Any(candidate =>
+                              SymbolEqualityComparer.Default.Equals(candidate, nestedType) ||
+                              SymbolEqualityComparer.Default.Equals(candidate.ContainingType, nestedType))))));
         }
 
         private bool IsDirectElementQualifier(ExpressionSyntax expression) =>

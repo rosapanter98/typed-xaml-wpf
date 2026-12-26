@@ -56,7 +56,7 @@ internal static class XamlBindingNavigation
     // project default configuration can change independently of the Roslyn snapshot.
     internal sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
         bool deferredImages, bool directBindings, bool report, bool twoWay, ImmutableArray<WpfBindingPropertyReference> references,
-        ImmutableArray<WpfBindingExplanation> explanations)
+        ImmutableArray<WpfBindingExplanation> explanations, ImmutableArray<WpfLocalizationReference> localizations)
     {
         internal XamlFileInput Input { get; } = input;
         internal GeneratorOptions Options { get; } = options;
@@ -68,6 +68,7 @@ internal static class XamlBindingNavigation
         internal bool TwoWay { get; } = twoWay;
         internal ImmutableArray<WpfBindingExplanation> Explanations { get; } = explanations;
         internal ImmutableArray<WpfBindingPropertyReference> References { get; } = references;
+        internal ImmutableArray<WpfLocalizationReference> Localizations { get; } = localizations;
     }
 
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Page?>> PagesByCompilation = new();
@@ -96,12 +97,15 @@ internal static class XamlBindingNavigation
             return page;
 
         var explanations = directBindings ? ImmutableArray.CreateBuilder<WpfBindingExplanation>() : null;
+        var localizations = ImmutableArray.CreateBuilder<WpfLocalizationReference>();
         var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token,
             directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties,
-            includeDeferredImages: deferredImages, explanations: explanations, directTwoWayBindings: twoWay);
+            includeDeferredImages: deferredImages, explanations: explanations, directTwoWayBindings: twoWay,
+            localizations: localizations);
         token.ThrowIfCancellationRequested();
         var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, directBindings,
-            report, twoWay, references, explanations?.ToImmutable() ?? ImmutableArray<WpfBindingExplanation>.Empty);
+            report, twoWay, references, explanations?.ToImmutable() ?? ImmutableArray<WpfBindingExplanation>.Empty,
+            localizations.ToImmutable());
         Interlocked.CompareExchange(ref slot.Value, current, page);
         return current;
     }
@@ -118,15 +122,21 @@ internal static class XamlBindingNavigation
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token)
                 .ConfigureAwait(false);
             if (scope is not { } current) return null;
-            var hits = PropertyReferences(current.Input, current.Compilation,
-                current.Options, project, token)
+            var page = GetPage(current.Input, current.Compilation, current.Options, project, token, includeExplanations: false);
+            var hits = page.References
                 .Where(reference => reference.Span.Contains(selection)).Take(2).ToArray();
-            var declaration = hits.Length switch
+            Target? declaration;
+            if (hits.Length == 1)
+                declaration = await DeclarationAsync(project, hits[0].Property, token).ConfigureAwait(false);
+            else if (hits.Length == 0)
             {
-                0 => XamlTemplateEditor.Definition(project, current.Input, current.Compilation, current.Options, selection, token),
-                1 => await DeclarationAsync(project, hits[0].Property, token).ConfigureAwait(false),
-                _ => null
-            };
+                var locHits = page.Localizations.Where(loc => loc.KeySpan.Contains(selection)).Take(2).ToArray();
+                declaration = locHits.Length == 1
+                    ? await DeclarationAsync(project, locHits[0].Property, token).ConfigureAwait(false)
+                    : XamlTemplateEditor.Definition(project, current.Input, current.Compilation, current.Options, selection, token);
+            }
+            else
+                declaration = null;
             if (declaration is null || agreed is not null && !agreed.SameDeclaration(declaration)) return null;
             agreed = declaration;
         }

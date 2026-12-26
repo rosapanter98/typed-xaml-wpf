@@ -142,10 +142,13 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             UsesImplicitProperties(project), UsesImplicitExtensions(project), SupportsSelectionShorthand(project),
             project, token) is { } compact)
             return compact;
+        var implicitExtensions = UsesImplicitExtensions(project);
         var conversion = dictionary ? null :
-            WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, UsesImplicitExtensions(project), token);
+            WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, implicitExtensions, token);
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
-            namespaceOnly: dictionary, implicitExtensions: UsesImplicitExtensions(project), implicitProperties: UsesImplicitProperties(project), token);
+            namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: UsesImplicitProperties(project), token)
+            ?? WpfBindingMigrationService.FindLocalizationKeyFix(input, compilation, selection, generatorOptions,
+                namespaceOnly: dictionary, implicitExtensions: implicitExtensions, token);
         if (fix is not null || dictionary ||
             !WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlValidateBindings"))
             return fix;
@@ -209,6 +212,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
            first.AddedPart == second.AddedPart &&
            first.SuggestedTemplate == second.SuggestedTemplate && first.CompactSpelling == second.CompactSpelling &&
            string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
+           string.Equals(first.SuggestedLocalizationKey, second.SuggestedLocalizationKey, StringComparison.Ordinal) &&
            string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
 
     private static string GetActionLabel(WpfBindingMigrationQuickFix fix)
@@ -218,6 +222,9 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         if (fix.AddedPart is { } required) return "Add required template part '" + required + "'";
         if (fix.SuggestedPart is { } part) return "Use template part '" + part + "'";
         if (fix.SuggestedTemplate is { } key) return "Use compatible data template '" + key + "'";
+        if (fix.SuggestedLocalizationKey is { } locKey)
+            return fix.IsPrefixCompletion ? "Complete localization key with '" + locKey + "'" :
+                "Replace localization key with '" + locKey + "'";
         if (fix.SuggestedMember is { } suggested)
             return fix.IsPrefixCompletion ? "Complete binding property with '" + suggested + "'" :
                 "Replace binding property with '" + suggested + "'";

@@ -1,4 +1,4 @@
-# Upgrading to TypedXaml.Wpf 3.5
+# Upgrading to TypedXaml.Wpf 3.6
 
 WPF bindings remain the default. Keep your view models, `DataType` declarations
 and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
@@ -11,21 +11,32 @@ The optional Controls package adds one assembly.
 | 3.0 preview | Rebuild libraries that expose [generated task commands](#validate-a-form-and-cancel-an-async-command) and their callers. Also check the RC1 changes below. |
 | 3.0 RC1 | Review [direct edits](#1-opt-in-direct-bindings), [component data contexts](#2-reactive-component-authoring) and [Controls](#4-control-defaults). |
 | 3.0.0 through 3.3.0 | Check grid alignment, formatted edits and [direct interpolation culture](#direct-formatting-in-35). |
+| 3.4.0 or 3.5.0 | No breaking changes. Review the new [3.6 capabilities](#whats-new-in-36) and optional direct-binding coverage below. |
 
-Version 3.5.0 includes the grid work from the 3.4 milestone. Update the
+Version 3.6.0 builds on the 3.5 grid and direct-binding engine. Update the
 packages together. Worker text batching and the shared dispatcher queue
 remain opt-in.
 
-## Install 3.5.0
+## Install 3.6.0
 
 Update the package references your WPF project already uses. If you use a local
 build, add its package folder to your NuGet sources first.
 
 ```powershell
-dotnet add package TypedXaml.Wpf --version 3.5.0
+dotnet add package TypedXaml.Wpf --version 3.6.0
 # Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.5.0
+dotnet add package TypedXaml.Wpf.Controls --version 3.6.0
 ```
+
+## What's new in 3.6
+
+- **Zero-allocation direct DataGrid cells** — With `TypedXamlDirectBindings` enabled, eligible compact `<Column Bind="..." />` columns generate a direct `DataGridTextColumn` subclass that updates cell `TextBlock`s via weak `INotifyPropertyChanged` listeners with no per-cell WPF `BindingExpression`. See [direct DataGrid cells](#direct-datagrid-cells-and-datatriggers-in-36) and [DataGrid editing](GridEditing.md#zero-allocation-direct-cells).
+- **Compiled direct `DataTrigger`s inside `DataTemplate`s** — With `TypedXamlDirectBindings` enabled, inline `<Style.Triggers>` containing literal-setter `<DataTrigger>`s inside a `DataTemplate` lower to generated C# trigger binders with cached frozen brushes and zero per-row trigger allocations. See [direct DataGrid cells and DataTriggers](#direct-datagrid-cells-and-datatriggers-in-36).
+- **Type-switching `<tx:Match>` control flow** — Dispatch on a value's runtime CLR type with `<tx:Match Value="{Bind Page}">`, `<tx:When Type="...">`, and optional `<tx:Default>`, with automatic per-branch `DataContext` type narrowing and compile-time reachability checks (`TX0218`). See [conditional and repeated content](ControlFlow.md#match-on-a-runtime-type).
+- **Theme dictionary parity (`tx:ThemeGroup`)** — Tag theme `ResourceDictionary` files with `tx:ThemeGroup="AppTheme"` to catch missing keys or incompatible resource types across Light/Dark/High-Contrast themes at build time (`TX0242`). See [theme parity](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup).
+- **Compile-time checked localization (`tx:LocSource` / `{tx:Loc}`)** — Validate `.resx` resource keys at build time (`TX0243` with spelling suggestions) and react automatically to `Language` changes at runtime. See [compile-time localization](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc).
+- **Typed parameterized `{Call ...}`** — Pass literals, unqualified enum arguments matching the parameter type, named arguments, and null-safe multi-hop property chains in `{Call ...}` on commands, events, and shortcuts. See [method calls](SimpleXaml.md#call-a-view-model-method-from-a-command).
+- **Performance & allocation analyzer (`analyze --perf`)** — Run `dotnet typed-xaml analyze MyApp.sln --perf [--json]` to flag unvirtualized lists, `DataTrigger`s, `DynamicResource`s, `MultiBinding`s/converters, and uncompiled bindings inside `DataTemplate`s (`PERF001`–`PERF005`) without running a full build. See [performance analysis](Migration.md#analyze-performance-and-allocations).
 
 ### Check an existing grid
 
@@ -199,6 +210,51 @@ that suppresses execution context flow uses the dispatcher's context.
 The shared queue takes precedence over `TypedXamlBatchWorkerText`. Turn off
 both options and rebuild to restore one dispatcher callback per matching event.
 
+### Direct DataGrid cells and DataTriggers in 3.6
+
+When `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` is enabled on a
+class-backed Native view, 3.6 extends zero-allocation updates to two hot
+recycling paths without any XAML changes:
+
+- **Direct compact DataGrid cells** — Eligible compact `<Column Bind="..." />`
+  definitions (single-hop `string`, `bool`, enum without a custom
+  `TypeConverter`, numeric, or `Format`-formatted numeric/date/time properties
+  that do not use a `Lookup`, custom `Editor`, checkbox column, or automatic
+  column editor) lower to a generated `DataGridTextColumn` subclass. Each
+  realized cell binds its `TextBlock` directly to the row via a weak
+  `INotifyPropertyChanged` listener, follows `ElementStyle`, column font and
+  foreground properties, and refreshes culture-sensitive values when the cell's
+  `Language` changes.
+- **Compiled direct `DataTrigger`s inside `DataTemplate`s** — Inline
+  `<Style.Triggers>` on a `FrameworkElement` inside a `<DataTemplate>` or
+  `<HierarchicalDataTemplate>` lower to a generated C# trigger binder when all
+  conditions bind a single row property (`{Bind Prop}` / `{tx:Bind Prop}`)
+  against a literal `bool`, `string`, `int`, `long`, or enum (or nullable
+  equivalent) and all setters assign supported literals for `Foreground`,
+  `Background`, `Opacity`, `Visibility`, `FontWeight`, `FontStyle`,
+  `TextDecorations`, or `IsEnabled`. Frozen brushes and decorations are cached
+  statically, WPF's last-matching-trigger precedence and `ClearValue` reset
+  behavior are preserved, and any unsupported trigger (such as `DynamicResource`,
+  `EnterActions`, `BasedOn`, multi-hop paths, or conflicting local values)
+  stays on stock WPF triggers automatically.
+
+```xml
+<DataTemplate>
+    <TextBlock Text="{Bind Name}">
+        <TextBlock.Style>
+            <Style TargetType="TextBlock">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Bind IsOverdue}" Value="True">
+                        <Setter Property="Foreground" Value="#C42B1C" />
+                        <Setter Property="FontWeight" Value="SemiBold" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </TextBlock.Style>
+    </TextBlock>
+</DataTemplate>
+```
+
 ### Select by nullable value in 3.2
 
 With both direct binding options enabled, the compiler can handle a
@@ -282,7 +338,7 @@ can use direct updates. WPF handles other `ElementName` paths.
 
 ## 2. Reactive component authoring
 
-Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.5.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
+Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.6.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
 
 **`QuickFilterBar.xaml`**
 ```xml
@@ -535,7 +591,7 @@ the repository.
 
 ```powershell
 dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.5.0
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.6.0
 ```
 
 If the manifest already lists the tool, use `dotnet tool update` in place of

@@ -33,11 +33,22 @@ public static class WpfBindingReferenceService
         Compilation compilation, GeneratorOptions options, bool implicitExtensions, CancellationToken cancellationToken) =>
         FindPropertyReferences(input, compilation, options, cancellationToken, directOnly: false, implicitExtensions);
 
+    /// <summary>Returns verified {tx:Loc}/{Loc} localization references in this XAML snapshot, in document order.</summary>
+    public static ImmutableArray<WpfLocalizationReference> FindLocalizationReferences(XamlFileInput input,
+        Compilation compilation, GeneratorOptions options, bool implicitExtensions = false,
+        CancellationToken cancellationToken = default)
+    {
+        var localizations = ImmutableArray.CreateBuilder<WpfLocalizationReference>();
+        _ = FindPropertyReferences(input, compilation, options, cancellationToken, directOnly: false,
+            implicitExtensions: implicitExtensions, localizations: localizations);
+        return localizations.ToImmutable();
+    }
+
     internal static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
         Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken, bool directOnly,
         bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false,
         bool includeDeferredImages = false, ImmutableArray<WpfBindingExplanation>.Builder? explanations = null,
-        bool directTwoWayBindings = false)
+        bool directTwoWayBindings = false, ImmutableArray<WpfLocalizationReference>.Builder? localizations = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -58,11 +69,23 @@ public static class WpfBindingReferenceService
             RecordPathProperty = RecordPath,
             // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.
             RecordImageProperty = includeDeferredImages ? RecordImage : null,
-            RecordExpressionProperty = directOnly ? null : RecordExpression
+            RecordExpressionProperty = directOnly ? null : RecordExpression,
+            RecordLocalization = localizations is not null ? RecordLocalization : null
         };
         WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken,
             implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
         return references.Distinct().OrderBy(reference => reference.Span.Start).ToImmutableArray();
+
+        void RecordLocalization(XamlPropertyAssignment assignment, string rawToken, INamedTypeSymbol sourceType,
+            IPropertySymbol property)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (authored.FindAttributeValueSpan(assignment, new TextSpan(0, assignment.Value.Length)) is not { } valueSpan)
+                return;
+            var keySpan = authored.FindSingleMarkupArgumentSpan(assignment, rawToken) ?? valueSpan;
+            var defaultValue = WpfNativeLocalization.TryExtractDefaultLiteral(property, cancellationToken);
+            localizations!.Add(new WpfLocalizationReference(valueSpan, keySpan, sourceType, property, property.Name, defaultValue));
+        }
 
         void RecordPath(XamlPropertyAssignment assignment, int index, int count, IPropertySymbol property)
         {

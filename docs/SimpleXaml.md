@@ -219,6 +219,40 @@ A malformed format string or a null array passed as the explicit `params` argume
 the binding fallback and reports [TX0401](Diagnostics.md#tx0401) when tracing
 is enabled. A valid argument array can contain null elements.
 
+### Localize strings with tx:LocSource and tx:Loc
+
+For direct string lookups backed by a generated `.resx` class (or any accessible,
+non-generic class exposing a `public static ResourceManager` property), declare
+`tx:LocSource` on the view root and reference keys with `{tx:Loc Key}` (or
+`{Loc Key}` when compact implicit extensions are enabled):
+
+```xml
+<Window x:Class="MyApp.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:res="clr-namespace:MyApp.Properties"
+        xmlns:tx="urn:typed-xaml"
+        tx:LocSource="res:Strings">
+    <StackPanel Spacing="8">
+        <TextBlock Text="{Loc WelcomeTitle}" />
+        <Button Content="{tx:Loc Key=SaveButton}" />
+    </StackPanel>
+</Window>
+```
+
+- **Build-time key checks (`TX0243`):** Every literal key is checked against the
+  `public static string` properties of the `tx:LocSource` class. Misspelled keys
+  fail the build and include a spelling suggestion when a single close match
+  exists.
+- **Runtime `Language` reactivity:** Native lowers each lookup to a generated
+  `OneWay` binding on `FrameworkElement.LanguageProperty` that reads
+  `ResourceManager.GetString(key, culture)` with zero runtime DLLs, so updating
+  `Language` on a window or subtree refreshes translated labels automatically.
+- **Constraints:** Place `tx:LocSource` once as a non-conditional attribute on
+  the root element. Use `{tx:Loc Key}` directly on a property attribute with one
+  non-empty literal key—do not nest it inside another markup extension or write
+  it as `<tx:Loc>`. [Localization diagnostics](Diagnostics.md#tx0243)
+
 ## Share namespace declarations
 
 A stock WPF view usually repeats its standard headers and app prefixes.
@@ -1709,6 +1743,44 @@ the build, including supported project-reference pack dictionaries. Each
 `Resources` scope is checked independently. WPF resolves runtime dictionaries
 and keys supplied by static getters or custom markup extensions. [Resource diagnostics](Diagnostics.md#tx0231)
 
+### Verify theme dictionary parity with tx:ThemeGroup
+
+Add `tx:ThemeGroup` to two or more `ResourceDictionary` files that represent
+alternate themes (such as Light, Dark, and High-Contrast) to verify key and type
+parity at build time:
+
+```xml
+<!-- Themes/Light.xaml -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tx="urn:typed-xaml"
+                    tx:ThemeGroup="AppTheme">
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
+    <LinearGradientBrush x:Key="HeaderBrush" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#F3F3F3" Offset="0" />
+        <GradientStop Color="#E8E8E8" Offset="1" />
+    </LinearGradientBrush>
+</ResourceDictionary>
+
+<!-- Themes/Dark.xaml -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tx="urn:typed-xaml"
+                    tx:ThemeGroup="AppTheme">
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#1E1E1E" />
+    <SolidColorBrush x:Key="HeaderBrush" Color="#252526" />
+</ResourceDictionary>
+```
+
+The compiler groups all `ResourceDictionary` files declaring the same
+`tx:ThemeGroup` name, follows `MergedDictionaries` and literal `Source` links,
+and checks literal string keys, `x:Static` keys, and `{x:Type ...}` keys.
+Missing keys or incompatible value types report build error
+[`TX0242`](Diagnostics.md#tx0242). Compatible WPF resource families—such as
+`SolidColorBrush` and `LinearGradientBrush` under `Brush`—are accepted, while
+mismatches such as a `SolidColorBrush` paired with a `Color` or `Thickness` fail
+the build. The `tx:ThemeGroup` attribute is stripped from the prepared XAML.
+
 ### Write an edited value back through a method
 
 Use `BindBack` to format a value for an editor and turn the edit back into
@@ -1836,9 +1908,29 @@ command. A recycled button uses its current line. For one busy state shared
 by several controls or shortcuts, bind them to the same view-model command
 with `Command="{tx:Bind SaveCommand}"`.
 
-Pass arguments in the call, as in `{tx:Call Open(SelectedOrder)}`. Omit
-`CommandParameter` and `CommandTarget`. Use an [event](#call-a-view-model-method-from-a-wpf-event)
-when you need `sender` or `args`.
+Pass typed arguments directly in the call—including view-model or row properties,
+string/Boolean/numeric/`null` literals, named arguments, `params` arguments, and
+enum members matching the parameter type—and omit `CommandParameter` and
+`CommandTarget`.
+
+~~~xml
+<Button Content="Delete" Command="{Call Delete(SelectedOrder)}" />
+<Button Content="Export CSV" Command="{Call Export('csv', true)}" />
+<Button Content="Archive" Command="{Call Archive(SelectedOrder.Customer.Id, includeHistory: false)}" />
+<Button Content="Format" Command="{Call SetFormat(ExportFormat.Csv)}" />
+~~~
+
+- **Enum arguments:** Short enum names (such as `ExportFormat.Csv` or nested
+  `Outer.Mode.Fast`) resolve against the candidate method's enum or nullable
+  enum parameter type without extra XAML namespace mappings. If multiple
+  overloads accept different enums with the same simple name, qualify the enum
+  type name.
+- **Null-safe member chains:** Multi-hop property arguments such as
+  `SelectedOrder.Customer.Id` hoist intermediate reference-type receivers and
+  return safely without invoking the method when an intermediate receiver is
+  `null` (releasing hoisted locals before awaiting async methods).
+- Use an [event](#call-a-view-model-method-from-a-wpf-event) when you need
+  `sender` or `args`.
 
 ### Call the parent view model from an item template
 
@@ -2284,11 +2376,16 @@ Declare `AccentBrush` in a resource dictionary in scope.
 Use the same form in `DataTemplate.Triggers` and `ControlTemplate.Triggers`.
 The Native build also accepts `When="{= HasSelection &amp;&amp; !IsBusy}"`
 as shorthand. The plain `When` attribute works with the stock editor schema.
+When `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` is enabled,
+inline literal-setter WPF `<DataTrigger>`s inside a `DataTemplate` also lower
+to [zero-allocation compiled trigger binders](Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36).
 
 ### Show a different template for each state
 
 Use `tx:Match.Cases` on a stock `ContentControl` when several states need
-different views of the same data context.
+different views of the same data context. (To switch on a value's **runtime CLR
+type** with automatic per-branch type narrowing, use
+[`<tx:Match Value="...">` with `<tx:When Type="...">`](ControlFlow.md#match-on-a-runtime-type).)
 
 ~~~xml
 <ContentControl tx:Scope.DataType="vm:CheckoutViewModel">

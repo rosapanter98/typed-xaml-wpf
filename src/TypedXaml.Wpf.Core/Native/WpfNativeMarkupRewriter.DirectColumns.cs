@@ -6,6 +6,7 @@ using System.Text;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using XamlToCSharpGenerator.Core.Models;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Emission;
 
@@ -17,6 +18,8 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     private sealed record DirectColumn(
         int Slot,
+        int BindLine,
+        int BindColumn,
         string RowType,
         string PropertyName,
         ITypeSymbol PropertyType,
@@ -25,6 +28,27 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     private XName? directColumnOwner;
     private Dictionary<XElement, DirectColumn>? directColumns;
+
+    internal int DirectColumnCount => directColumns?.Count ?? 0;
+
+    internal bool TryGetDirectColumn(int line, int column, out string propertyName, out string? format)
+    {
+        if (directColumns is not null)
+        {
+            foreach (var entry in directColumns.Values)
+            {
+                if (entry.BindLine == line && entry.BindColumn == column)
+                {
+                    propertyName = entry.PropertyName;
+                    format = entry.Format;
+                    return true;
+                }
+            }
+        }
+        propertyName = string.Empty;
+        format = null;
+        return false;
+    }
 
     private XName DirectColumnOwner(BindingContext context)
     {
@@ -50,7 +74,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         return false;
     }
 
-    private bool TryPrepareDirectColumn(XElement element, INamedTypeSymbol rowType, string path, ITypeSymbol type,
+    private bool TryPrepareDirectColumn(XElement element, XamlPropertyAssignment bind, INamedTypeSymbol rowType, string path, ITypeSymbol type,
         string? format, BindingContext context)
     {
         if (!DirectBindings || IsDesignerPreview) return false;
@@ -68,7 +92,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                 cultureSensitive = false;
             }
             else if (unwrapped.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double)
-                cultureSensitive = unwrapped.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single;
+                cultureSensitive = unwrapped.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64
+                    or SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single;
             else
                 return false;
         }
@@ -85,6 +110,8 @@ internal sealed partial class WpfNativeMarkupRewriter
         directColumns ??= new();
         directColumns.Add(element, new DirectColumn(
             directColumns.Count,
+            bind.Line,
+            bind.Column,
             rowType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             path,
             type,
@@ -170,14 +197,24 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     if (global::System.Windows.DependencyPropertyHelper.GetValueSource(column, FontFamilyProperty).BaseValueSource != global::System.Windows.BaseValueSource.Default)
                         text.FontFamily = column.FontFamily;
+                    else
+                        text.ClearValue(global::System.Windows.Controls.TextBlock.FontFamilyProperty);
                     if (global::System.Windows.DependencyPropertyHelper.GetValueSource(column, FontSizeProperty).BaseValueSource != global::System.Windows.BaseValueSource.Default)
                         text.FontSize = column.FontSize;
+                    else
+                        text.ClearValue(global::System.Windows.Controls.TextBlock.FontSizeProperty);
                     if (global::System.Windows.DependencyPropertyHelper.GetValueSource(column, FontStyleProperty).BaseValueSource != global::System.Windows.BaseValueSource.Default)
                         text.FontStyle = column.FontStyle;
+                    else
+                        text.ClearValue(global::System.Windows.Controls.TextBlock.FontStyleProperty);
                     if (global::System.Windows.DependencyPropertyHelper.GetValueSource(column, FontWeightProperty).BaseValueSource != global::System.Windows.BaseValueSource.Default)
                         text.FontWeight = column.FontWeight;
+                    else
+                        text.ClearValue(global::System.Windows.Controls.TextBlock.FontWeightProperty);
                     if (global::System.Windows.DependencyPropertyHelper.GetValueSource(column, ForegroundProperty).BaseValueSource != global::System.Windows.BaseValueSource.Default)
                         text.Foreground = column.Foreground;
+                    else
+                        text.ClearValue(global::System.Windows.Controls.TextBlock.ForegroundProperty);
                 }
 
                 protected override global::System.Windows.FrameworkElement GenerateElement(

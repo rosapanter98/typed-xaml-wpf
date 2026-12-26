@@ -113,7 +113,7 @@ internal sealed class WpfBindingMigrationEdits
                 string.CompareOrdinal(source, start, "tx:", 0, 3) == 0;
             if (!typedName && !(value.StartsWith("{tx:", StringComparison.Ordinal) &&
                 value.Substring(4).Split(' ', '\t', '\r', '\n', '}', ',')[0] is
-                    "Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or "Error" or "Async" or "TemplateBind" or "Control"))
+                    "Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or "Error" or "Async" or "TemplateBind" or "Control" or "Loc"))
                 return null;
             var insertion = xml.NameEnd(xml.Root);
             if (insertion < 0) return null;
@@ -203,6 +203,52 @@ internal sealed class WpfBindingMigrationEdits
         }
 
         return false;
+    }
+
+    internal bool HasSelectedLoc(TextSpan selection, bool implicitExtensions = false)
+    {
+        foreach (var entry in attributes)
+        {
+            var (line, column) = entry.Key;
+            var attributeStart = lineStarts[line - 1] + column - 1;
+            var attribute = entry.Value;
+            if (attributeStart > selection.Start) continue;
+            if (attribute.Value.IndexOf(implicitExtensions ? "Loc" : ":Loc", StringComparison.Ordinal) < 0 ||
+                !TryGetValueSpan(attribute, out _, out var valueEnd))
+                continue;
+
+            var span = TextSpan.FromBounds(attributeStart, valueEnd + 1);
+            if (!(selection.IsEmpty ? span.Contains(selection.Start) : span.Contains(selection)))
+                continue;
+            if (MarkupExpressionEnvelopeSemantics.TryExtractInnerContent(attribute.Value, out var inner) &&
+                XamlMarkupArgumentSemantics.TryParseHead(inner, out var head, out _) &&
+                (head.EndsWith(":Loc", StringComparison.Ordinal) || (implicitExtensions && head == "Loc")))
+                return true;
+        }
+        return false;
+    }
+
+    internal EditPlan? PlanLocalizationKey(int line, int column, string originalValue, string rawToken,
+        string oldKey, string newKey)
+    {
+        if (!attributes.TryGetValue((line, column), out var attribute) ||
+            !string.Equals(attribute.Value, originalValue, StringComparison.Ordinal) ||
+            !TryGetValueSpan(attribute, out var valueStart, out var valueEnd) ||
+            attribute.Parent is not { } target ||
+            target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility))
+            return null;
+
+        var assignment = new XamlPropertyAssignment(attribute.Name.LocalName, attribute.Name.NamespaceName,
+            originalValue, true, line, column);
+        if (FindSingleMarkupArgumentSpan(assignment, rawToken) is not { } keySpan)
+            return null;
+        if (string.Equals(oldKey, newKey, StringComparison.Ordinal))
+            return null;
+
+        var attributeSpan = TextSpan.FromBounds(lineStarts[line - 1] + column - 1, valueEnd + 1);
+        var replacement = new WpfBindingMigrationEdit(keySpan.Start,
+            source.Substring(keySpan.Start, keySpan.Length), newKey);
+        return new EditPlan(attributeSpan, ImmutableArray.Create(replacement));
     }
 
     internal TextSpan? FindPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)

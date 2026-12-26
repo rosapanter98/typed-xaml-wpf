@@ -8,6 +8,8 @@ WPF code and package references during the analysis.
 dotnet typed-xaml analyze .\samples\EquipmentCheckout\EquipmentCheckout.csproj
 dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json
+dotnet typed-xaml analyze .\MyApp.sln --perf
+dotnet typed-xaml analyze .\MyApp.sln --perf --json
 dotnet typed-xaml doctor .\MyApp.sln
 dotnet typed-xaml doctor .\MyApp.sln --json
 ~~~
@@ -286,6 +288,37 @@ supports this scan. The tool reports missing inventory support for that project.
 
 Treat these locations as review leads. Code, external consumers, themes, or
 runtime lookups can still use a resource listed here.
+
+## Analyze performance and allocations
+
+Run `--perf` to statically scan XAML files for common WPF scrolling,
+virtualization, and `DataTemplate` allocation pitfalls without running a full
+MSBuild build:
+
+~~~powershell
+dotnet typed-xaml analyze .\MyApp.sln --perf
+dotnet typed-xaml analyze .\MyApp.csproj --perf --json
+dotnet typed-xaml analyze .\Views\Orders.xaml --perf
+~~~
+
+The target can be a `.csproj`, `.sln`, `.slnx`, a single `.xaml` file, or a
+directory. If you omit the target, the tool checks the current directory for a
+single `.csproj`, `.slnx`, or `.sln`.
+
+| Rule | Severity | What it flags | Suggested fix |
+| --- | --- | --- | --- |
+| `PERF001` | `High` | Unvirtualized `ListBox`, `ListView`, `DataGrid`, or `ItemsControl` (`ScrollViewer.CanContentScroll="False"`, `VirtualizingPanel.IsVirtualizing="False"`, non-virtualizing `StackPanel`/`WrapPanel` `ItemsPanel`, or `<ItemsControl ItemsSource="...">` without `Virtualize="True"` or a virtualizing panel). | Remove the virtualization-disabling attribute, restore `<VirtualizingStackPanel>`, add `Virtualize="True"`, or use `<ListBox>`. |
+| `PERF002` | `High` | `<DataTrigger>` or `<MultiDataTrigger>` inside a `<DataTemplate>` or `<HierarchicalDataTemplate>`. | Replace with a compiled inline `{= ...}` expression, direct `{Bind ...}`, or enable `TypedXamlDirectBindings` for eligible literal-setter `DataTrigger`s. |
+| `PERF003` | `Medium` | `{DynamicResource ...}` or `<DynamicResource>` inside a `<DataTemplate>`. | Use `{StaticResource ...}` or `{tx:Resource ...}`, or hoist dynamic theme lookups outside the template. |
+| `PERF004` | `Medium` | `<MultiBinding>`, `{MultiBinding}`, or `Converter=` (`IValueConverter`) inside a `<DataTemplate>`. | Replace with a compiled inline `{= ...}` expression or direct string interpolation. |
+| `PERF005` | `Info` | Uncompiled reflection `{Binding}` or `<Binding>` inside a `<DataTemplate>`. | Replace with compiled `{Bind ...}` on the Typed XAML direct binding engine. |
+
+Pass `--json` for machine-readable output (`schemaVersion: 1`, `mode: "perf"`),
+containing `input`, `summary` (`projectsScanned`, `xamlFilesScanned`,
+`filesWithFindings`, `totalFindings`, `bySeverity`, `byRule`), per-file
+`files` summaries, and `findings` (`ruleId`, `severity`, `project`, `file`,
+`line`, `column`, `message`, `suggestion`). Exit code is `0` on success (even
+with findings), `1` on I/O or XML errors, and `2` on invalid arguments.
 
 ## Install the CLI and Visual Studio extension
 

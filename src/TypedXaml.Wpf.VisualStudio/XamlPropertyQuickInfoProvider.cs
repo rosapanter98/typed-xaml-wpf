@@ -17,6 +17,7 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Utilities;
+using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
@@ -54,6 +55,8 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 page.Options, new TextSpan(position, 0), token)?.Hover(position);
             if (!page.Dictionary)
                 detail ??= XamlFormProperties.Hover(project, page.Input, page.Compilation, page.Options, position, token);
+            detail ??= position < 0 ? null : WpfTypedXamlSyntaxCompletion.TryHover(page.Input, page.Compilation,
+                page.Options, position, token);
             if (detail is { } info)
             {
                 if (common is { } prior && prior != info) return null;
@@ -64,6 +67,9 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
             var hits = bindingPage.References.Where(hit => hit.Span.Contains(position)).Take(2).ToArray();
             var decisions = bindingPage.Explanations.Where(item => item.Span.Contains(position)).Take(2).ToArray();
             var decision = decisions.Length == 1 ? decisions[0] : null;
+            var locHits = hits.Length == 0 && decision is null
+                ? bindingPage.Localizations.Where(loc => loc.ValueSpan.Contains(position)).Take(2).ToArray()
+                : Array.Empty<WpfLocalizationReference>();
             (TextSpan Span, string Content) current;
             if (hits.Length == 1)
             {
@@ -80,6 +86,22 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
             }
             else if (hits.Length == 0 && decision is not null)
                 current = (decision.Span, FormatDecision(decision, bindingPage.Report));
+            else if (locHits.Length == 1)
+            {
+                var loc = locHits[0];
+                var span = loc.KeySpan.Contains(position) ? loc.KeySpan : loc.ValueSpan;
+                var content = loc.Property.ToDisplayString(Signature);
+                if (loc.DefaultValue is not null)
+                    content += Environment.NewLine + $"Default: \"{loc.DefaultValue}\"";
+                else
+                {
+                    var summary = Summary(loc.Property.GetDocumentationCommentXml(cancellationToken: token));
+                    if (summary.Length > 0) content += Environment.NewLine + summary;
+                }
+                content += Environment.NewLine +
+                    $"Compile-time localization via {loc.SourceType.Name}.ResourceManager (follows FrameworkElement.Language).";
+                current = (span, content);
+            }
             else if (hits.Length == 0 && XamlTemplateEditor.Hover(project, page.Input, page.Compilation,
                 page.Options, position, token) is { } template)
                 current = template;
@@ -102,6 +124,8 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 "direct-one-time" => "Direct binding (OneTime)",
                 "direct-expression" => "Direct binding (expression)",
                 "direct-element-name" => "Direct binding (element name)",
+                "direct-data-trigger" => "Direct binding (DataTrigger)",
+                "direct-column" => "Direct binding (DataGrid column)",
                 _ => "Direct binding"
             };
         }
@@ -157,10 +181,11 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                     probeEnd++;
                 if (probeEnd < snapshot.Length && char.IsWhiteSpace(snapshot[probeEnd]))
                     probeEnd++;
+                var tagSlice = snapshot.GetText(start, Math.Min(snapshot.Length - start, point.Position - start + 128));
                 if (!XamlBindingMemberCompletionProvider.InTypedAttribute(
                         snapshot.GetText(start, probeEnd - start), typedCharacter: false) &&
-                    XamlFormProperties.PropertySpan(snapshot.GetText(start, Math.Min(snapshot.Length - start,
-                        point.Position - start + 128)), point.Position - start) is null) return null;
+                    XamlFormProperties.PropertySpan(tagSlice, point.Position - start) is null &&
+                    !WpfTypedXamlSyntaxCompletion.MayBeSyntaxHover(tagSlice, point.Position - start)) return null;
 
                 var path = Path.GetFullPath(document.FilePath);
                 if (provider.Services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||

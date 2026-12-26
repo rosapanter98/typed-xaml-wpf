@@ -83,6 +83,50 @@ hiding. Restore keyboard focus separately.
 
 When `Value` binds to an enum, every `<tx:Case Is="...">` is validated against the enum's members at compile time (`TX0218`). `<tx:Default>` is optional; without it, unmatched values collapse the host.
 
+## Match on a runtime type
+
+Use `<tx:Match>` to switch views based on the runtime CLR type of a bound
+property—for example, a polymorphic navigation `Page` or discriminated
+view-model hierarchy.
+
+```xml
+<tx:Match Value="{tx:Bind CurrentPage}">
+    <tx:When Type="vm:HomePageViewModel">
+        <TextBlock Text="{tx:Bind WelcomeMessage}" />
+    </tx:When>
+    <tx:When Type="vm:OrderDetailViewModel">
+        <TextBlock Text="{tx:Bind OrderNumber}" />
+    </tx:When>
+    <tx:Default>
+        <TextBlock Text="{tx:Bind EmptyMessage}" Opacity="0.6" />
+    </tx:Default>
+</tx:Match>
+```
+
+Each `<tx:When Type="...">` branch matches with C# `is` checks in declaration
+order and requires exactly one visual child:
+
+- **Automatic type narrowing:** Inside each `<tx:When Type="...">` branch, the
+  compiler sets the branch's `DataContext` type to `Type`, so every `{tx:Bind}`
+  or `{Bind}` inside it is compile-time checked against the matched type.
+- **Optional `<tx:Default>`:** Accepts one visual child and no attributes, and
+  inherits the **outer** `DataContext` type. When omitted, `null` or unmatched
+  values clear the host's content.
+- **Compile-time checks (`TX0218`):** Each `Type` must be a closed, non-static,
+  non-ref-struct type (match `T`, not `Nullable<T>`). The compiler reports
+  branch types that can never match the static type of `Value` (when no
+  converter is used), duplicate `<tx:When>` types, and unreachable branches
+  shadowed by an earlier broader base class or interface.
+- **In-place updates:** When `Value` changes to a new instance that hits the
+  same branch, the existing visual is reused and its `DataContext` is updated
+  in place without re-instantiating the template.
+
+`<tx:Match>` requires an inline child of a class-backed WPF view and compiles
+to a stock `ContentControl` with keyed `DataTemplate` resources (zero runtime
+DLLs). Use `<tx:Switch>` when matching enum or scalar values, and
+[`tx:Match.Cases`](SimpleXaml.md#show-a-different-template-for-each-state) when
+matching Boolean conditions on the same model.
+
 ## Await a `Task<T>` directly in XAML
 
 ```xml

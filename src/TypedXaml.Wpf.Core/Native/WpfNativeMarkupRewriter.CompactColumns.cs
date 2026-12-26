@@ -337,7 +337,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 (temporal || nonFlagsEnum || numeric && format is not null);
             if (automatic) PrepareColumnEditor(element, type, context);
             else if (!lookup && !editor && !check && !IsDesignerPreview)
-                TryPrepareDirectColumn(element, rowType, path, type, format, context);
+                TryPrepareDirectColumn(element, bind, rowType, path, type, format, context);
             var targetName = editor ? "Text" : automatic && nonFlagsEnum ? "SelectedItemBinding" :
                 !lookup ? "Binding" : Has("SelectedValuePath") ? "SelectedValueBinding" : "SelectedItemBinding";
             var writes = edit is ColumnEdit.Lookup or ColumnEdit.Standard;

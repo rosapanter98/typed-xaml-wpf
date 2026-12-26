@@ -10,10 +10,19 @@ namespace TypedXaml.Wpf.Core.Native;
 internal readonly record struct WpfNativePathCorrection(int Line, int Column, string OriginalValue,
     int SegmentIndex, string OldMember, string NewMember, bool IsPrefixCompletion);
 
+/// <summary>One semantically verified replacement for an unknown {tx:Loc}/{Loc} key.</summary>
+internal readonly record struct WpfNativeLocalizationCorrection(int Line, int Column, string OriginalValue,
+    string RawToken, string OldKey, string NewKey, bool IsPrefixCompletion);
+
+/// <summary>A verified {tx:Loc}/{Loc} reference in authored XAML.</summary>
+public sealed record WpfLocalizationReference(TextSpan ValueSpan, TextSpan KeySpan,
+    INamedTypeSymbol SourceType, IPropertySymbol Property, string Key, string? DefaultValue);
+
 /// <summary>Optional editor collection for a single pass over one immutable buffer snapshot.</summary>
 internal sealed class WpfNativePathQuery
 {
     internal ImmutableArray<WpfNativePathCorrection>.Builder? Corrections { get; init; }
+    internal ImmutableArray<WpfNativeLocalizationCorrection>.Builder? LocalizationCorrections { get; init; }
     internal ImmutableArray<WpfBindingExplanation>.Builder? Explanations { get; init; }
     internal bool DirectTwoWayBindings { get; init; }
     internal bool SupportsGrid35 { get; init; } = true;
@@ -23,4 +32,5 @@ internal sealed class WpfNativePathQuery
     internal Action<XamlPropertyAssignment, int, int, IPropertySymbol>? RecordPathProperty { get; init; }
     internal Action<XamlPropertyAssignment, IPropertySymbol>? RecordImageProperty { get; init; }
     internal Action<XamlPropertyAssignment, TextSpan, IPropertySymbol>? RecordExpressionProperty { get; init; }
+    internal Action<XamlPropertyAssignment, string, INamedTypeSymbol, IPropertySymbol>? RecordLocalization { get; init; }
 }

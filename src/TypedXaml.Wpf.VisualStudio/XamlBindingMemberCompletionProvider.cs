@@ -63,8 +63,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             token.ThrowIfCancellationRequested();
             var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
             var inlineState = attributeName && IsInlineStateAttribute(text, caret);
+            var typedSyntax = attributeName && IsTypedSyntaxContext(text, caret);
             if (attributeName && !implicitProperties && !IsStyleTag(text, caret) && !inlineState &&
-                TagAt(text, caret) != "Column") return null;
+                !typedSyntax && TagAt(text, caret) != "Column") return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } s) return null;
             if (!attributeName && !XamlFormProperties.Supports(project, "Items.LiveSorting") &&
@@ -129,7 +130,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 supportsGrid35: XamlFormProperties.SupportsGrid35(project));
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.
-            if (attributeName && !IsStyleTag(text, caret) && !inlineState)
+            if (attributeName && !IsStyleTag(text, caret) && !inlineState && !typedSyntax)
             {
                 var start = caret > 0 ? text.LastIndexOf('<', caret - 1) : -1;
                 var control = start >= 0 ? TagName(text, start + 1, caret) : null;
@@ -228,6 +229,19 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (attribute is not null && !attribute.EndsWith("=", StringComparison.Ordinal)) return false;
             return !typedCharacter || head.TrimEnd().Length == end || head.EndsWith("Key=", StringComparison.Ordinal);
         }
+        if (kind == "Loc")
+        {
+            if (attribute is not null && !attribute.EndsWith("=", StringComparison.Ordinal)) return false;
+            if (!typedCharacter) return true;
+            var trimmed = head.TrimEnd();
+            if (trimmed.Length == end || trimmed.EndsWith("Key=", StringComparison.Ordinal)) return true;
+            if (trimmed.Length > end && trimmed[trimmed.Length - 1] is '\'' or '"')
+            {
+                var beforeQuote = trimmed.Substring(0, trimmed.Length - 1).TrimEnd();
+                return beforeQuote.Length == end || beforeQuote.EndsWith("Key=", StringComparison.Ordinal);
+            }
+            return false;
+        }
         if (kind is "Expression" or "Visible" or "Not" or "Error" or "Async" or "TemplateBind" or "=")
         {
             var tail = head.TrimEnd();
@@ -246,6 +260,33 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     // The compiler still verifies the actual XML namespace and template namescope.
     private static bool IsStyleTag(string text, int caret) =>
         TagAt(text, caret) is "Style" or "Template" or "When" or "Set";
+
+    private static bool IsTypedSyntaxContext(string text, int caret)
+    {
+        if (caret <= 0 || caret > text.Length) return false;
+        var lt = text.LastIndexOf('<', caret - 1, Math.Min(65536, caret));
+        if (lt < 0) return false;
+        var tag = text.Substring(lt + 1, caret - lt - 1);
+        if (IsPrefixedSyntaxToken(tag, out _)) return true;
+        return TagAt(text, caret) is "Match" or "Switch" or "Case" or "Default";
+    }
+
+    private static bool IsPrefixedSyntaxToken(string tag, out bool endsWithColon)
+    {
+        endsWithColon = false;
+        if (tag.Length == 0 || tag[0] is '/' or '!' or '?') return false;
+        var wordStart = tag.Length;
+        while (wordStart > 0 && (char.IsLetterOrDigit(tag[wordStart - 1]) || tag[wordStart - 1] is '_' or ':' or '.' or '-'))
+            wordStart--;
+        if (wordStart > 0 && !char.IsWhiteSpace(tag[wordStart - 1])) return false;
+        var token = tag.Substring(wordStart);
+        var colon = token.IndexOf(':');
+        if (colon <= 0) return false;
+        // Reject multiple colons or prefixes containing dots.
+        if (token.IndexOf(':', colon + 1) >= 0 || token.IndexOf('.', 0, colon) >= 0) return false;
+        endsWithColon = colon == token.Length - 1;
+        return true;
+    }
 
     private static bool IsInlineStateAttribute(string text, int caret)
     {
@@ -397,6 +438,11 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 attributeName = !typedCharacter || tag.EndsWith(".", StringComparison.Ordinal);
                 return attributeName;
             }
+            if (IsPrefixedSyntaxToken(tag, out var endsWithColon))
+            {
+                attributeName = !typedCharacter || endsWithColon;
+                return attributeName;
+            }
             // Only explicit List Members or continued filtering may request property names.
             // Never take over normal stock WPF completion when a space is typed.
             if (typedCharacter) return false;
@@ -527,7 +573,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var position = view.Caret.Position.BufferPosition;
                 if (position.Position == 0) return hr;
                 var character = position.Snapshot[position.Position - 1];
-                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ' or '_') &&
+                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ' or '_' or ':') &&
                     !(continuing && (char.IsLetterOrDigit(character) || character == '@')))
                     return hr;
             }
@@ -594,8 +640,15 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                     var text = snapshot.GetText();
                     var members = await FindMembersAsync(contexts, owners, path, text, caret.Position, token, attributeName)
                         .ConfigureAwait(false);
-                    var descriptions = members is not null && attributeName && TagAt(text, caret.Position) == "Column"
-                        ? XamlFormProperties.ColumnDescriptions(contexts) : null;
+                    Func<string, string?>? descriptions = null;
+                    if (members is not null && attributeName)
+                    {
+                        descriptions = TagAt(text, caret.Position) == "Column"
+                            ? XamlFormProperties.ColumnDescriptions(contexts)
+                            : IsTypedSyntaxContext(text, caret.Position)
+                                ? WpfTypedXamlSyntaxCompletion.DescribeMember
+                                : null;
+                    }
                     return (members, descriptions);
                 }, token).ConfigureAwait(false);
                 if (result is null) return;

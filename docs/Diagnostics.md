@@ -155,7 +155,11 @@ optional `<tx:Else>` branch. `<tx:For>` accepts one item visual and an optional
 `<tx:Empty>` branch (without an explicit `Style` attribute). `<tx:Switch>`
 requires a typed `Value` binding, at least one unique `<tx:Case Is="...">`,
 and an optional `<tx:Default>` branch; when `Value` binds to an enum, every
-`Is` value must match an enum member. `<tx:Await>` reads its `Task` once and accepts
+`Is` value must match an enum member. `<tx:Match>` requires a typed `Value`
+binding, at least one `<tx:When Type="...">` branch with a closed, non-static,
+non-ref-struct, non-`Nullable<T>` type compatible with `Value` (no duplicates
+or branches shadowed by an earlier broader type), and at most one `<tx:Default>`
+branch. `<tx:Await>` reads its `Task` once and accepts
 only a path, so options such as `FallbackValue` are reported.
 
 For [automatic forms](SimpleXaml.md#build-a-responsive-form), remove explicit
@@ -333,6 +337,11 @@ referenced through `x:Static` on a type in the current project.
 
 A `tx:Call` binding could not be compiled. Check the event or command,
 the declared source type, and the method and argument types in the diagnostic.
+Arguments can be view-model properties, literals (strings, Booleans, numbers,
+`null`), named arguments, or enum members matching the target parameter type;
+an ambiguous unqualified enum reference across candidate overloads asks for a
+qualified enum type name. Multi-hop member chains guard intermediate reference
+receivers against `null` at runtime.
 A `When` guard requires a Boolean expression. It supplies `IsEnabled` on an
 event binding and `CanExecute` on a command. For a `tx:Call` command, pass
 arguments inside the call and remove `CommandParameter` and `CommandTarget`.
@@ -461,6 +470,38 @@ that binding if the form needs error adorners, cancellation or the
 Hover a typed binding in Visual Studio or run
 [`dotnet typed-xaml fix App.csproj --json`](Migration.md#preview-and-verify-binding-repairs)
 to inspect the same decisions.
+
+### TX0242
+
+Two or more `ResourceDictionary` files sharing the same
+[`tx:ThemeGroup`](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup)
+name are out of parity. Either one dictionary omits a resource key declared by
+a peer dictionary in the same group, or the same key resolves to incompatible
+types across dictionaries.
+
+Parity follows `MergedDictionaries` and literal `Source` links and checks
+literal string keys, `x:Static` keys, and `{x:Type ...}` keys. Exact type
+matches, inheritance relationships, and types in the same WPF resource family
+(such as `SolidColorBrush` and `LinearGradientBrush` under `Brush`, or
+`Effect`, `Geometry`, `ImageSource`, `Transform`, `Drawing`,
+`EasingFunctionBase`, `IValueConverter`, `IMultiValueConverter`,
+`DataTemplateSelector`, and `StyleSelector`) are compatible. Add the missing
+key or align the resource type across every dictionary in the theme group.
+
+### TX0243
+
+A compile-time checked
+[`tx:LocSource` / `{tx:Loc Key}`](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc)
+localization declaration or lookup failed validation. Check that:
+
+- `tx:LocSource` appears once as an attribute on the root element and resolves
+  to an accessible, non-generic type exposing a `public static ResourceManager`
+  property (for example, a generated `.resx` class such as `local:Strings`).
+- Every `{tx:Loc Key}` or `{Loc Key}` uses one non-empty literal key (positionally
+  or as `Key=...`) directly on a property attribute—not nested inside another
+  markup extension, conditional, or written as an object element `<tx:Loc>`.
+- The key matches a `public static string` property on the `tx:LocSource` type.
+  When one close match exists, the error suggests the intended property name.
 
 See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
 routed events and conflicts in the view registry.

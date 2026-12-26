@@ -167,6 +167,16 @@ public sealed class WpfNativeBindingCompiler
         return corrections.ToImmutable();
     }
 
+    internal static ImmutableArray<WpfNativeLocalizationCorrection> FindLocalizationCorrections(XamlFileInput input, Compilation compilation,
+        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions)
+    {
+        var corrections = ImmutableArray.CreateBuilder<WpfNativeLocalizationCorrection>();
+        CollectPathMembers(input, compilation, options, namespaceOnly,
+            new WpfNativePathQuery { LocalizationCorrections = corrections },
+            cancellationToken, implicitProperties: false, implicitExtensions: implicitExtensions);
+        return corrections.ToImmutable();
+    }
+
     internal static void CollectPathMembers(XamlFileInput input, Compilation compilation, GeneratorOptions options,
         bool namespaceOnly, WpfNativePathQuery query, CancellationToken cancellationToken, bool implicitProperties = false,
         bool implicitExtensions = false)
@@ -406,10 +416,11 @@ public sealed class WpfNativeBindingCompiler
         var nativeValues = new Dictionary<(int Line, int Column), string>();
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument =
             includeDiagnosticSpans ? RecordMarkupArgument : null;
+        var planDirect = pathQuery is null ? DirectBindings : pathQuery.Explanations is not null;
         var nativeMarkup = new WpfNativeMarkupRewriter(capture.Document.Root, settings.GlobalXmlnsPrefixes.Keys)
         {
             IsDesignerPreview = CompactPreviewLine is not null,
-            DirectBindings = DirectBindings && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null && pathQuery is null,
+            DirectBindings = planDirect && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null && !preferStockBindings,
             ImplicitProperties = aliases,
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources, resourceConstants)
             {
@@ -420,13 +431,12 @@ public sealed class WpfNativeBindingCompiler
             }
         };
         var boundScopeTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
-        var planDirect = pathQuery is null ? DirectBindings : pathQuery.Explanations is not null;
         directPlanner = planDirect && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null &&
             !preferStockBindings
             ? new WpfNativeDirectBindingPlanner(capture.Document.Root, pathQuery?.DirectTwoWayBindings ?? DirectTwoWayBindings)
             : null;
-        var directDataTriggers = DirectBindings && !namespaceOnly && document.IsClassBacked &&
-            CompactPreviewLine is null && !preferStockBindings && pathQuery is null
+        var directDataTriggers = planDirect && !namespaceOnly && document.IsClassBacked &&
+            CompactPreviewLine is null && !preferStockBindings
             ? new WpfNativeDirectDataTriggers(capture.Document.Root)
             : null;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
@@ -448,7 +458,7 @@ public sealed class WpfNativeBindingCompiler
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (directPlanner is not null && pathQuery.Explanations is { } queryExplanations)
-                queryExplanations.AddRange(WpfBindingExplanation.Describe(directPlanner, bindings, input.Text, flow));
+                queryExplanations.AddRange(WpfBindingExplanation.Describe(directPlanner, bindings, input.Text, flow, directDataTriggers, nativeMarkup));
             return null;
         }
         if (validationSession?.HasPending == true)
@@ -757,8 +767,9 @@ public sealed class WpfNativeBindingCompiler
         var explanations = ImmutableArray<WpfBindingExplanation>.Empty;
         if (DirectBindingsReport && directPlanner is not null)
         {
-            var directCount = directPlanner.TotalEntryCount + (directDataTriggers?.TotalBindingCount ?? 0);
-            var fallbackCount = ordered.Length;
+            var directColumnCount = nativeMarkup.DirectColumnCount;
+            var directCount = directPlanner.TotalEntryCount + (directDataTriggers?.TotalBindingCount ?? 0) + directColumnCount;
+            var fallbackCount = Math.Max(0, ordered.Length - directColumnCount);
             var totalCount = directCount + fallbackCount;
             if (totalCount > 0)
             {
@@ -767,7 +778,7 @@ public sealed class WpfNativeBindingCompiler
                     $"Direct bindings: {directCount}/{totalCount} ({pct}%)" +
                     (fallbackCount > 0 ? $" — {fallbackCount} fell back to stock WPF Binding." : "."),
                     input.FilePath, 1, 1, false));
-                explanations = WpfBindingExplanation.Describe(directPlanner, ordered, input.Text, flow);
+                explanations = WpfBindingExplanation.Describe(directPlanner, ordered, input.Text, flow, directDataTriggers, nativeMarkup);
                 foreach (var explanation in explanations)
                 {
                     var start = explanation.Location.Start;
@@ -1760,7 +1771,7 @@ public sealed class WpfNativeBindingCompiler
                 if (directDataTriggers is not null && styleScope is null && triggerScope is null && !isControlTemplate &&
                     isInlineTemplateStyle)
                     directDataTriggers.TryCollect(node, scope.Type, property, context);
-                if (directDataTriggers?.IsClaimedTriggers(property) == true)
+                if (context.NativePathQuery is null && directDataTriggers?.IsClaimedTriggers(property) == true)
                     continue;
                 var propertyInDataTemplate = childInDataTemplate && !isElementResources && !isTemplateResources &&
                     !isInlineStyleProperty &&

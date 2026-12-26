@@ -2,7 +2,7 @@
 
 Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
-The [3.5 upgrade guide](Upgrade3.md) covers [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings), a [filter component](Upgrade3.md#2-reactive-component-authoring) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
+The [3.6 upgrade guide](Upgrade3.md) covers [what's new in 3.6](Upgrade3.md#whats-new-in-36) (direct DataGrid cells, compiled direct `DataTrigger`s, `<tx:Match>`, `tx:ThemeGroup`, `{tx:Loc}`, parameterized `{Call}`, and `analyze --perf`), [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings), a [filter component](Upgrade3.md#2-reactive-component-authoring) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
 
 ## Compact syntax
 
@@ -11,7 +11,7 @@ forms below still work.
 
 | Task | Guide |
 | --- | --- |
-| Upgrade an existing app | [Check 3.5 defaults and rollback](Upgrade3.md) · [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
+| Upgrade an existing app | [Check 3.6 features, defaults and rollback](Upgrade3.md) · [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
 | Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
 | Browse records (2.5) | [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) · [Defer thumbnails](SimpleXaml.md#defer-thumbnail-bindings) · [Checkout example](../samples/EquipmentCheckout/Views/LoanBrowser.xaml) |
 | Protect a draft or edit a grid cell | [Form, Section, FormActions, ValidationSummary, ConfirmButton, Lookup and Editor](Forms.md) |
@@ -21,7 +21,8 @@ forms below still work.
 | Debug Hot Reload & CLI health (2.9) | [`<TypedXamlHotReload>true</TypedXamlHotReload>` Debug-only `{tx:Bind}`/`{tx:Visible}`/`{tx:Call}` shims](NativeDevelopment.md#editor-and-hot-reload-coverage) · [`dotnet typed-xaml doctor` & `analyze --broken-only --fail-on-broken --json`](Migration.md) |
 | Work with data | [Edit compact columns](SimpleXaml.md#edit-compact-columns) · [Synchronize selection](Upgrade2.md#try-a-compact-view) · [Write back using a method](ControlFlow.md#two-way-function-bindings) |
 | Build a reusable control | [Generate WPF properties](Components.md) · [Wire templates and events](Components.md#wire-a-template-and-raise-a-routed-event) · [Register a view by model type](Components.md#register-a-view-by-model-type) |
-| Defer, switch, or repeat content | [tx:Load, tx:If / tx:Else, tx:Switch, and tx:For / tx:Empty](ControlFlow.md) |
+| Defer, switch, match, or repeat content | [tx:Load, tx:If / tx:Else, tx:Switch, tx:Match / tx:When, tx:Await, and tx:For / tx:Empty](ControlFlow.md) |
+| Audit performance & theme parity (3.6) | [`dotnet typed-xaml analyze --perf [--json]`](Migration.md#analyze-performance-and-allocations) · [`tx:ThemeGroup` (`TX0242`)](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup) · [`tx:LocSource` / `{tx:Loc}` (`TX0243`)](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc) |
 
 ## Start a view
 
@@ -56,6 +57,7 @@ forms below still work.
 | [Match a property pattern](SimpleXaml.md#match-properties-in-an-expression) | `Visibility="{tx:Visible 'Item is { Schedule.DaysLate: > 7 }'}"` |
 | [Write an expression](SimpleXaml.md#put-small-display-expressions-in-xaml) | `IsEnabled='{tx:Expression Code="ItemCount > 0"}'` |
 | [Combine values](SimpleXaml.md#format-a-label-or-choose-a-brush) | `Text="{tx:Format 'Showing {VisibleCount} of {TotalCount} items'}"` |
+| [Localize a string (3.6)](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc) | `tx:LocSource="res:Strings"` on root and `Text="{Loc SaveButton}"` / `Text="{tx:Loc SaveButton}"` |
 | [Show a task result](SimpleXaml.md#show-an-async-result-and-command-state) | `Text="{tx:Async LookupTask, FallbackValue=Loading}"` |
 
 ## Edit and validate
@@ -77,7 +79,7 @@ forms below still work.
 | Task | XAML |
 | --- | --- |
 | [Use an existing command](SimpleXaml.md#check-a-command-parameter) | `Command="{tx:Bind SaveCommand}"` |
-| [Call a public method](SimpleXaml.md#call-a-view-model-method-from-a-command) | `Command="{tx:Call SaveAsync(), When='CanSave'}"` |
+| [Call a public method](SimpleXaml.md#call-a-view-model-method-from-a-command) | `Command="{tx:Call SaveAsync(), When='CanSave'}"` or `Command="{Call Export('csv', true)}"` |
 | [Pass event arguments](SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) | `KeyDown="{tx:Call SearchOnEnterAsync(sender, args)}"` |
 | [Pass an inline template row to its parent](SimpleXaml.md#call-the-parent-view-model-from-an-item-template) | `Command="{tx:Call Parent.Return(Item)}"` |
 | [Add a keyboard shortcut](SimpleXaml.md#call-a-view-model-method-from-a-keyboard-shortcut) | `<Button Command="{Call SaveAsync()}" Shortcut="Ctrl+S" />` or `<MenuItem Header="_Save" Command="{Call SaveAsync()}" Shortcut="Ctrl+S" />` |
@@ -93,13 +95,14 @@ forms below still work.
 | Inline state setters (2.10) | `Hover.Background="..."`, `Focus.BorderBrush="..."`, `Pressed.Opacity="..."`, `Disabled.Opacity="..."`, `Checked.*`, `Selected.*` — compiled into native WPF `Style` triggers (moves matching base attributes into base `Setter`s and preserves `Style="..."` via `BasedOn`) |
 | [Show an empty list template](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | `tx:Items.EmptyTemplate="{StaticResource Empty}"` |
 | [Generate read-only columns](SimpleXaml.md#infer-a-row-type-from-itemssource) | `<DataGrid ItemsSource="{tx:Bind Loans}" IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower" />` |
-| [Edit and summarize a grid](GridEditing.md) (3.5) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `Lookup="{Bind Suppliers}"`, `Sort`, `Filter`, `Summary`, `ShowValidation` and `RememberLayout` |
+| [Edit and summarize a grid](GridEditing.md) (3.5–3.6) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `Lookup="{Bind Suppliers}"`, `Sort`, `Filter`, `Summary`, `ShowValidation`, `RememberLayout`, and [zero-allocation direct cells](GridEditing.md#zero-allocation-direct-cells) |
 | [Track unsaved input](Forms.md#track-unsaved-input) (3.5) | `<StackPanel tx:Form.IsDirty="{Bind IsDirty}">` |
 | [Type explicit DataGrid columns](SimpleXaml.md#type-templates-styles-and-grid-columns) | `tx:DataGrid.RowType="vm:Loan"` |
 | [Defer a section](SimpleXaml.md#load-a-view-section-when-it-is-needed) | `tx:ContentControl.Load="{tx:Bind ShowDetails}"` |
 | [Read a UserControl property](SimpleXaml.md#bind-a-child-to-its-owning-usercontrol) | `Text="{tx:Control Caption}"` |
 | [Read a typed template owner](SimpleXaml.md#bind-to-a-typed-template-owner) | `Text="{tx:TemplateBind Caption}"` |
 | [Check a resource](SimpleXaml.md#check-a-resource-key-and-value-type) | `Background="{tx:Resource AccentBrush}"` |
+| [Verify theme parity (3.6)](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup) | `<ResourceDictionary tx:ThemeGroup="AppTheme">` (`TX0242`) |
 
 More examples cover [shared namespaces](SimpleXaml.md#share-namespace-declarations),
 [typed style triggers](SimpleXaml.md#apply-setters-with-a-typed-trigger),
@@ -116,7 +119,7 @@ For 2.5 see [collection views](Collections25.md), [master-detail and inline cond
 | Work with lists | [Shared selection](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid) · [Row actions and scrolling](SimpleXaml.md#reveal-and-open-rows) · [Context menus](SimpleXaml.md#keep-a-context-menu-bound-to-its-current-row) · [Tree selection and log following](SimpleXaml.md#select-a-tree-item-and-follow-a-log) |
 | Display a grid | [Compact columns](SimpleXaml.md#write-a-compact-datagrid) · [Group virtualization](SimpleXaml.md#virtualize-grouped-lists) |
 | Reuse markup | [Compact styles](SimpleXaml.md#write-a-compact-style-or-control-template) · [Shared templates](SimpleXaml.md#share-a-typed-template-across-views) |
-| Update an app | [Compact preset](NativeDevelopment.md#compact-project-preset) · [Conflict preview](Migration.md#preview-compact-syntax-conflicts) · [Rename references](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) · [Binding repairs](Migration.md#preview-and-verify-binding-repairs) |
+| Update an app | [Compact preset](NativeDevelopment.md#compact-project-preset) · [Conflict preview](Migration.md#preview-compact-syntax-conflicts) · [Perf analysis (`--perf`)](Migration.md#analyze-performance-and-allocations) · [Rename references](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) · [Binding repairs](Migration.md#preview-and-verify-binding-repairs) |
 
 ## Working in an existing app
 

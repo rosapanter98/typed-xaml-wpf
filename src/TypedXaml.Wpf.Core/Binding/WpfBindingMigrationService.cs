@@ -140,6 +140,73 @@ public static class WpfBindingMigrationService
         return fix;
     }
 
+    /// <summary>Finds a compiler-proven key repair or unique prefix completion for a {tx:Loc}/{Loc} key (TX0243).</summary>
+    public static WpfBindingMigrationQuickFix? FindLocalizationKeyFix(XamlFileInput input, Compilation compilation,
+        TextSpan selection, GeneratorOptions? options = null, bool namespaceOnly = false, bool implicitExtensions = false,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!CanFindFix(input, compilation, selection)) return null;
+        options ??= DefaultOptions(compilation);
+        var prefixes = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes;
+        if (WpfBindingMigrationEdits.TryRead(input.Text, prefixes) is not { } authored ||
+            !authored.HasSelectedLoc(selection, implicitExtensions))
+            return null;
+
+        WpfBindingMigrationQuickFix? fix = null;
+        foreach (var candidate in WpfNativeBindingCompiler.FindLocalizationCorrections(input, compilation, options,
+                     namespaceOnly, cancellationToken, implicitExtensions))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (authored.PlanLocalizationKey(candidate.Line, candidate.Column, candidate.OriginalValue,
+                    candidate.RawToken, candidate.OldKey, candidate.NewKey) is not { } plan ||
+                !ContainsSelection(plan.AttributeSpan, selection))
+                continue;
+            var keyEdit = plan.Edits.Single();
+            if (candidate.IsPrefixCompletion &&
+                (selection.Start < keyEdit.Start || selection.End > keyEdit.Start + keyEdit.OldText.Length))
+                continue;
+            if (fix is not null)
+                return null;
+
+            fix = new WpfBindingMigrationQuickFix(plan.AttributeSpan, plan.Edits, input.Text,
+                isPrefixCompletion: candidate.IsPrefixCompletion)
+            {
+                SuggestedLocalizationKey = candidate.NewKey
+            };
+        }
+
+        if (fix is null || !fix.TryApply(input.Text, out var updated))
+            return null;
+
+        var edit = fix.Edits.Single();
+        var updatedAttribute = new TextSpan(fix.AttributeSpan.Start,
+            fix.AttributeSpan.Length + edit.NewText.Length - edit.OldText.Length);
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false, implicitProperties: false,
+            implicitExtensions: implicitExtensions);
+        var updatedInput = input with { Text = updated };
+        var repaired = namespaceOnly
+            ? compiler.PrepareResourceDictionary(updatedInput, compilation, options, cancellationToken)
+            : compiler.Prepare(updatedInput, compilation, options, cancellationToken);
+        if (repaired.Success) return fix;
+
+        var lines = SourceText.From(updated).Lines;
+        foreach (var diagnostic in repaired.Diagnostics)
+        {
+            if ((!diagnostic.IsError && WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity != DiagnosticSeverity.Error) ||
+                !string.Equals(diagnostic.FilePath, input.FilePath, StringComparison.OrdinalIgnoreCase) ||
+                diagnostic.Line <= 0 || diagnostic.Line > lines.Count)
+                continue;
+
+            var line = lines[diagnostic.Line - 1];
+            if (diagnostic.Column > 0 && diagnostic.Column <= line.SpanIncludingLineBreak.Length + 1 &&
+                updatedAttribute.Contains(line.Start + diagnostic.Column - 1))
+                return null;
+        }
+
+        return fix;
+    }
+
     /// <summary>Finds a verified spelling repair for a stock WPF binding in typed scope.</summary>
     public static WpfBindingMigrationQuickFix? FindOrdinaryTypoFix(XamlFileInput input, Compilation compilation,
         TextSpan selection, GeneratorOptions options, CancellationToken cancellationToken)
@@ -189,6 +256,9 @@ public sealed class WpfBindingMigrationQuickFix
 
     /// <summary>The proposed member token, or null for a binding conversion.</summary>
     public string? SuggestedMember { get; }
+
+    /// <summary>The proposed localization key for a TX0243 repair, if applicable.</summary>
+    public string? SuggestedLocalizationKey { get; internal init; }
 
     internal string? SuggestedTemplate { get; init; }
     internal string? SuggestedPart { get; init; }

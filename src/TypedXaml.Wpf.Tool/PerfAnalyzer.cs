@@ -51,16 +51,6 @@ internal static partial class PerfAnalyzer
         int Length,
         string Replacement);
 
-    private sealed record PerfSourceDocument(byte[] Bytes, string Text, Encoding Encoding, byte[] Preamble)
-    {
-        public byte[] Encode(string text)
-        {
-            var encoded = Encoding.GetBytes(text);
-            if (Preamble.Length == 0) return encoded;
-            return [.. Preamble, .. encoded];
-        }
-    }
-
     internal static readonly PerfRule Perf001 = new("PERF001", PerfSeverity.High, "Unvirtualized list/grid");
     internal static readonly PerfRule Perf002 = new("PERF002", PerfSeverity.High, "DataTrigger inside DataTemplate");
     internal static readonly PerfRule Perf003 = new("PERF003", PerfSeverity.Medium, "DynamicResource inside DataTemplate");
@@ -80,16 +70,6 @@ internal static partial class PerfAnalyzer
     private static readonly HashSet<string> NonVirtualizingPanelNames = new(StringComparer.Ordinal)
     {
         "StackPanel", "WrapPanel"
-    };
-
-    private static readonly HashSet<string> UnsafeBindingProperties = new(StringComparer.Ordinal)
-    {
-        "ElementName",
-        "RelativeSource",
-        "Source",
-        "Converter",
-        "XPath",
-        "BindsDirectlyToSource"
     };
 
     private static readonly HashSet<string> SkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
@@ -133,8 +113,16 @@ internal static partial class PerfAnalyzer
             foreach (var warning in report.ParseWarnings)
                 Console.Error.WriteLine(warning);
 
-            if (fix && apply && fixes.Count > 0)
-                fixes = ApplyFixes(fixes, analyzedContents);
+            if (apply && report.ParseWarnings.Count != 0)
+            {
+                Console.Error.WriteLine("No changes were written because one or more inputs could not be analyzed.");
+                return 1;
+            }
+            if (apply && fixes.Count > 0)
+            {
+                Program.ApplyPerformanceFixes(fixes, analyzedContents);
+                fixes = fixes.Select(f => f with { Applied = true }).ToArray();
+            }
 
             if (json)
                 Console.WriteLine(FormatJsonReport(report, fix ? fixes : null));
@@ -238,23 +226,34 @@ internal static partial class PerfAnalyzer
     internal static PerfReport AnalyzeTarget(string inputPath) =>
         AnalyzeTargetCore(inputPath, computeFixes: false).Report;
 
-    private static (PerfReport Report, IReadOnlyList<PerfFix> Fixes, IReadOnlyDictionary<string, string> AnalyzedContents)
+    private static (PerfReport Report, IReadOnlyList<PerfFix> Fixes, IReadOnlyDictionary<string, byte[]> AnalyzedContents)
         AnalyzeTargetCore(string inputPath, bool computeFixes)
     {
         var fullInput = Path.GetFullPath(inputPath);
         var targets = DiscoverXamlTargets(fullInput, out var projectsScanned);
         var findings = new List<PerfFinding>();
         var fixes = new List<PerfFix>();
-        var analyzedContents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var analyzedContents = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var root = Directory.Exists(fullInput) ? fullInput : Path.GetDirectoryName(fullInput)!;
         var warnings = new List<string>();
 
         foreach (var (project, file) in targets)
         {
             if (!File.Exists(file)) continue;
             string content;
+            byte[]? snapshot = null;
             try
             {
-                content = NativeInputFile.ReadAllText(file);
+                // Linked pages outside the requested tree can be shared with unscanned projects.
+                // Report findings there, but never offer an edit through the referring project.
+                if (computeFixes && IsLocalFile(root, file))
+                {
+                    snapshot = NativeInputFile.ReadAllBytes(file);
+                    using var stream = new MemoryStream(snapshot, writable: false);
+                    content = NativeInputFile.ReadText(stream);
+                }
+                else
+                    content = NativeInputFile.ReadAllText(file);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -264,13 +263,13 @@ internal static partial class PerfAnalyzer
 
             try
             {
-                var fileFixes = computeFixes ? new List<PerfFix>() : null;
+                var fileFixes = snapshot is not null ? new List<PerfFix>() : null;
                 var fileFindings = AnalyzeXamlCore(content, file, project, fileFixes);
                 findings.AddRange(fileFindings);
                 if (fileFixes is { Count: > 0 })
                 {
                     fixes.AddRange(fileFixes);
-                    analyzedContents[file] = content;
+                    analyzedContents[file] = snapshot!;
                 }
             }
             catch (XmlException error)
@@ -311,6 +310,12 @@ internal static partial class PerfAnalyzer
 
         var report = new PerfReport(fullInput, projectsScanned, targets.Count, fileSummaries, sortedFindings, warnings);
         return (report, sortedFixes, analyzedContents);
+
+        static bool IsLocalFile(string root, string file)
+        {
+            var relative = Path.GetRelativePath(root, file);
+            return !Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        }
     }
 
     internal static IReadOnlyList<PerfFinding> AnalyzeXaml(string xaml, string filePath, string projectPath = "") =>
@@ -777,6 +782,10 @@ internal static partial class PerfAnalyzer
                     $"{subject} sets {(value.Setter is null ? name : flag)}=\"False\", which can disable UI virtualization.",
                     $"Remove the disabling value or set {flag}=\"True\" to allow row virtualization."));
                 flaggedOnControl = true;
+                if (fixes is not null && sourceText is not null && lineStarts is not null &&
+                    value.Setter is null && value.Attribute is not null &&
+                    TryCreatePerf001Fix(element, settings, sourceText, lineStarts, filePath, line, col, out var fix))
+                    fixes.Add(fix);
                 break;
             }
         }
@@ -834,12 +843,6 @@ internal static partial class PerfAnalyzer
                 col,
                 "<ItemsControl> with ItemsSource defaults to a non-virtualizing StackPanel.",
                 "Use <ListBox> or supply a virtualizing ItemsPanel and a scrolling template."));
-
-            if (fixes is not null && sourceText is not null && lineStarts is not null &&
-                TryCreatePerf001Fix(element, sourceText, lineStarts, filePath, line, col, out var perf001Fix))
-            {
-                fixes.Add(perf001Fix);
-            }
         }
     }
 
@@ -1005,7 +1008,8 @@ internal static partial class PerfAnalyzer
     }
 
     private static bool TryCreatePerf001Fix(
-        XElement element,
+        XElement control,
+        Dictionary<string, PanelSetting> settings,
         string source,
         int[] lineStarts,
         string filePath,
@@ -1014,45 +1018,22 @@ internal static partial class PerfAnalyzer
         out PerfFix fix)
     {
         fix = null!;
-
-        // Never insert a duplicate Virtualize / Items.Virtualize attribute.
-        var hasVirtualizeAttr = element.Attributes().Any(a =>
-            (IsWpf(a.Name.Namespace) || a.Name.Namespace == TypedXamlNamespace) &&
-            a.Name.LocalName is "Virtualize" or "Items.Virtualize");
-        if (hasVirtualizeAttr) return false;
-
-        if (!TryGetOffset(lineStarts, source.Length, line, column, out var nameOffset))
+        // The preset is invalid on ItemsControl. Only change a single, explicit local
+        // switch on a virtualization-capable control. Never override a panel or a style.
+        if (WpfName(control) is not ("ListBox" or "ListView" or "DataGrid") ||
+            settings.ContainsKey("ItemsPanel") || VirtualizationFlags.Count(settings.ContainsKey) != 1 ||
+            control.Attributes().Any(a => a.Name.LocalName is "Virtualize" or "Items.Virtualize") ||
+            !TryGetOffset(lineStarts, source.Length, line, column, out var offset) ||
+            !TryLocateAttributeValue(source, offset, out var start, out var end))
             return false;
 
-        if (!TryFindStartTagClose(source, nameOffset, out var closeOffset, out var gtOffset))
-            return false;
-
-        var insertPos = closeOffset;
-        while (insertPos > nameOffset && char.IsWhiteSpace(source[insertPos - 1]))
-            insertPos--;
-
-        var txPrefix = element.GetPrefixOfNamespace(TypedXamlNamespace);
-        var attributeText = !string.IsNullOrEmpty(txPrefix)
-            ? $"{txPrefix}:Items.Virtualize=\"True\""
-            : "Virtualize=\"True\"";
-        var replacement = " " + attributeText;
-
-        var tagStart = nameOffset - 1;
-        var rawBefore = source[tagStart..(gtOffset + 1)];
-        var relInsert = insertPos - tagStart;
-        var rawAfter = string.Concat(rawBefore.AsSpan(0, relInsert), replacement, rawBefore.AsSpan(relInsert));
-
-        fix = new PerfFix(
-            Perf001.Id,
-            filePath,
-            line,
-            column,
-            NormalizeSnippet(rawBefore),
-            NormalizeSnippet(rawAfter),
-            Applied: false,
-            Start: insertPos,
-            Length: 0,
-            Replacement: replacement);
+        var value = source.AsSpan(start, end - start).Trim();
+        if (!value.Equals("False", StringComparison.OrdinalIgnoreCase)) return false;
+        var editStart = start + source.AsSpan(start, end - start).IndexOf(value);
+        var before = source[offset..(end + 1)];
+        var after = before.Remove(editStart - offset, value.Length).Insert(editStart - offset, "True");
+        fix = new PerfFix(Perf001.Id, filePath, line, column, NormalizeSnippet(before), NormalizeSnippet(after),
+            Applied: false, Start: editStart, Length: value.Length, Replacement: "True");
         return true;
     }
 
@@ -1069,17 +1050,15 @@ internal static partial class PerfAnalyzer
     {
         fix = null!;
 
-        if (!HasExplicitDataType(activeDataTemplate))
+        if (activeDataTemplate is null || attribute.Parent is not { } owner ||
+            !IsSimpleReadBinding(node) || !CanFixTemplateBinding(activeDataTemplate, owner, attribute))
             return false;
-
-        if (node.Arguments.Any(a => a.Name is not null && UnsafeBindingProperties.Contains(a.Name)))
-            return false;
-
-        var owner = attribute.Parent;
-        if (owner is null) return false;
 
         var txPrefix = owner.GetPrefixOfNamespace(TypedXamlNamespace);
-        if (string.IsNullOrEmpty(txPrefix) && !IsWpf(owner.GetDefaultNamespace()))
+        // x:DataType is legal with TypedXamlImplicitExtensions disabled. Only
+        // repeat the implicit spelling if the existing page already uses it.
+        if (string.IsNullOrEmpty(txPrefix) &&
+            (!IsWpf(owner.GetDefaultNamespace()) || !UsesBind(activeDataTemplate, implicitOnly: true)))
             return false;
 
         var replacementExt = !string.IsNullOrEmpty(txPrefix) ? $"{txPrefix}:Bind" : "Bind";
@@ -1125,32 +1104,94 @@ internal static partial class PerfAnalyzer
         return true;
     }
 
-    private static bool HasExplicitDataType(XElement? template)
+    // Only convert a single read path. Empty/self, attached, indexer and current-item
+    // paths have different contracts. Leave source selection and writable bindings to WPF.
+    private static bool IsSimpleReadBinding(MarkupExtensionNode node)
     {
-        if (template is null) return false;
-
-        foreach (var attr in template.Attributes())
+        if (node.NestedExtensions.Count != 0) return false;
+        var hasPath = false;
+        var hasMode = false;
+        var hasFormat = false;
+        foreach (var arg in node.Arguments)
         {
-            if (attr.Name.LocalName != "DataType") continue;
-            var ns = attr.Name.Namespace;
-            if (ns == Xaml || ns == TypedXamlNamespace || IsWpf(ns))
+            switch (arg.Name)
             {
-                var value = attr.Value.Trim();
-                if (value.Length > 0 && !IsNullExtension(template, value))
-                    return true;
+                case null or "Path" when !hasPath && arg.RawValue.Split('.').All(IsIdentifier):
+                    hasPath = true;
+                    break;
+                case "Mode" when !hasMode && arg.RawValue is "OneWay" or "OneTime":
+                    hasMode = true;
+                    break;
+                case "StringFormat" when !hasFormat && arg.RawValue.Length > 0:
+                    hasFormat = true;
+                    break;
+                default:
+                    return false;
             }
         }
+        return hasPath;
 
-        foreach (var child in template.Elements())
+        static bool IsIdentifier(string name) =>
+            name.Length > 0 && (char.IsLetter(name[0]) || name[0] == '_') &&
+            name.All(ch => char.IsLetterOrDigit(ch) || ch == '_');
+    }
+
+    private static bool UsesBind(XElement template, bool implicitOnly) =>
+        template.AncestorsAndSelf().Any(e => e.Attributes().Any(a =>
+            IsWpf(a.Name.Namespace) && a.Value.StartsWith('{') &&
+            ParseMarkupExtension(a.Value) is { } marker &&
+            (!implicitOnly || marker.Name == "Bind") && ExtensionName(e, marker) is "Bind" or "BindExtension"));
+
+    private static bool CanFixTemplateBinding(XElement template, XElement owner, XAttribute attribute)
+    {
+        // Default mode on an editor or selector can be TwoWay. Restrict automatic
+        // edits to standard read targets instead of guessing dependency metadata.
+        if (!IsWpf(attribute.Name.Namespace) ||
+            (WpfName(owner), attribute.Name.LocalName) is not (
+                ("TextBlock", "Text") or
+                ("Label" or "ContentControl" or "ContentPresenter" or "Button", "Content") or
+                ("Image", "Source") or
+                ("ItemsControl" or "ListBox" or "ListView" or "DataGrid" or "ComboBox" or "TreeView" or
+                    "HierarchicalDataTemplate", "ItemsSource")) ||
+            owner.Document!.Root!.Attributes().Any(a => a.Name.LocalName is
+                "Scope.DefaultBindMode" or "Scope.DefaultUpdateSourceTrigger" or "DefaultBindMode" or "DefaultUpdateSourceTrigger"))
+            return false;
+
+        // A Setter, nested template, disconnected resource or local DataContext no
+        // longer has the enclosing template's source type. Do not guess its scope.
+        for (var current = owner; current != template; current = current.Parent!)
         {
-            if (IsWpf(child.Name.Namespace) &&
-                child.Name.LocalName is "DataTemplate.DataType" or "HierarchicalDataTemplate.DataType" &&
-                child.Element(Xaml + "Null") is null &&
-                (child.HasElements || !string.IsNullOrWhiteSpace(child.Value)))
-                return true;
+            if (WpfName(current) is not { } name || name.Contains('.') ||
+                name is "Style" or "Setter" or "ControlTemplate" or "ItemsPanelTemplate" or "ResourceDictionary" or
+                    "ContextMenu" or "ToolTip" or "Popup" or "Binding" or "MultiBinding" or "PriorityBinding" ||
+                name.EndsWith("Column", StringComparison.Ordinal) ||
+                current.Attributes().Any(a => a.Name.LocalName is "DataContext" or "DataType" or "Scope.DataType") ||
+                current.Elements().Any(e => e.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)))
+                return false;
         }
 
-        return false;
+        // WPF DataType also accepts XML element names. Only a declared CLR type
+        // identifies the template source. A namespace declaration by itself does
+        // not establish that this page is compiled by Typed XAML.
+        if (HasTypeContract(template)) return true;
+        var wpfType = FindAttribute(template, "DataType")?.Value;
+        var typedTemplate = wpfType is not null && IsTypeExtension(template, wpfType) ||
+            template.Elements().Any(e => WpfName(e) is "DataTemplate.DataType" or "HierarchicalDataTemplate.DataType" &&
+                e.Element(Xaml + "Type")?.Attribute("TypeName") is { } typeName && IsTypeName(typeName.Value));
+        if (!typedTemplate) return false;
+        return UsesBind(template, implicitOnly: false) || template.AncestorsAndSelf().Any(e => HasTypeContract(e) ||
+            e.Parent is null && WpfName(e) is "Window" or "Page" or "UserControl" &&
+                e.Attribute("DataType") is { } compact && IsTypeName(compact.Value));
+
+        static bool HasTypeContract(XElement e) =>
+            (e.Attribute(TypedXamlNamespace + "Scope.DataType") ?? e.Attribute(Xaml + "DataType")) is { } type &&
+            (IsTypeName(type.Value) || IsTypeExtension(e, type.Value));
+
+        static bool IsTypeExtension(XElement e, string value) =>
+            ParseMarkupExtension(value) is { LocalName: "Type" or "TypeExtension", Arguments: [{ Name: null or "TypeName" } arg] } type &&
+            IsXamlName(e, type.Name) && IsTypeName(arg.RawValue);
+
+        static bool IsTypeName(string name) => IsValidPropertyName(name.Trim());
     }
 
     private static int[] BuildLineStarts(string text)
@@ -1182,37 +1223,6 @@ internal static partial class PerfAnalyzer
             return false;
         offset = candidate;
         return true;
-    }
-
-    private static bool TryFindStartTagClose(string source, int nameOffset, out int closeOffset, out int gtOffset)
-    {
-        closeOffset = -1;
-        gtOffset = -1;
-        if (nameOffset <= 0 || nameOffset >= source.Length || source[nameOffset - 1] != '<')
-            return false;
-
-        var quote = '\0';
-        for (var i = nameOffset; i < source.Length; i++)
-        {
-            var ch = source[i];
-            if (quote != '\0')
-            {
-                if (ch == quote) quote = '\0';
-                continue;
-            }
-            if (ch is '"' or '\'')
-            {
-                quote = ch;
-                continue;
-            }
-            if (ch == '>')
-            {
-                gtOffset = i;
-                closeOffset = i > nameOffset && source[i - 1] == '/' ? i - 1 : i;
-                return true;
-            }
-        }
-        return false;
     }
 
     private static bool TryLocateAttributeValue(string source, int attrOffset, out int valueStart, out int valueEnd)
@@ -1268,34 +1278,6 @@ internal static partial class PerfAnalyzer
         return sb.ToString().Trim();
     }
 
-    private static IReadOnlyList<PerfFix> ApplyFixes(
-        IReadOnlyList<PerfFix> fixes,
-        IReadOnlyDictionary<string, string> analyzedContents)
-    {
-        var prepared = new List<(string FilePath, byte[] UpdatedBytes)>();
-
-        foreach (var group in fixes.GroupBy(f => f.FilePath, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
-        {
-            var filePath = group.Key;
-            var rawBytes = File.ReadAllBytes(filePath);
-            var document = DecodeSourceDocument(filePath, rawBytes);
-            if (!analyzedContents.TryGetValue(filePath, out var analyzedText) ||
-                !string.Equals(document.Text, analyzedText, StringComparison.Ordinal))
-            {
-                throw new IOException($"{filePath} changed during analysis. Run the command again.");
-            }
-
-            var updatedText = ApplyEditsToText(document.Text, group.ToArray());
-            prepared.Add((filePath, document.Encode(updatedText)));
-        }
-
-        foreach (var (filePath, updatedBytes) in prepared)
-            File.WriteAllBytes(filePath, updatedBytes);
-
-        return fixes.Select(f => f with { Applied = true }).ToArray();
-    }
-
     internal static string ApplyEditsToText(string source, IReadOnlyList<PerfFix> fileFixes)
     {
         var ordered = fileFixes
@@ -1326,26 +1308,6 @@ internal static partial class PerfAnalyzer
         });
         while (xml.Read()) { }
         return updated;
-    }
-
-    private static PerfSourceDocument DecodeSourceDocument(string file, byte[] bytes)
-    {
-        var fallback = NativeInputFile.DeclaredEncoding(bytes, bytes.Length)
-            ?? new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), fallback, detectEncodingFromByteOrderMarks: true);
-        string text;
-        try { text = reader.ReadToEnd(); }
-        catch (DecoderFallbackException error)
-        {
-            throw new InvalidDataException($"Could not read {file}. Save it as UTF-8, or name its encoding in the XML declaration. {error.Message}", error);
-        }
-        var encoding = reader.CurrentEncoding;
-        var preamble = encoding.GetPreamble();
-        var hasPreamble = preamble.Length > 0 && bytes.AsSpan().StartsWith(preamble);
-        var document = new PerfSourceDocument(bytes, text, encoding, hasPreamble ? preamble : []);
-        if (!document.Encode(text).AsSpan().SequenceEqual(bytes))
-            throw new InvalidDataException($"The encoding of {file} does not round-trip through the source reader.");
-        return document;
     }
 
     private sealed record MarkupArgument(string? Name, string RawValue);
@@ -1707,7 +1669,8 @@ internal static partial class PerfAnalyzer
             foreach (var sub in subdirs)
             {
                 var name = Path.GetFileName(sub);
-                if (SkippedDirectories.Contains(name) || name.StartsWith(".", StringComparison.Ordinal))
+                if (SkippedDirectories.Contains(name) || name.StartsWith(".", StringComparison.Ordinal) ||
+                    (File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
                     continue;
                 if (stopAtNestedProject)
                 {
@@ -1920,5 +1883,23 @@ internal static partial class PerfAnalyzer
                 applied = f.Applied
             }).ToArray()
         }, JsonOptions);
+    }
+}
+
+internal static partial class Program
+{
+    // Share the migration tool's encoding checks, atomic replacements, stale-file
+    // detection and rollback. Check against the exact bytes used to plan the edits.
+    internal static void ApplyPerformanceFixes(
+        IReadOnlyList<PerfAnalyzer.PerfFix> fixes, IReadOnlyDictionary<string, byte[]> snapshots)
+    {
+        var prepared = new List<PreparedMigration>();
+        foreach (var group in fixes.GroupBy(f => f.FilePath, StringComparer.OrdinalIgnoreCase))
+        {
+            var document = DecodeSourceDocument(group.Key, snapshots[group.Key]);
+            var updated = PerfAnalyzer.ApplyEditsToText(document.Text, group.ToArray());
+            prepared.Add(new PreparedMigration(group.Key, document.Bytes, document.Encode(updated)));
+        }
+        ApplyMigrationsAsync(prepared, CancellationToken.None).GetAwaiter().GetResult();
     }
 }

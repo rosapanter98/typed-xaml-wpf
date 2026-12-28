@@ -1318,7 +1318,7 @@ public sealed class PerfAnalyzerTests
                         xmlns:tx="urn:typed-xaml"
                         xmlns:vm="clr-namespace:Demo">
                     <StackPanel>
-                        <ItemsControl ItemsSource="{Bind Items}" />
+                        <ListBox ScrollViewer.CanContentScroll="False" ItemsSource="{Bind Items}" />
                         <ListBox ItemsSource="{Bind Orders}">
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="vm:OrderVm">
@@ -1340,8 +1340,8 @@ public sealed class PerfAnalyzerTests
             Assert.Equal(originalBytes, File.ReadAllBytes(xamlPath));
 
             Assert.Contains("Proposed fixes (preview):", stdout, StringComparison.Ordinal);
-            Assert.Contains($"{xamlPath}(6,10) PERF001:", stdout, StringComparison.Ordinal);
-            Assert.Contains("tx:Items.Virtualize=\"True\"", stdout, StringComparison.Ordinal);
+            Assert.Contains($"{xamlPath}(6,18) PERF001:", stdout, StringComparison.Ordinal);
+            Assert.Contains("ScrollViewer.CanContentScroll=\"False\" -> ScrollViewer.CanContentScroll=\"True\"", stdout, StringComparison.Ordinal);
             Assert.Contains($"{xamlPath}(10,32) PERF005: {{Binding Customer}} -> {{tx:Bind Customer}}", stdout, StringComparison.Ordinal);
             Assert.Contains("Run with --apply to write 2 fix(es).", stdout, StringComparison.Ordinal);
         }
@@ -1349,7 +1349,7 @@ public sealed class PerfAnalyzerTests
     }
 
     [Fact]
-    public async Task PerfFix_ApplyWritesVirtualizeAndBindPreservesFormattingAndEliminatesPerfFindings()
+    public async Task PerfFix_AppliesLocalFlagsAndTypedBindingsWhilePreservingFileFormatting()
     {
         var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-fix-apply-");
         try
@@ -1365,19 +1365,19 @@ public sealed class PerfAnalyzerTests
                 """        xmlns:vm="clr-namespace:Demo">""",
                 """    <!-- preserve formatting -->""",
                 """    <StackPanel>""",
-                """        <ItemsControl ItemsSource="{Bind Rows}">""",
-                """            <ItemsControl.ItemTemplate>""",
+                """        <ListBox ItemsSource="{Bind Rows}" VirtualizingPanel.IsVirtualizing="False">""",
+                """            <ListBox.ItemTemplate>""",
                 """                <DataTemplate x:DataType="vm:RowVm">""",
                 """                    <StackPanel>""",
                 """                        <TextBlock Text="{Binding Name}" />""",
                 """                        <TextBlock Text="{Binding Price, StringFormat=C}" />""",
                 """                    </StackPanel>""",
                 """                </DataTemplate>""",
-                """            </ItemsControl.ItemTemplate>""",
-                """        </ItemsControl>""",
+                """            </ListBox.ItemTemplate>""",
+                """        </ListBox>""",
                 """        <TreeView ItemsSource="{Bind Roots}">""",
                 """            <TreeView.ItemTemplate>""",
-                """                <HierarchicalDataTemplate tx:DataType="vm:NodeVm" ItemsSource="{Binding Children}">""",
+                """                <HierarchicalDataTemplate tx:Scope.DataType="vm:NodeVm" ItemsSource="{Binding Children}">""",
                 """                    <TextBlock Text="{Binding Label}" />""",
                 """                </HierarchicalDataTemplate>""",
                 """            </TreeView.ItemTemplate>""",
@@ -1393,7 +1393,7 @@ public sealed class PerfAnalyzerTests
                 """             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" """,
                 """             xmlns:vm="clr-namespace:Demo">""",
                 """    <StackPanel>""",
-                """        <ItemsControl ItemsSource="{Bind Tags}" />""",
+                """        <DataGrid ItemsSource="{Bind Tags}" EnableRowVirtualization="False" />""",
                 """        <ListBox ItemsSource="{Bind Cards}">""",
                 """            <ListBox.ItemTemplate>""",
                 """                <DataTemplate DataType="{x:Type vm:TagVm}">""",
@@ -1417,10 +1417,10 @@ public sealed class PerfAnalyzerTests
             var withPrefixUpdated = Encoding.UTF8.GetString(withPrefixBytes, 3, withPrefixBytes.Length - 3);
             Assert.Contains("\r\n", withPrefixUpdated, StringComparison.Ordinal);
             Assert.Contains("<!-- preserve formatting -->", withPrefixUpdated, StringComparison.Ordinal);
-            Assert.Contains("""<ItemsControl ItemsSource="{Bind Rows}" tx:Items.Virtualize="True">""", withPrefixUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<ListBox ItemsSource="{Bind Rows}" VirtualizingPanel.IsVirtualizing="True">""", withPrefixUpdated, StringComparison.Ordinal);
             Assert.Contains("""<TextBlock Text="{tx:Bind Name}" />""", withPrefixUpdated, StringComparison.Ordinal);
             Assert.Contains("""<TextBlock Text="{tx:Bind Price, StringFormat=C}" />""", withPrefixUpdated, StringComparison.Ordinal);
-            Assert.Contains("""<HierarchicalDataTemplate tx:DataType="vm:NodeVm" ItemsSource="{tx:Bind Children}">""", withPrefixUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<HierarchicalDataTemplate tx:Scope.DataType="vm:NodeVm" ItemsSource="{tx:Bind Children}">""", withPrefixUpdated, StringComparison.Ordinal);
             Assert.Contains("""<TextBlock Text="{tx:Bind Label}" />""", withPrefixUpdated, StringComparison.Ordinal);
 
             // Verify no BOM, LF line endings, and edits on ImplicitView.xaml
@@ -1428,10 +1428,9 @@ public sealed class PerfAnalyzerTests
             Assert.False(implicitBytes.Length >= 3 && implicitBytes[0] == 0xEF && implicitBytes[1] == 0xBB && implicitBytes[2] == 0xBF);
             var implicitUpdated = Encoding.UTF8.GetString(implicitBytes);
             Assert.DoesNotContain("\r\n", implicitUpdated, StringComparison.Ordinal);
-            Assert.Contains("""<ItemsControl ItemsSource="{Bind Tags}" Virtualize="True" />""", implicitUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<DataGrid ItemsSource="{Bind Tags}" EnableRowVirtualization="True" />""", implicitUpdated, StringComparison.Ordinal);
             Assert.Contains("""<TextBlock Text="{Bind Text}" />""", implicitUpdated, StringComparison.Ordinal);
 
-            // Re-running analyze --perf afterward must report 0 PERF001 and 0 PERF005 findings!
             var (recheckExit, recheckOut, recheckErr) = await RunToolAsync("analyze", project, "--perf", "--json");
             Assert.Equal(0, recheckExit);
             Assert.Equal("", recheckErr);
@@ -1497,14 +1496,14 @@ public sealed class PerfAnalyzerTests
 
             using var doc = JsonDocument.Parse(stdout);
             var fixes = doc.RootElement.GetProperty("fixes").EnumerateArray().ToArray();
-            Assert.Equal(3, fixes.Length);
-            Assert.Equal(["PERF005", "PERF001", "PERF005"], fixes.Select(f => f.GetProperty("ruleId").GetString()!).ToArray());
+            Assert.Equal(2, fixes.Length);
+            Assert.Equal(["PERF005", "PERF005"], fixes.Select(f => f.GetProperty("ruleId").GetString()!).ToArray());
             Assert.All(fixes, f => Assert.True(f.GetProperty("applied").GetBoolean()));
 
             var updated = File.ReadAllText(xamlPath);
-            // Safe fixes applied (including combined PERF001 + PERF005 on the same <ItemsControl>)
+            // The binding is independent of the ItemsControl, which has no virtualization preset.
             Assert.Contains("""<TextBlock Text="{tx:Bind SafeProp}" />""", updated, StringComparison.Ordinal);
-            Assert.Contains("""<ItemsControl ItemsSource="{tx:Bind SubRows}" tx:Items.Virtualize="True">""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<ItemsControl ItemsSource="{tx:Bind SubRows}">""", updated, StringComparison.Ordinal);
 
             // Unsafe bindings and untyped templates MUST remain untouched
             Assert.Contains("""<TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" />""", updated, StringComparison.Ordinal);
@@ -1535,13 +1534,13 @@ public sealed class PerfAnalyzerTests
                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                         xmlns:tx="urn:typed-xaml"
                         xmlns:vm="clr-namespace:Demo">
-                    <ItemsControl ItemsSource="{Bind Rows}">
-                        <ItemsControl.ItemTemplate>
+                    <ListView VirtualizingStackPanel.IsVirtualizing="False" ItemsSource="{Bind Rows}">
+                        <ListView.ItemTemplate>
                             <DataTemplate x:DataType="vm:RowVm">
                                 <TextBlock Text="{Binding Title}" />
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                        </ListView.ItemTemplate>
+                    </ListView>
                 </Window>
                 """;
             File.WriteAllText(xamlPath, original);
@@ -1577,8 +1576,8 @@ public sealed class PerfAnalyzerTests
                 Assert.Equal(xamlPath, fixes[0].GetProperty("filePath").GetString(), StringComparer.OrdinalIgnoreCase);
                 Assert.Equal(5, fixes[0].GetProperty("line").GetInt32());
                 Assert.True(fixes[0].GetProperty("column").GetInt32() >= 1);
-                Assert.Contains("ItemsControl", fixes[0].GetProperty("before").GetString(), StringComparison.Ordinal);
-                Assert.Contains("tx:Items.Virtualize=\"True\"", fixes[0].GetProperty("after").GetString(), StringComparison.Ordinal);
+                Assert.Equal("VirtualizingStackPanel.IsVirtualizing=\"False\"", fixes[0].GetProperty("before").GetString());
+                Assert.Contains("VirtualizingStackPanel.IsVirtualizing=\"True\"", fixes[0].GetProperty("after").GetString(), StringComparison.Ordinal);
                 Assert.False(fixes[0].GetProperty("applied").GetBoolean());
 
                 Assert.Equal("PERF005", fixes[1].GetProperty("ruleId").GetString());
@@ -1601,8 +1600,203 @@ public sealed class PerfAnalyzerTests
                 Assert.Equal(2, fixes.Length);
                 Assert.All(fixes, f => Assert.True(f.GetProperty("applied").GetBoolean()));
             }
-            Assert.Contains("tx:Items.Virtualize=\"True\"", File.ReadAllText(xamlPath), StringComparison.Ordinal);
+            Assert.Contains("VirtualizingStackPanel.IsVirtualizing=\"True\"", File.ReadAllText(xamlPath), StringComparison.Ordinal);
             Assert.Contains("{tx:Bind Title}", File.ReadAllText(xamlPath), StringComparison.Ordinal);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_LeavesPanelChoiceConflictingFlagsAndSharedSettingsForReview()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-panels-");
+        try
+        {
+            var file = Path.Combine(dir.FullName, "View.xaml");
+            const string original = """
+                <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                            xmlns:tx="urn:typed-xaml">
+                    <ItemsControl ItemsSource="{Binding Rows}" />
+                    <ItemsControl ScrollViewer.CanContentScroll="False" />
+                    <ListBox ItemsPanel="{StaticResource Wrap}" VirtualizingPanel.IsVirtualizing="False" />
+                    <ListView ScrollViewer.CanContentScroll="False" tx:Items.Virtualize="False" />
+                    <ListBox ScrollViewer.CanContentScroll="False" VirtualizingPanel.IsVirtualizing="True" />
+                    <DataGrid EnableRowVirtualization="False" VirtualizingPanel.IsVirtualizing="{Binding Enabled}" />
+                    <ListBox><ListBox.Style><Style TargetType="ListBox">
+                        <Setter Property="ScrollViewer.CanContentScroll" Value="False" />
+                    </Style></ListBox.Style></ListBox>
+                    <DataGrid EnableColumnVirtualization="False" />
+                </StackPanel>
+                """;
+            File.WriteAllText(file, original);
+            var (code, output, error) = await RunToolAsync("analyze", file, "--perf", "--fix", "--apply", "--json");
+            Assert.Equal(0, code);
+            Assert.Equal("", error);
+            using var report = JsonDocument.Parse(output);
+            Assert.NotEmpty(report.RootElement.GetProperty("findings").EnumerateArray());
+            Assert.Empty(report.RootElement.GetProperty("fixes").EnumerateArray());
+            Assert.Equal(original, File.ReadAllText(file));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_RequiresTypedUseAndKeepsWpfBindingContracts()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-scopes-");
+        try
+        {
+            var file = Path.Combine(dir.FullName, "View.xaml");
+            const string original = """
+                <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        xmlns:local="clr-namespace:Demo" xmlns:t="urn:typed-xaml">
+                    <Window.Resources>
+                        <DataTemplate DataType="{x:Type local:StockRow}">
+                            <TextBlock Text="{Binding StockName}" />
+                        </DataTemplate>
+                        <DataTemplate DataType="item">
+                            <TextBlock Text="{Binding XmlName}" />
+                        </DataTemplate>
+                        <DataTemplate x:Key="Typed" t:Scope.DataType="local:Row">
+                            <StackPanel>
+                                <TextBlock Text="{Binding}" />
+                                <TextBlock Text="{Binding .}" />
+                                <TextBlock Text="{Binding /Name}" />
+                                <TextBlock Text="{Binding Children[0].Name}" />
+                                <TextBlock Text="{Binding Name, Mode=TwoWay}" />
+                                <TextBlock Text="{Binding Price, IsAsync=True}" />
+                                <TextBlock Text="{Binding Name, TargetNullValue=unknown}" />
+                                <TextBox Text="{Binding Name}" />
+                                <ListBox SelectedItem="{Binding Choice}" />
+                                <TextBlock><TextBlock.Style><Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="{Binding SetterText}" />
+                                </Style></TextBlock.Style></TextBlock>
+                                <StackPanel DataContext="{Binding Child}">
+                                    <TextBlock Text="{Binding ChildText}" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding Path=Customer.Name, Mode=OneWay}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </Window.Resources>
+                </Window>
+                """;
+            File.WriteAllText(file, original);
+            var (code, output, error) = await RunToolAsync("analyze", file, "--perf", "--fix", "--apply", "--json");
+            Assert.Equal(0, code);
+            Assert.Equal("", error);
+            using var report = JsonDocument.Parse(output);
+            Assert.Single(report.RootElement.GetProperty("fixes").EnumerateArray());
+            Assert.Equal(original.Replace("{Binding Path=Customer.Name", "{t:Bind Path=Customer.Name"), File.ReadAllText(file));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_NoImplicitExtensionOrDefaultModeAssumptions()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-options-");
+        try
+        {
+            var implicitPath = Path.Combine(dir.FullName, "ExplicitOnly.xaml");
+            var defaultsPath = Path.Combine(dir.FullName, "DefaultMode.xaml");
+            const string noAlias = """
+                <ListBox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:vm="clr-namespace:Demo">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:Row"><TextBlock Text="{Binding Name}" /></DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                """;
+            const string defaults = """
+                <ListBox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns:tx="urn:typed-xaml" xmlns:vm="clr-namespace:Demo"
+                         tx:Scope.DefaultBindMode="OneTime">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate tx:Scope.DataType="vm:Row"><TextBlock Text="{Binding Name}" /></DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                """;
+            File.WriteAllText(implicitPath, noAlias);
+            File.WriteAllText(defaultsPath, defaults);
+            var (code, output, error) = await RunToolAsync("analyze", dir.FullName, "--perf", "--fix", "--apply", "--json");
+            Assert.Equal(0, code);
+            Assert.Equal("", error);
+            using var report = JsonDocument.Parse(output);
+            Assert.Equal(2, report.RootElement.GetProperty("findings").GetArrayLength());
+            Assert.Empty(report.RootElement.GetProperty("fixes").EnumerateArray());
+            Assert.Equal(noAlias, File.ReadAllText(implicitPath));
+            Assert.Equal(defaults, File.ReadAllText(defaultsPath));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_ReportsExternalPagesWithoutEditingAndAbortsOnMalformedInput()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-linked-");
+        try
+        {
+            var app = dir.CreateSubdirectory("App");
+            var project = Path.Combine(app.FullName, "App.csproj");
+            File.WriteAllText(project, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                    <PropertyGroup><UseWPF>true</UseWPF></PropertyGroup>
+                    <ItemGroup><Page Include="../Shared.xaml" Link="Shared.xaml" /></ItemGroup>
+                </Project>
+                """);
+            var shared = Path.Combine(dir.FullName, "Shared.xaml");
+            var local = Path.Combine(app.FullName, "A.xaml");
+            const string original = "<ListBox ScrollViewer.CanContentScroll='False' />";
+            File.WriteAllText(shared, original);
+            File.WriteAllText(local, original);
+            var malformed = Path.Combine(app.FullName, "B.xaml");
+            File.WriteAllText(malformed, "<Window");
+            var (failed, _, message) = await RunToolAsync("analyze", project, "--perf", "--fix", "--apply");
+            Assert.Equal(1, failed);
+            Assert.Contains(malformed, message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(original, File.ReadAllText(local));
+            Assert.Equal(original, File.ReadAllText(shared));
+            File.WriteAllText(malformed, "<Window />");
+            var (code, output, error) = await RunToolAsync("analyze", project, "--perf", "--fix", "--apply", "--json");
+            Assert.Equal(0, code);
+            Assert.Equal("", error);
+            using var report = JsonDocument.Parse(output);
+            Assert.Equal(2, report.RootElement.GetProperty("findings").GetArrayLength());
+            Assert.Single(report.RootElement.GetProperty("fixes").EnumerateArray());
+            Assert.Equal(original, File.ReadAllText(shared));
+            Assert.Equal("<ListBox ScrollViewer.CanContentScroll='True' />", File.ReadAllText(local));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_FailedSecondWriteRollsBackFirstFileAndRetainsExactSourceBytes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-rollback-");
+        try
+        {
+            var first = Path.Combine(dir.FullName, "A.xaml");
+            var second = Path.Combine(dir.FullName, "B.xaml");
+            File.WriteAllText(first, "<DataGrid EnableRowVirtualization='False' />\r\n", Encoding.Unicode);
+            File.WriteAllText(second, "<ListBox ScrollViewer.CanContentScroll='False' />\n");
+            var originalFirst = File.ReadAllBytes(first);
+            var originalSecond = File.ReadAllBytes(second);
+            using (File.Open(second, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var (exit, _, error) = await RunToolAsync("analyze", dir.FullName, "--perf", "--fix", "--apply");
+                Assert.Equal(1, exit);
+                Assert.Contains(second, error, StringComparison.OrdinalIgnoreCase);
+            }
+            Assert.Equal(originalFirst, File.ReadAllBytes(first));
+            Assert.Equal(originalSecond, File.ReadAllBytes(second));
+            Assert.Empty(dir.EnumerateFiles(".typed-xaml-*"));
+            var (success, _, _) = await RunToolAsync("analyze", dir.FullName, "--perf", "--fix", "--apply");
+            Assert.Equal(0, success);
+            Assert.Equal("<DataGrid EnableRowVirtualization='True' />\r\n", File.ReadAllText(first));
+            Assert.True(File.ReadAllBytes(first).AsSpan().StartsWith(Encoding.Unicode.GetPreamble()));
+            Assert.Equal("<ListBox ScrollViewer.CanContentScroll='True' />\n", File.ReadAllText(second));
         }
         finally { dir.Delete(recursive: true); }
     }

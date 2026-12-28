@@ -42,7 +42,8 @@ jobs:
   verify:
     if: inputs.recover-vsix == '' && (inputs.recover-symbols-run == '' || inputs.retry-tag-commit != '')
     runs-on: windows-latest
-    env:
+    env: &release-build
+      DOTNET_NOLOGO: 'true'
       ContinuousIntegrationBuild: 'true'
       DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false'
     outputs:
@@ -54,14 +55,9 @@ jobs:
       package-version: ${{ steps.verify.outputs.package-version }}
       consumer-receipt: ${{ steps.verify.outputs.consumer-receipt }}
       build-sdk: ${{ steps.verify.outputs.build-sdk }}
-      vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
-      tool-archive: ${{ steps.migration.outputs.tool-archive }}
-      tool-sha256: ${{ steps.migration.outputs.tool-sha256 }}
-      tooling-artifact-id: ${{ steps.tooling-artifact.outputs.artifact-id }}
-      controls-artifact-id: ${{ steps.controls-artifact.outputs.artifact-id }}
-      controls-sha256: ${{ steps.controls.outputs.sha256 }}
     steps:
-      - name: Preserve Git source line endings
+      - &preserve-lines
+        name: Preserve Git source line endings
         shell: pwsh
         run: |
           git config --global core.autocrlf false
@@ -137,9 +133,6 @@ jobs:
               }
           }
 
-      - name: Test Native MSBuild tasks
-        run: dotnet run --project tests/TypedXaml.Wpf.Build.Tests/TypedXaml.Wpf.Build.Tests.csproj
-
       - name: Build and verify the package
         id: verify
         shell: pwsh
@@ -213,7 +206,8 @@ jobs:
           $buildSdk = (Get-Content -LiteralPath (Join-Path $output 'sdk.log') -Raw).Trim()
           if ($buildSdk -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not determine the producer SDK.' }
           "package-version=$version" >> $env:GITHUB_OUTPUT
-          $receipt = $result | Select-Object Passed,PackageId,PackageVersion,PackageSHA256 | ConvertTo-Json -Compress
+          $receipt = $result | Select-Object Passed,PackageId,PackageVersion,PackageSHA256,Published,SmokeResult,ProjectSettingsContract |
+              ConvertTo-Json -Compress
           "consumer-receipt=$receipt" >> $env:GITHUB_OUTPUT
           "build-sdk=$buildSdk" >> $env:GITHUB_OUTPUT
           "archive-path=$archive" >> $env:GITHUB_OUTPUT
@@ -223,112 +217,16 @@ jobs:
           "symbols-name=$([IO.Path]::GetFileName($symbols))" >> $env:GITHUB_OUTPUT
           "symbols-sha256=$((Get-FileHash -LiteralPath $symbols).Hash)" >> $env:GITHUB_OUTPUT
 
-      - name: Check Visual Basic migration and stock WPF opt-out on SDK 8.0.100
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-vb-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-VisualBasicRetirement.ps1 -VerificationRoot $verified -OutputRoot $output
-
-      - name: Test the optional WPF controls against the verified core
-        if: inputs.include-controls
-        id: controls
+      - name: Check the core package version on NuGet
+        if: inputs.publish
         shell: pwsh
         env:
-          PACKAGE_VERSION: ${{ steps.verify.outputs.package-version }}
-          CORE_HASH: ${{ steps.verify.outputs.sha256 }}
+          VERSION: ${{ steps.verify.outputs.package-version }}
+          ARCHIVE: ${{ steps.verify.outputs.archive-path }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          # The path ends up in the DLLs. Keep the attempt number out, so a full rerun packs the same contents
-          # and recognizes a package that is already on nuget.org. Every attempt has a new runner.
-          $output = Join-Path $env:RUNNER_TEMP 'typed-xaml-controls'
-          # On a retry, overlay only the test. Both packages still build from the tag.
-          $harness = 'tests/ControlsSmoke/StateChecks.cs'
-          if ($env:TYPED_XAML_RETRY_SHA) {
-              git restore --source=$env:GITHUB_SHA --worktree -- $harness
-              if ($LASTEXITCODE -ne 0) { throw 'Could not load the corrected controls test.' }
-          }
-          try {
-              & ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $output
-          } finally {
-              if ($env:TYPED_XAML_RETRY_SHA) {
-                  git restore --source=HEAD --worktree -- $harness
-                  if ($LASTEXITCODE -ne 0) { throw 'Could not restore the tagged controls test.' }
-              }
-          }
-          $controls = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($controls.Passed -ne $true -or $controls.PackageVersion -cne $env:PACKAGE_VERSION -or
-              $controls.CoreSHA256 -ne $env:CORE_HASH -or
-              (Get-FileHash -LiteralPath $controls.PackagePath).Hash -cne $controls.PackageSHA256) {
-              throw 'The controls did not pass against the release candidate.'
-          }
-          "archive=$($controls.PackagePath)" >> $env:GITHUB_OUTPUT
-          "sha256=$($controls.PackageSHA256)" >> $env:GITHUB_OUTPUT
+          & ./eng/Publish-TypedXamlPackage.ps1 -CheckOnly -PackageId TypedXaml.Wpf -Version $env:VERSION -PackagePath $env:ARCHIVE
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.include-controls
-        id: controls-artifact
-        with:
-          name: typed-xaml-wpf-controls-${{ github.run_attempt }}
-          path: ${{ steps.controls.outputs.archive }}
-          if-no-files-found: error
-
-      - name: Test Equipment Checkout with the verified package
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-checkout-$env:GITHUB_RUN_ATTEMPT"
-          $options = @{}
-          if ('${{ inputs.include-controls }}' -eq 'true') {
-              $options.ControlsRoot = Join-Path $env:RUNNER_TEMP 'typed-xaml-controls'
-          }
-          & ./eng/Test-EquipmentCheckoutPackage.ps1 -VerificationRoot $verified -OutputRoot $output @options
-          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($result.Passed -ne $true) { throw "Equipment Checkout package smoke failed. See $output." }
-
-      - name: Test the NuGet and .NET 11 MVVM Toolkit quickstarts
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-quickstart-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot $output
-          & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot "$output-toolkit" -SdkVersion 11.0.100 -Toolkit
-
-      - name: Test stock and typed gallery examples
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-gallery-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-ExamplesGallery.ps1 -VerificationRoot $verified -OutputRoot $output
-
-      - name: Replay Native design-time XAML diagnostics
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-live-diagnostics-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeLiveResourceDiagnostics.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion 8.0.100
-          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($result.Passed -ne $true) { throw "Native design-time diagnostic replay failed. See $output." }
-          exit 0
-
-      - name: Test C# Hot Reload in a detached WPF view
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-csharp-hot-reload-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeCSharpHotReload.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion 8.0.100
-
-      - name: Test Native incremental builds and warning replay
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-build-loop-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeBuildLoop.ps1 -VerificationRoot $verified -OutputRoot $output
-          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($result.Passed -ne $true) { throw "Native incremental-build verification failed. See $output." }
-          exit 0
-
+      # These tests replay the producer's smoke files or use its installed package cache.
       - name: Test installed Native atomic publication
         shell: pwsh
         run: |
@@ -358,40 +256,10 @@ jobs:
           }
           exit 0
 
-      - name: Test shared DataTemplates with the verified package
-        shell: pwsh
-        env:
-          PACKAGE_VERSION: ${{ steps.verify.outputs.package-version }}
-          VERIFIED_SHA256: ${{ steps.verify.outputs.sha256 }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-shared-templates-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeResourceTemplates.ps1 -VerificationRoot $verified -OutputRoot $output -IncludeSharedTemplates
-          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($result.Passed -ne $true -or $result.IncludesSharedTemplates -ne $true -or
-              $result.PackageVersion -cne $env:PACKAGE_VERSION -or $result.PackageSHA256 -cne $env:VERIFIED_SHA256) {
-              throw "Shared DataTemplate verification failed for the release package. See $output."
-          }
-
-      - name: Test multi-project WPF resources
+      - name: Test Native host interruption
         shell: pwsh
         run: |
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-solution-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeSolutionResources.ps1 -VerificationRoot $verified -OutputRoot $output
-          exit 0
-
-      - name: Test Native multitarget builds, peer generation, and interruption
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $multitarget = Join-Path $env:RUNNER_TEMP "typed-xaml-multitarget-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeMultiTarget.ps1 -VerificationRoot $verified -OutputRoot $multitarget
-          $peer = Join-Path $env:RUNNER_TEMP "typed-xaml-reactiveui-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeReactiveUiPeer.ps1 -VerificationRoot $verified -OutputRoot $peer
-          $prism = Join-Path $env:RUNNER_TEMP "typed-xaml-prism-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativePrismCommand.ps1 -VerificationRoot $verified -OutputRoot $prism
           $cancellation = Join-Path $env:RUNNER_TEMP "typed-xaml-cancel-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $cancellation -Mode Cancel
           $compilerTimeout = Join-Path $env:RUNNER_TEMP "typed-xaml-compiler-timeout-$env:GITHUB_RUN_ATTEMPT"
@@ -419,91 +287,101 @@ jobs:
           }
           exit 0
 
-      - name: Test Native publication faults and C# source mapping
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: artifact
+        with:
+          name: typed-xaml-wpf-${{ github.run_attempt }}
+          path: |
+            ${{ steps.verify.outputs.archive-path }}
+            ${{ steps.verify.outputs.symbols-path }}
+          if-no-files-found: error
+
+  # All parallel jobs consume the same immutable artifact ID, including on a partial rerun.
+  verify-tooling:
+    needs: verify
+    runs-on: windows-latest
+    env: *release-build
+    outputs:
+      vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
+      tool-archive: ${{ steps.migration.outputs.tool-archive }}
+      tool-sha256: ${{ steps.migration.outputs.tool-sha256 }}
+      tooling-artifact-id: ${{ steps.tooling-artifact.outputs.artifact-id }}
+    steps:
+      - *preserve-lines
+      - &release-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - &release-sdks
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.100
+            ${{ needs.verify.outputs.build-sdk }}
+            11.0.100
+
+      - &download-core
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          path: ${{ runner.temp }}/wxsg-package-${{ github.run_attempt }}/feed
+
+      - &check-core
+        name: Check the downloaded release package
         shell: pwsh
+        env:
+          RECEIPT: ${{ needs.verify.outputs.consumer-receipt }}
+          VERSION: ${{ needs.verify.outputs.package-version }}
+          HASH: ${{ needs.verify.outputs.sha256 }}
+          BUILD_SDK: ${{ needs.verify.outputs.build-sdk }}
         run: |
-          $ErrorActionPreference = 'Stop'
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $faults = Join-Path $env:RUNNER_TEMP "typed-xaml-publication-faults-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativePublicationFaults.ps1 -ScratchRoot $env:RUNNER_TEMP -OutputRoot $faults -PackageVerificationRoot $verified
-          $mapping = Join-Path $env:RUNNER_TEMP "typed-xaml-csharp-map-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeCSharpLines.ps1 -VerificationRoot $verified -OutputRoot $mapping
-          foreach ($output in $faults, $mapping) {
-              $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-              if ($result.Passed -ne $true) { throw "Native verification failed. See $output." }
+          $receipt = $env:RECEIPT | ConvertFrom-Json -AsHashtable
+          if ($receipt.Passed -ne $true -or $receipt.PackageId -cne 'TypedXaml.Wpf' -or
+              $receipt.Published -ne $false -or $receipt.ProjectSettingsContract -cne 'TypedXaml' -or
+              $receipt.SmokeResult -cne 'Native package smoke: 12 checks passed.' -or
+              $env:BUILD_SDK -cnotmatch '^\d+\.\d+\.\d+$' -or
+              $env:VERSION -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
+              $receipt.PackageVersion -cne $env:VERSION -or $receipt.PackageSHA256 -cne $env:HASH) {
+              throw 'The consumer receipt does not match the verified package.'
           }
-          exit 0
+          $receipt.PackagePath = Join-Path $verified "feed/TypedXaml.Wpf.$env:VERSION.nupkg"
+          if ((Get-FileHash -LiteralPath $receipt.PackagePath).Hash -cne $env:HASH) {
+              throw 'The consumer received different package bytes.'
+          }
+          $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $verified 'result.json')
+          $env:BUILD_SDK | Set-Content -LiteralPath (Join-Path $verified 'sdk.log')
+          "VERIFIED_ROOT=$verified" >> $env:GITHUB_ENV
 
-      - name: Test the verified package on .NET 10 and 11
+      - &check-release-source
+        name: Check the source and SDK before packaging
         shell: pwsh
+        env:
+          BUILD_SDK: ${{ needs.verify.outputs.build-sdk }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $buildSdk = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
-          if ($buildSdk -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not determine the SDK that built the package.' }
-          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
-          foreach ($sdk in @($buildSdk, '11.0.100')) {
-              $output = Join-Path $env:RUNNER_TEMP "typed-xaml-sdk-$env:GITHUB_RUN_ATTEMPT-$sdk"
-              $singleFile = $sdk -eq $buildSdk
-              & ./eng/Test-NativeAutoDiscovery.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion $sdk -IncludePackageIsolation:($sdk -eq $buildSdk) -IncludeSingleFile:$singleFile
-              $consumer = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-              if ($consumer.Passed -ne $true -or $consumer.SdkVersion -cne $sdk -or
-                  $consumer.TargetFramework -cne "net$(([version]$sdk).Major).0-windows" -or
-                  $consumer.PackageSHA256 -cne $candidate.PackageSHA256 -or
-                  $consumer.AddedRuntimeDlls -ne 0 -or ($singleFile -and $consumer.SingleFileSmoke -ne $true)) {
-                  throw "The SDK $sdk did not verify the release archive and required smoke checks."
-              }
+          $null = & ./eng/Get-TypedXamlReleaseSources.ps1 -ExpectedRevision $env:RELEASE_SOURCE_SHA
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -cne $env:BUILD_SDK) {
+              throw "Expected the core build SDK $env:BUILD_SDK. Selected $sdk."
           }
-
-      - name: Test Native desktop signing and .NET Framework 4.8.1
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $buildSdk = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
-          $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
-          $vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio/Installer/vswhere.exe'
-          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Visual Studio vswhere.exe is missing.' }
-          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\amd64\MSBuild.exe'
-          if ($LASTEXITCODE -ne 0 -or -not $msbuild -or @($msbuild).Count -ne 1) {
-              throw 'Could not locate the installed x64 desktop MSBuild.'
-          }
-          $frameworkTools = Join-Path $programFilesX86 'Microsoft SDKs/Windows/v10.0A/bin'
-          $sn = 'NETFX 4.8.1 Tools/x64/sn.exe', 'NETFX 4.8 Tools/x64/sn.exe' |
-              ForEach-Object { Join-Path $frameworkTools $_ } |
-              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-              Select-Object -First 1
-          if (-not $sn) { throw 'Could not locate sn.exe in the .NET Framework SDK.' }
-
-          $native = Join-Path $env:RUNNER_TEMP "typed-xaml-native-desktop-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeDesktopBuild.ps1 -VerificationRoot $verified -OutputRoot $native -MSBuildPath $msbuild -StrongNameTool $sn -SdkVersion $buildSdk -IncludeToolkitPeer
-          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
-          $nativeResult = Get-Content -LiteralPath (Join-Path $native 'result.json') -Raw | ConvertFrom-Json
-          if ($nativeResult.Passed -ne $true -or $nativeResult.MSBuildRuntimeType -cne 'Full' -or
-              $nativeResult.SdkVersion -cne $buildSdk -or $nativeResult.TargetFramework -cne 'net10.0-windows' -or
-              $nativeResult.StrongNameVerified -ne $true -or $nativeResult.AddedRuntimeDlls -ne 0 -or
-              $nativeResult.ToolingRuntimeAssets -ne 0 -or $nativeResult.ToolkitPeer.Passed -ne $true -or
-              $nativeResult.PackageVersion -cne $candidate.PackageVersion -or $nativeResult.PackageSHA256 -cne $candidate.PackageSHA256) {
-              throw 'The Native desktop build did not verify the candidate package on .NET 10.'
-          }
-
-          $framework = Join-Path $env:RUNNER_TEMP "typed-xaml-net481-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeFramework.ps1 -VerificationRoot $verified -OutputRoot $framework -SdkVersion $buildSdk -MSBuildPath $msbuild
 
       - name: Test migration and package-free ejection with the release archive
         id: migration
         shell: pwsh
         env:
-          VERIFIED_ARCHIVE: ${{ steps.verify.outputs.archive-path }}
-          VERIFIED_SHA256: ${{ steps.verify.outputs.sha256 }}
+          VERIFIED_SHA256: ${{ needs.verify.outputs.sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
+          $verified = $env:VERIFIED_ROOT
           $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
           # As with the controls package, the output path must not change between attempts.
           $output = Join-Path $env:RUNNER_TEMP 'typed-xaml-migration'
           $buildSdk = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
-          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk $buildSdk -LibraryPackage $env:VERIFIED_ARCHIVE -PackageVersion $candidate.PackageVersion
+          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk $buildSdk -LibraryPackage $candidate.PackagePath -PackageVersion $candidate.PackageVersion
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true -or $result.MigratedAppRan -ne $true -or $result.EjectedAppRan -ne $true -or
               ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.5.0' -and $result.GridRulesExampleBuilt -ne $true) -or
@@ -522,7 +400,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
+          $verified = $env:VERIFIED_ROOT
           $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-visual-studio-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-VisualStudioQuickFix.ps1 -OutputRoot $output
@@ -557,22 +435,14 @@ jobs:
           }
           "path=$directory" >> $env:GITHUB_OUTPUT
 
-      - name: Check all selected NuGet versions before the first upload
+      - name: Check the CLI version on NuGet
         if: inputs.publish
         shell: pwsh
         env:
-          VERSION: ${{ steps.verify.outputs.package-version }}
-          CORE: ${{ steps.verify.outputs.archive-path }}
-          TOOL: ${{ steps.migration.outputs.tool-package }}
-          CONTROLS: ${{ steps.controls.outputs.archive }}
-          INCLUDE_CONTROLS: ${{ inputs.include-controls }}
+          VERSION: ${{ needs.verify.outputs.package-version }}
+          ARCHIVE: ${{ steps.migration.outputs.tool-package }}
         run: |
-          $check = './eng/Publish-TypedXamlPackage.ps1'
-          & $check -CheckOnly -PackageId TypedXaml.Wpf -Version $env:VERSION -PackagePath $env:CORE
-          & $check -CheckOnly -PackageId TypedXaml.Wpf.Tool -Version $env:VERSION -PackagePath $env:TOOL
-          if ($env:INCLUDE_CONTROLS -eq 'true') {
-              & $check -CheckOnly -PackageId TypedXaml.Wpf.Controls -Version $env:VERSION -PackagePath $env:CONTROLS
-          }
+          & ./eng/Publish-TypedXamlPackage.ps1 -CheckOnly -PackageId TypedXaml.Wpf.Tool -Version $env:VERSION -PackagePath $env:ARCHIVE
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: tooling-artifact
@@ -581,14 +451,290 @@ jobs:
           path: ${{ steps.stage-tooling.outputs.path }}
           if-no-files-found: error
 
+  verify-samples:
+    needs: verify
+    runs-on: windows-latest
+    env: *release-build
+    outputs:
+      controls-artifact-id: ${{ steps.controls-artifact.outputs.artifact-id }}
+      controls-sha256: ${{ steps.controls.outputs.sha256 }}
+    steps:
+      - *preserve-lines
+      - *release-checkout
+      - *release-sdks
+      - *download-core
+      - *check-core
+      - *check-release-source
+
+      - name: Test the optional WPF controls against the verified core
+        if: inputs.include-controls
+        id: controls
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
+          CORE_HASH: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verified = $env:VERIFIED_ROOT
+          # The path ends up in the DLLs. Keep the attempt number out, so a full rerun packs the same contents
+          # and recognizes a package that is already on nuget.org. Every attempt has a new runner.
+          $output = Join-Path $env:RUNNER_TEMP 'typed-xaml-controls'
+          # On a retry, overlay only the test. Both packages still build from the tag.
+          $harness = 'tests/ControlsSmoke/StateChecks.cs'
+          if ($env:TYPED_XAML_RETRY_SHA) {
+              git restore --source=$env:GITHUB_SHA --worktree -- $harness
+              if ($LASTEXITCODE -ne 0) { throw 'Could not load the corrected controls test.' }
+          }
+          try {
+              & ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $output
+          } finally {
+              if ($env:TYPED_XAML_RETRY_SHA) {
+                  git restore --source=HEAD --worktree -- $harness
+                  if ($LASTEXITCODE -ne 0) { throw 'Could not restore the tagged controls test.' }
+              }
+          }
+          $controls = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($controls.Passed -ne $true -or $controls.PackageVersion -cne $env:PACKAGE_VERSION -or
+              $controls.CoreSHA256 -ne $env:CORE_HASH -or
+              (Get-FileHash -LiteralPath $controls.PackagePath).Hash -cne $controls.PackageSHA256) {
+              throw 'The controls did not pass against the release candidate.'
+          }
+          "archive=$($controls.PackagePath)" >> $env:GITHUB_OUTPUT
+          "sha256=$($controls.PackageSHA256)" >> $env:GITHUB_OUTPUT
+
+      - name: Check the Controls version on NuGet
+        if: inputs.publish && inputs.include-controls
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.package-version }}
+          ARCHIVE: ${{ steps.controls.outputs.archive }}
+        run: |
+          & ./eng/Publish-TypedXamlPackage.ps1 -CheckOnly -PackageId TypedXaml.Wpf.Controls -Version $env:VERSION -PackagePath $env:ARCHIVE
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: artifact
+        if: inputs.include-controls
+        id: controls-artifact
         with:
-          name: typed-xaml-wpf-${{ github.run_attempt }}
-          path: |
-            ${{ steps.verify.outputs.archive-path }}
-            ${{ steps.verify.outputs.symbols-path }}
+          name: typed-xaml-wpf-controls-${{ github.run_attempt }}
+          path: ${{ steps.controls.outputs.archive }}
           if-no-files-found: error
+
+      - name: Test Equipment Checkout with the verified package
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-checkout-$env:GITHUB_RUN_ATTEMPT"
+          $options = @{}
+          if ('${{ inputs.include-controls }}' -eq 'true') {
+              $options.ControlsRoot = Join-Path $env:RUNNER_TEMP 'typed-xaml-controls'
+          }
+          & ./eng/Test-EquipmentCheckoutPackage.ps1 -VerificationRoot $verified -OutputRoot $output @options
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw "Equipment Checkout package smoke failed. See $output." }
+
+      - name: Check Visual Basic migration and stock WPF opt-out on SDK 8.0.100
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-vb-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-VisualBasicRetirement.ps1 -VerificationRoot $verified -OutputRoot $output
+
+      - name: Test the NuGet and .NET 11 MVVM Toolkit quickstarts
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-quickstart-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot $output
+          & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot "$output-toolkit" -SdkVersion 11.0.100 -Toolkit
+
+      - name: Test stock and typed gallery examples
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-gallery-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-ExamplesGallery.ps1 -VerificationRoot $verified -OutputRoot $output
+
+      - name: Replay Native design-time XAML diagnostics
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-live-diagnostics-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeLiveResourceDiagnostics.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion 8.0.100
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw "Native design-time diagnostic replay failed. See $output." }
+          exit 0
+
+      - name: Test C# Hot Reload in a detached WPF view
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-csharp-hot-reload-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeCSharpHotReload.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion 8.0.100
+
+      - name: Test Native multitarget builds and peer generation
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $multitarget = Join-Path $env:RUNNER_TEMP "typed-xaml-multitarget-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeMultiTarget.ps1 -VerificationRoot $verified -OutputRoot $multitarget
+          $peer = Join-Path $env:RUNNER_TEMP "typed-xaml-reactiveui-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeReactiveUiPeer.ps1 -VerificationRoot $verified -OutputRoot $peer
+          $prism = Join-Path $env:RUNNER_TEMP "typed-xaml-prism-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativePrismCommand.ps1 -VerificationRoot $verified -OutputRoot $prism
+
+  verify-installed:
+    needs: verify
+    runs-on: windows-latest
+    env: *release-build
+    steps:
+      - *preserve-lines
+      - *release-checkout
+      - *release-sdks
+      - *download-core
+      - *check-core
+
+      # Only the installed-package probes need a populated cache. Restore the verified
+      # archive locally instead of transferring the producer's entire packages directory.
+      - name: Restore the verified package into an isolated cache
+        shell: pwsh
+        run: |
+          . ./eng/WxsgPackage.Helpers.ps1
+          $root = $env:VERIFIED_ROOT
+          $path = Join-Path $root 'result.json'
+          $receipt = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+          $receipt.IsolatedPackages = Join-Path $root 'packages'
+          $config = Join-Path $root 'Consumer.NuGet.Config'
+          Write-WpfConsumerConfig -Path $config -Feed (Join-Path $root 'feed') -PackageId $receipt.PackageId -ExternalPackages '*'
+          $restore = @('restore', 'tests/NativePackageSmoke/NativePackageSmoke.csproj',
+              '--configfile', $config, '--packages', $receipt.IsolatedPackages, '--artifacts-path', (Join-Path $root 'restore'),
+              "-p:WxsgPackageId=$($receipt.PackageId)", "-p:WxsgPackageVersion=$($receipt.PackageVersion)", '-p:NuGetAudit=false')
+          dotnet @restore
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the release archive.' }
+          $version = $receipt.PackageVersion.ToLowerInvariant()
+          $cached = Join-Path $receipt.IsolatedPackages "typedxaml.wpf/$version/typedxaml.wpf.$version.nupkg"
+          if ((Get-FileHash -LiteralPath $cached).Hash -cne $receipt.PackageSHA256) {
+              throw 'Installed package differs from the release archive.'
+          }
+          $receipt | ConvertTo-Json | Set-Content -LiteralPath $path
+
+      - name: Test Native incremental builds and warning replay
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-build-loop-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeBuildLoop.ps1 -VerificationRoot $verified -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw "Native incremental-build verification failed. See $output." }
+          exit 0
+
+      - name: Test shared DataTemplates with the verified package
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
+          VERIFIED_SHA256: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-shared-templates-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeResourceTemplates.ps1 -VerificationRoot $verified -OutputRoot $output -IncludeSharedTemplates
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true -or $result.IncludesSharedTemplates -ne $true -or
+              $result.PackageVersion -cne $env:PACKAGE_VERSION -or $result.PackageSHA256 -cne $env:VERIFIED_SHA256) {
+              throw "Shared DataTemplate verification failed for the release package. See $output."
+          }
+
+      - name: Test multi-project WPF resources
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-solution-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeSolutionResources.ps1 -VerificationRoot $verified -OutputRoot $output
+          exit 0
+
+      - name: Test Native publication faults and C# source mapping
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verified = $env:VERIFIED_ROOT
+          $faults = Join-Path $env:RUNNER_TEMP "typed-xaml-publication-faults-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativePublicationFaults.ps1 -ScratchRoot $env:RUNNER_TEMP -OutputRoot $faults -PackageVerificationRoot $verified
+          $mapping = Join-Path $env:RUNNER_TEMP "typed-xaml-csharp-map-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeCSharpLines.ps1 -VerificationRoot $verified -OutputRoot $mapping
+          foreach ($output in $faults, $mapping) {
+              $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+              if ($result.Passed -ne $true) { throw "Native verification failed. See $output." }
+          }
+          exit 0
+
+  verify-desktop:
+    needs: verify
+    runs-on: windows-latest
+    env: *release-build
+    steps:
+      - *preserve-lines
+      - *release-checkout
+      - *release-sdks
+      - *download-core
+      - *check-core
+
+      - name: Test Native MSBuild tasks
+        run: dotnet run --project tests/TypedXaml.Wpf.Build.Tests/TypedXaml.Wpf.Build.Tests.csproj
+
+      - name: Test the verified package on .NET 10 and 11
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verified = $env:VERIFIED_ROOT
+          $buildSdk = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
+          if ($buildSdk -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not determine the SDK that built the package.' }
+          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
+          foreach ($sdk in @($buildSdk, '11.0.100')) {
+              $output = Join-Path $env:RUNNER_TEMP "typed-xaml-sdk-$env:GITHUB_RUN_ATTEMPT-$sdk"
+              $singleFile = $sdk -eq $buildSdk
+              & ./eng/Test-NativeAutoDiscovery.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion $sdk -IncludePackageIsolation:($sdk -eq $buildSdk) -IncludeSingleFile:$singleFile
+              $consumer = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+              if ($consumer.Passed -ne $true -or $consumer.SdkVersion -cne $sdk -or
+                  $consumer.TargetFramework -cne "net$(([version]$sdk).Major).0-windows" -or
+                  $consumer.PackageSHA256 -cne $candidate.PackageSHA256 -or
+                  $consumer.AddedRuntimeDlls -ne 0 -or ($singleFile -and $consumer.SingleFileSmoke -ne $true)) {
+                  throw "The SDK $sdk did not verify the release archive and required smoke checks."
+              }
+          }
+
+      - name: Test Native desktop signing and .NET Framework 4.8.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verified = $env:VERIFIED_ROOT
+          $buildSdk = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
+          $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+          $vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Visual Studio vswhere.exe is missing.' }
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+          if ($LASTEXITCODE -ne 0 -or -not $msbuild -or @($msbuild).Count -ne 1) {
+              throw 'Could not locate the installed x64 desktop MSBuild.'
+          }
+          $frameworkTools = Join-Path $programFilesX86 'Microsoft SDKs/Windows/v10.0A/bin'
+          $sn = 'NETFX 4.8.1 Tools/x64/sn.exe', 'NETFX 4.8 Tools/x64/sn.exe' |
+              ForEach-Object { Join-Path $frameworkTools $_ } |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+              Select-Object -First 1
+          if (-not $sn) { throw 'Could not locate sn.exe in the .NET Framework SDK.' }
+
+          $native = Join-Path $env:RUNNER_TEMP "typed-xaml-native-desktop-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeDesktopBuild.ps1 -VerificationRoot $verified -OutputRoot $native -MSBuildPath $msbuild -StrongNameTool $sn -SdkVersion $buildSdk -IncludeToolkitPeer
+          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
+          $nativeResult = Get-Content -LiteralPath (Join-Path $native 'result.json') -Raw | ConvertFrom-Json
+          if ($nativeResult.Passed -ne $true -or $nativeResult.MSBuildRuntimeType -cne 'Full' -or
+              $nativeResult.SdkVersion -cne $buildSdk -or $nativeResult.TargetFramework -cne 'net10.0-windows' -or
+              $nativeResult.StrongNameVerified -ne $true -or $nativeResult.AddedRuntimeDlls -ne 0 -or
+              $nativeResult.ToolingRuntimeAssets -ne 0 -or $nativeResult.ToolkitPeer.Passed -ne $true -or
+              $nativeResult.PackageVersion -cne $candidate.PackageVersion -or $nativeResult.PackageSHA256 -cne $candidate.PackageSHA256) {
+              throw 'The Native desktop build did not verify the candidate package on .NET 10.'
+          }
+
+          $framework = Join-Path $env:RUNNER_TEMP "typed-xaml-net481-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeFramework.ps1 -VerificationRoot $verified -OutputRoot $framework -SdkVersion $buildSdk -MSBuildPath $msbuild
 
   # Run against the original archive alongside reproduction and ARM64. A failure
   # here can be retried without rebuilding the full Windows verification job.
@@ -598,10 +744,6 @@ jobs:
     env:
       DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false'
     steps:
-      - name: Set isolated consumer directory
-        shell: pwsh
-        run: '"VERIFIED_ROOT=$env:RUNNER_TEMP/consumer-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_ENV'
-
       # On a retry use the preflight-approved consumer tests from the dispatch commit.
       # The package under test still comes from the verified tag artifact.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -612,29 +754,8 @@ jobs:
         with:
           dotnet-version: ${{ needs.verify.outputs.build-sdk }}
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
-          path: ${{ env.VERIFIED_ROOT }}/feed
-
-      - name: Check the downloaded release package
-        shell: pwsh
-        env:
-          RECEIPT: ${{ needs.verify.outputs.consumer-receipt }}
-          VERSION: ${{ needs.verify.outputs.package-version }}
-          HASH: ${{ needs.verify.outputs.sha256 }}
-        run: |
-          $receipt = $env:RECEIPT | ConvertFrom-Json -AsHashtable
-          if ($receipt.Passed -ne $true -or $receipt.PackageId -cne 'TypedXaml.Wpf' -or
-              $env:VERSION -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
-              $receipt.PackageVersion -cne $env:VERSION -or $receipt.PackageSHA256 -cne $env:HASH) {
-              throw 'The consumer receipt does not match the verified package.'
-          }
-          $receipt.PackagePath = Join-Path $env:VERIFIED_ROOT "feed/TypedXaml.Wpf.$env:VERSION.nupkg"
-          if ((Get-FileHash -LiteralPath $receipt.PackagePath).Hash -cne $env:HASH) {
-              throw 'The consumer received different package bytes.'
-          }
-          $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:VERIFIED_ROOT 'result.json')
+      - *download-core
+      - *check-core
 
       - name: Upgrade and roll back real WPF builds without cleaning
         shell: pwsh
@@ -647,6 +768,7 @@ jobs:
           elseif ($candidate -gt [version]'3.0.0') { $baselines += '3.0.0' }
           if ($candidate -gt [version]'3.3.0') { $baselines += '3.3.0' }
           if ($candidate -gt [version]'3.5.0') { $baselines += '3.5.0' }
+          if ($candidate -gt [version]'3.6.0') { $baselines += '3.6.0' }
           foreach ($baseline in $baselines) {
               $output = "$env:VERIFIED_ROOT-upgrade-$baseline"
               & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $env:VERIFIED_ROOT -Baseline $baseline -OutputRoot $output
@@ -757,14 +879,19 @@ jobs:
       archive: ${{ needs.verify.outputs.archive }}
       sha256: ${{ needs.verify.outputs.sha256 }}
 
+  # Every selected package has passed its own conflict check before the first sign-in.
   publish:
-    needs: [verify, consumer-compatibility, reproduce, native-package-arm64]
+    needs: [verify, verify-tooling, verify-samples, verify-installed, verify-desktop, consumer-compatibility, reproduce, native-package-arm64]
     if: >-
       !cancelled() &&
       inputs.publish &&
       inputs.recover-symbols-run == '' &&
       github.repository == 'rosapanter98/typed-xaml-wpf' &&
       needs.verify.result == 'success' &&
+      needs.verify-tooling.result == 'success' &&
+      needs.verify-samples.result == 'success' &&
+      needs.verify-installed.result == 'success' &&
+      needs.verify-desktop.result == 'success' &&
       needs.consumer-compatibility.result == 'success' &&
       needs.reproduce.result == 'success' &&
       needs.native-package-arm64.result == 'success'
@@ -827,7 +954,7 @@ jobs:
           & ./eng/Publish-TypedXamlPackage.ps1 -PackagePath (Join-Path package $env:PACKAGE_FILE) -PackageId TypedXaml.Wpf -Version $env:PACKAGE_VERSION
 
   publish-tool:
-    needs: [verify, publish]
+    needs: [verify, verify-tooling, publish]
     if: >-
       !cancelled() &&
       inputs.publish &&
@@ -844,7 +971,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify.outputs.tooling-artifact-id }}
+          artifact-ids: ${{ needs.verify-tooling.outputs.tooling-artifact-id }}
           path: tooling
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -855,8 +982,8 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
-          TOOL_FILE: ${{ needs.verify.outputs.tool-archive }}
-          TOOL_HASH: ${{ needs.verify.outputs.tool-sha256 }}
+          TOOL_FILE: ${{ needs.verify-tooling.outputs.tool-archive }}
+          TOOL_HASH: ${{ needs.verify-tooling.outputs.tool-sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $env:PACKAGE_VERSION
@@ -874,7 +1001,7 @@ jobs:
       - name: Publish the verified CLI package
         shell: pwsh
         env:
-          TOOL_FILE: ${{ needs.verify.outputs.tool-archive }}
+          TOOL_FILE: ${{ needs.verify-tooling.outputs.tool-archive }}
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
           NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
@@ -882,7 +1009,7 @@ jobs:
 
   # A separate job lets a failed controls push be rerun without publishing the CLI again.
   publish-controls:
-    needs: [verify, publish]
+    needs: [verify, verify-samples, publish]
     if: >-
       !cancelled() &&
       inputs.publish &&
@@ -900,7 +1027,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify.outputs.controls-artifact-id }}
+          artifact-ids: ${{ needs.verify-samples.outputs.controls-artifact-id }}
           path: controls
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -911,7 +1038,7 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
-          CONTROLS_HASH: ${{ needs.verify.outputs.controls-sha256 }}
+          CONTROLS_HASH: ${{ needs.verify-samples.outputs.controls-sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $env:PACKAGE_VERSION
@@ -1126,7 +1253,7 @@ jobs:
           exit $LASTEXITCODE
 
   release-assets:
-    needs: [verify, publish-tool, publish-controls, publish-symbols]
+    needs: [verify, verify-tooling, publish-tool, publish-controls, publish-symbols]
     if: >-
       !cancelled() &&
       inputs.publish &&
@@ -1149,7 +1276,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify.outputs.tooling-artifact-id }}
+          artifact-ids: ${{ needs.verify-tooling.outputs.tooling-artifact-id }}
           path: tooling
 
       - name: Attach the verified archives to the GitHub Release
@@ -1159,13 +1286,13 @@ jobs:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
           PACKAGE_HASH: ${{ needs.verify.outputs.sha256 }}
           SYMBOLS_HASH: ${{ needs.verify.outputs.symbols-sha256 }}
-          VSIX_HASH: ${{ needs.verify.outputs.vsix-sha256 }}
+          VSIX_HASH: ${{ needs.verify-tooling.outputs.vsix-sha256 }}
         run: |
           & ./eng/Publish-TypedXamlReleaseAssets.ps1 -Version $env:PACKAGE_VERSION -PackageDirectory package -PackageHash $env:PACKAGE_HASH -SymbolsHash $env:SYMBOLS_HASH -ToolingDirectory tooling -VsixHash $env:VSIX_HASH
 
   publish-vsix:
     # The VSIX manifest uses the stable channel. Never advertise a NuGet preview as a stable extension.
-    needs: [verify, release-assets]
+    needs: [verify, verify-tooling, release-assets]
     if: >-
       !cancelled() &&
       github.repository == 'rosapanter98/typed-xaml-wpf' &&
@@ -1188,7 +1315,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.recover-vsix == ''
         with:
-          artifact-ids: ${{ needs.verify.outputs.tooling-artifact-id }}
+          artifact-ids: ${{ needs.verify-tooling.outputs.tooling-artifact-id }}
           path: tooling
 
       - name: Download the pinned VSIX from a published stable release
@@ -1228,7 +1355,7 @@ jobs:
         env:
           PACKAGE_VERSION: ${{ steps.recovery.outputs.version || needs.verify.outputs.package-version }}
           RECOVERY_HASH: ${{ steps.recovery.outputs.sha256 }}
-          VSIX_HASH: ${{ steps.recovery.outputs.sha256 || needs.verify.outputs.vsix-sha256 }}
+          VSIX_HASH: ${{ steps.recovery.outputs.sha256 || needs.verify-tooling.outputs.vsix-sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:PACKAGE_VERSION -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Publish only a stable extension.' }

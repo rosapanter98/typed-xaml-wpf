@@ -1637,6 +1637,12 @@ public sealed partial class DirectBindingTests
         using System.Threading;
         namespace NativePrepareFixture;
         public enum ExprRowState { Open, Closed }
+        // A synthetic "pricing == null" is ambiguous with the record's own equality.
+        public sealed record ExprPricing(string Code, ExprCustomer Partner)
+        {
+            public static bool operator ==(ExprPricing? pricing, string? code) => pricing?.Code == code;
+            public static bool operator !=(ExprPricing? pricing, string? code) => !(pricing == code);
+        }
         public sealed class ExprCustomer : INotifyPropertyChanged
         {
             private decimal discount;
@@ -1680,6 +1686,7 @@ public sealed partial class DirectBindingTests
             public int Quantity { get => quantity; set { quantity = value; Raise(nameof(Quantity)); } }
             public ExprRowState Status { get => status; set { status = value; Raise(nameof(Status)); } }
             public ExprCustomer? Customer { get => customer; set { customer = value; Raise(nameof(Customer)); } }
+            public ExprPricing? Pricing { get; } = new("base", new ExprCustomer(0.5m));
 
             private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
         }
@@ -1855,6 +1862,77 @@ public sealed partial class DirectBindingTests
     }
 
     [Fact]
+    public void Direct_DataGrid_expression_copy_honors_WPF_cell_clipboard_handlers_and_custom_bindings()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
+                <Column Bind="{= Price * Quantity}" Format="N2" />
+                <Column Bind="{= Customer.Discount * Price}" Format="N2" />
+                <Column Bind="{= Price * Quantity}" Format="N2" ClipboardContentBinding="{Binding FirstName}" />
+            </DataGrid>
+            """, dataType: "local:ExprOrderVm", extraSource: ExpressionColumnModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+
+        fixture.AssertSuccess(4);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var modelType = asm.GetType("NativePrepareFixture.ExprOrderVm", true)!;
+            dynamic vm = Activator.CreateInstance(modelType)!;
+            // Populate enough separate rows for a copy without a realized cell.
+            for (var i = 0; i < 64; i++)
+            {
+                dynamic extra = Activator.CreateInstance(modelType)!;
+                vm.Rows.Add(extra.Rows[0]);
+            }
+            var last = (int)vm.Rows.Count - 1;
+            vm.Rows[last].Price = 400m;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            using var host = new HwndSource(new HwndSourceParameters("DirectExprClipboardHost")
+            {
+                WindowStyle = 0, Width = 600, Height = 200
+            });
+            host.RootVisual = view;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+            void CheckCopy(DataGridColumn column, object row, object expected)
+            {
+                var calls = 0;
+                void Redact(object? sender, DataGridCellClipboardEventArgs args)
+                {
+                    calls++;
+                    Assert.Same(row, args.Item);
+                    Assert.Same(column, args.Column);
+                    Assert.Equal(expected, args.Content);
+                    args.Content = "redacted";
+                }
+                column.CopyingCellClipboardContent += Redact;
+                Assert.Equal("redacted", column.OnCopyingCellClipboardContent(row));
+                Assert.Equal(1, calls);
+                column.CopyingCellClipboardContent -= Redact;
+                Assert.Equal(expected, column.OnCopyingCellClipboardContent(row));
+            }
+
+            object first = vm.Rows[0];
+            var total = grid.Columns[0];
+            CheckCopy(total, first, "502.00");
+            grid.Language = XmlLanguage.GetLanguage("de-DE");
+            CheckCopy(total, first, "502,00");
+            Assert.Null(grid.ItemContainerGenerator.ContainerFromIndex(last));
+            CheckCopy(total, (object)vm.Rows[last], "1.600,00");
+            CheckCopy(grid.Columns[1], (object)vm.Rows[1], "");
+            CheckCopy(grid.Columns[2], first, "Ada");
+            var custom = new Binding("Quantity");
+            total.ClipboardContentBinding = custom;
+            Assert.Same(custom, total.ClipboardContentBinding);
+            CheckCopy(total, first, 4);
+            total.ClipboardContentBinding = null;
+            CheckCopy(total, first, "502,00");
+        });
+    }
+
+    [Fact]
     public void Direct_DataGrid_expression_columns_emit_csharp73_and_csharp9_compatible_code_without_control_instantiation()
     {
         var fixture = NativeTestSchema.Prepare("""
@@ -1864,11 +1942,12 @@ public sealed partial class DirectBindingTests
                 <Column Header="Formatted" Bind="{= $'{FirstName}: {Price:N2}'}" />
                 <Column Header="State" Bind="{= Status == ExprRowState.Closed ? 'Done' : 'Open'}" />
                 <Column Header="Discounted" Bind="{= Customer.Discount * Price}" Format="N2" />
+                <Column Header="Partner" Bind="{= Pricing.Partner.Discount * Price}" Format="N2" />
             </DataGrid>
             """, dataType: "local:ExprOrderVm", extraSource: ExpressionColumnModel,
             implicitProperties: true, implicitExtensions: true, directBindings: true);
 
-        fixture.AssertSuccess(6);
+        fixture.AssertSuccess(7);
         Assert.DoesNotContain("new global::System.Windows.Controls", fixture.Result.GeneratedSource, StringComparison.Ordinal);
 
         var references = fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference());

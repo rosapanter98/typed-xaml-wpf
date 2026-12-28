@@ -1918,6 +1918,105 @@ public sealed class DirectDataTriggerTests
     }
 
     [Fact]
+    public void Expression_triggers_track_notifying_leaves_through_reference_and_struct_properties()
+    {
+        const string model = ExpressionModelSource + """
+
+            public readonly record struct Route(AddressInfo? Address);
+            public sealed record Destination(Route Primary, Route? Backup);
+            public sealed class Shipment
+            {
+                public Destination? Destination { get; set; } =
+                    new(new Route(new AddressInfo("10001")), new Route(new AddressInfo("94107")));
+            }
+            """;
+        const string body = """
+            <ItemsControl x:Name="List">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:Shipment}">
+                        <TextBlock x:Name="Label" />
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{= Destination?.Primary.Address?.Zip == '10001'}" Value="True">
+                                <Setter TargetName="Label" Property="FontWeight" Value="Bold" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{= Destination?.Backup?.Address?.Zip == '94107'}" Value="True">
+                                <Setter TargetName="Label" Property="FontStyle" Value="Italic" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """;
+        var fixture = NativeTestSchema.Prepare(body, extraSource: model, implicitProperties: true,
+            implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(2);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var type = asm.GetType("NativePrepareFixture.Shipment", true)!;
+            dynamic row = Activator.CreateInstance(type)!;
+            dynamic primary = row.Destination.Primary.Address;
+            dynamic backup = row.Destination.Backup.Address;
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = row, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("Label", presenter);
+            Assert.Equal(FontWeights.Bold, label.FontWeight);
+            Assert.Equal(FontStyles.Italic, label.FontStyle);
+
+            primary.Zip = "02110";
+            Task.Run(() => { backup.Zip = "10001"; }).GetAwaiter().GetResult();
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(FontWeights.Normal, label.FontWeight);
+            Assert.Equal(FontStyles.Normal, label.FontStyle);
+
+            primary.Zip = "10001";
+            Assert.Equal(FontWeights.Bold, label.FontWeight);
+            dynamic empty = Activator.CreateInstance(type)!;
+            empty.Destination = null;
+            presenter.Content = empty;
+            presenter.ApplyTemplate();
+            Assert.Equal(FontWeights.Normal, label.FontWeight);
+            Assert.Equal(0, (int)primary.SubscriberCount);
+            Assert.Equal(0, (int)backup.SubscriberCount);
+        });
+    }
+
+    [Fact]
+    public void Expression_trigger_subscription_checks_do_not_bind_user_defined_equality_operators()
+    {
+        const string model = ExpressionModelSource + """
+
+            // The record also defines Recipient != Recipient, so recipient != null is ambiguous.
+            public sealed record Recipient(string Name, AddressInfo Address) : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                public static bool operator ==(Recipient? recipient, string? name) => recipient?.Name == name;
+                public static bool operator !=(Recipient? recipient, string? name) => recipient?.Name != name;
+            }
+            public sealed record Order(Recipient? Recipient);
+            """;
+        var fixture = NativeTestSchema.Prepare("""
+            <ItemsControl>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:Order}">
+                        <TextBlock x:Name="Label" />
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{= Recipient?.Address.Zip == '10001'}" Value="True">
+                                <Setter TargetName="Label" Property="FontWeight" Value="Bold" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """, extraSource: model, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(1);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+    }
+
+    [Fact]
     public void MultiDataTrigger_combines_path_and_expression_syntaxes_including_Bind_equals()
     {
         const string body = """

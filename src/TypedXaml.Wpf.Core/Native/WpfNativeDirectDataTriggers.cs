@@ -862,7 +862,7 @@ internal sealed class WpfNativeDirectDataTriggers
                 var parentVar = "parent" + idx;
                 sb.Append(indent).Append("    var ").Append(parentVar).Append(" = state.GetHopOwner(")
                     .Append(hop.ParentHop.ToString(CultureInfo.InvariantCulture)).Append(") as ").Append(parentType).AppendLine(";");
-                sb.Append(indent).Append("    if (").Append(parentVar).AppendLine(" != null)");
+                sb.Append(indent).Append("    if (!(").Append(parentVar).AppendLine(" is null))");
                 sb.Append(indent).AppendLine("    {");
                 sb.Append(indent).AppendLine("        try");
                 sb.Append(indent).AppendLine("        {");
@@ -884,15 +884,15 @@ internal sealed class WpfNativeDirectDataTriggers
     private static string EmitHopAccess(string parentVar, ImmutableArray<IPropertySymbol> steps)
     {
         var sb = new StringBuilder(parentVar);
-        var liftedNull = false;
         for (var i = 0; i < steps.Length; i++)
         {
             if (i > 0)
             {
+                // An earlier ?. already short-circuits the rest of this chain. A
+                // struct receiver still needs ordinary access, e.g. route?.Point.X.
                 var prevType = steps[i - 1].Type;
-                var nullablePrev = liftedNull || !prevType.IsValueType ||
+                var nullablePrev = !prevType.IsValueType ||
                     prevType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
-                if (nullablePrev) liftedNull = true;
                 sb.Append(nullablePrev ? "?." : ".");
             }
             else

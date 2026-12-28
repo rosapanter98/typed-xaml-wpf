@@ -652,18 +652,45 @@ internal sealed partial class WpfNativeMarkupRewriter
 
         var clipboardOverride = !hasExpressions ? "" : """
 
-                public override object OnCopyingCellClipboardContent(object item)
+                // Let WPF raise CopyingCellClipboardContent and honor replacements made
+                // by application handlers. Only supply the default expression text.
+                private global::System.Windows.Data.Binding expressionClipboard;
+
+                public override global::System.Windows.Data.BindingBase ClipboardContentBinding
                 {
-                    if (DirectSlot >= 0 && IsExpressionSlot(DirectSlot) &&
-                        global::System.Object.ReferenceEquals(ClipboardContentBinding, Binding))
+                    get
                     {
-                        var lang = DataGridOwner != null ? DataGridOwner.Language : null;
+                        var binding = base.ClipboardContentBinding;
+                        if (DirectSlot < 0 || !IsExpressionSlot(DirectSlot) ||
+                            !global::System.Object.ReferenceEquals(binding, Binding))
+                            return binding;
+                        // WPF's temporary clipboard target for an unrealized row does
+                        // not inherit the grid's language. Recreate the sealed binding
+                        // when the grid's specific culture changes.
                         var culture = UsesCulture(DirectSlot)
-                            ? (lang != null ? lang.GetSpecificCulture() : global::System.Globalization.CultureInfo.InvariantCulture)
+                            ? DataGridOwner?.Language?.GetSpecificCulture() ?? global::System.Globalization.CultureInfo.InvariantCulture
                             : null;
-                        return ReadText(null, DirectSlot, item, culture, 0);
+                        if (expressionClipboard == null ||
+                            !global::System.Object.ReferenceEquals(expressionClipboard.ConverterCulture, culture))
+                            expressionClipboard = new global::System.Windows.Data.Binding(".")
+                            {
+                                Mode = global::System.Windows.Data.BindingMode.OneWay,
+                                ConverterCulture = culture,
+                                Converter = new ExpressionClipboardConverter(DirectSlot)
+                            };
+                        return expressionClipboard;
                     }
-                    return base.OnCopyingCellClipboardContent(item);
+                    set { base.ClipboardContentBinding = value; }
+                }
+
+                private sealed class ExpressionClipboardConverter : global::System.Windows.Data.IValueConverter
+                {
+                    private readonly int slot;
+                    internal ExpressionClipboardConverter(int slot) { this.slot = slot; }
+                    public object Convert(object value, global::System.Type targetType, object parameter,
+                        global::System.Globalization.CultureInfo culture) => ReadText(null, slot, value, culture, 0);
+                    public object ConvertBack(object value, global::System.Type targetType, object parameter,
+                        global::System.Globalization.CultureInfo culture) => global::System.Windows.Data.Binding.DoNothing;
                 }
             """;
 
@@ -1218,8 +1245,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                 readCases.AppendLine("                        resolved++;");
             }
 
+            // Synthetic receiver guards must never invoke the model's equality operators.
             validExprs[i] = prefix.IsReferenceType
-                ? local + " != null"
+                ? "!(" + local + " is null)"
                 : prefix.IsNullableValue
                     ? local + ".HasValue"
                     : parentValid;
@@ -1229,7 +1257,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         {
             if (prefixes[i].RequireNonNull)
                 readCases.Append("                        if (__o").Append(i.ToString(CultureInfo.InvariantCulture))
-                    .AppendLine(" == null) return string.Empty;");
+                    .AppendLine(" is null) return string.Empty;");
         }
 
         readCases.Append("                        var v = (").Append(col.ExpressionCode).AppendLine(");");

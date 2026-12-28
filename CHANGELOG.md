@@ -7,21 +7,28 @@ shows how to enable the new checks and measure the direct binding engine.
 
 ### DataGrid and templates
 
-- Direct display cells can follow `Customer.Name` through changes to either
-  object. A null customer clears the display and blocks editing until a
-  receiver exists. A UI-thread change to `Name` reuses the current customer.
-  Recycling switches subscriptions even when the displayed text stays
-  the same. Replacing the column binding in code switches display and
-  editing to that binding.
+- Enable `TypedXamlDirectBindings` to display `Customer.Name` through
+  generated accessors. Replacing the customer or changing its name updates
+  the cell. A missing customer clears the cell and blocks editing. Recycling
+  switches subscriptions even when two customers share a name. Replacing
+  the column's binding in code switches display and editing to that binding.
+- Read-only expression columns such as
+  `<Column Bind="{= Price * Quantity}" Format="N2" />` can evaluate directly
+  for display. They also support interpolation and nested properties such as
+  `Customer.Discount * Price`. The grid still calls the application's
+  `CopyingCellClipboardContent` handlers.
 - On modern .NET, repeated numeric notifications can reuse the previous
   display string. Direct cells also avoid boxing named enum values when
   the enum has no flags or aliases.
 - Direct `DataTrigger` and `MultiDataTrigger` conditions work in inline styles
-  and in `DataTemplate.Triggers` with named targets. Generated C# evaluates
-  the conditions. WPF property triggers apply the original setters and
-  restore the active value when the application clears a local binding.
-  A change to one condition no longer rereads unrelated properties.
-  Replacing or sharing an inline style moves its trigger listeners with it.
+  and in `DataTemplate.Triggers` with named targets, supporting both simple
+  paths and compiled `{= ...}` / `{Bind = ...}` expressions (including
+  comparisons, enum checks, multi-property expressions, and dotted hops such as
+  `Customer.Balance > 0`). Generated C# evaluates the conditions. WPF property
+  triggers apply the original setters and restore the active value when the
+  application clears a local binding. A change to one condition no longer
+  rereads unrelated properties. Replacing or sharing an inline style moves its
+  trigger listeners with it.
 - Use `tx:Match` and `tx:When` for typed branches, including checks for
   unreachable cases. Pass literals, enum members, named arguments and
   nested properties to `{Call ...}`.
@@ -44,9 +51,13 @@ rows 51 times allocated 76.6 KiB on the UI thread, down from 190.2 KiB.
 - `dotnet typed-xaml analyze --perf` checks virtualization, resources and
   template binding costs. It resolves scoped item panels and inherited
   styles, checks grid row virtualization and recognizes `PriorityBinding`.
-- Visual Studio offers localization completions and typo fixes, follows
-  nested column paths and trigger conditions, and checks the compiler
-  version before offering new syntax.
+  Add `--fix` to [preview edits](docs/Migration.md#analyze-performance-and-allocations)
+  to local virtualization settings and simple paths in typed templates.
+  Review the preview before adding `--apply`.
+- Visual Studio offers localization completions and typo fixes (`TX0243`).
+  A Quick Action can copy a missing theme resource from another dictionary
+  in the group (`TX0242`). The editor follows nested column paths and trigger
+  conditions and checks the compiler version before offering new syntax.
 - The XAML editor can publish highlighting and diagnostics together when
   both are ready. A pending edit can also pick up a workspace notification
   without restarting the delay. Changes to project references and linked

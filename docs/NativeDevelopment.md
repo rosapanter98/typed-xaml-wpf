@@ -803,10 +803,11 @@ expected design data, diagnostics, and a hash-verified preview for all four
 cases. The receipt separates the loaded-view observations from the previews
 so a capture failure still leaves usable diagnostics.
 
-To run the editor and Designer checks manually, select **Windows CI**
-and choose `2026` for `live-editor`. The default, `skip`, leaves the IDE
-closed. The job uses the package and VSIX from that run and uploads
-the test results and captures.
+To run the editor and Designer checks manually, select **Windows CI** and
+choose `both` for `live-editor`. Visual Studio 2022 and 2026 test the same
+package and VSIX on separate runners. Each job uploads its results and
+captures. Choose `2026` to test just that version. The default, `skip`,
+leaves the IDE closed.
 
 For earlier IDEs, choose `2022` for the installed Visual Studio 2022
 with a .NET 8 WPF fixture, or `2022-17.8` to install Visual Studio 2022
@@ -832,12 +833,9 @@ still pending. For a pixel check, use a connected Windows desktop and
 verify that the stock WPF control renders first. A successful window capture can
 still return an entirely black image.
 
-To exercise the live Visual Studio editor and Designer, dispatch **Windows CI**
-on the candidate ref with `live-editor=2026`. This also runs the navigation
-and ordinary binding Quick Action checks against the archives built by that
-workflow. The default is `skip`. The NuGet workflow runs the headless editor
-checks and VSIX build independently. A successful publication says nothing
-about a live IDE run.
+The Visual Studio 2026 job also tests navigation and the ordinary binding
+Quick Action. The NuGet workflow builds the VSIX and runs headless editor
+checks independently. Check the live IDE results in **Windows CI**.
 
 ## Verify JetBrains XAML inspections
 
@@ -1367,7 +1365,7 @@ run the second command separately on the same commit.
 
 ```powershell
 gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f publish=false
-gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f live-editor=2026
+gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f live-editor=both
 ```
 
 The workflow builds and tests the selected commit and its pinned compiler
@@ -1376,7 +1374,7 @@ with Git line endings. It produces the package and symbols for review.
 For 3.6.0, rehearse the stable version on the integrated commit with
 `publish=false` and `publish-vsix=false`. The consumer job runs in parallel
 with reproduction and ARM64 verification. It checks the exact package hash,
-upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0 and 3.3.0 and rolls back
+upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0 and 3.5.0 and rolls back
 each time without clearing `bin` or `obj`. It also checks 34 consecutive
 Toolkit edits across compiler retirement. These checks block publication.
 A publishing run checks all selected NuGet IDs for conflicting contents
@@ -1410,7 +1408,7 @@ without the package and starts with the expected binding behavior. The Windows
 job also builds the Quick Actions VSIX, checks its manifest version against the
 verified package, and runs the headless workspace and design-time MSBuild checks.
 Download the tool package and development VSIX from
-the workflow's `typed-xaml-wpf-tooling` artifact. See [migration and ejection](Migration.md).
+the workflow's `typed-xaml-wpf-tooling-<attempt>` artifact. See [migration and ejection](Migration.md).
 
 Use a tag matching `Directory.Build.props` on `main` for stable versions.
 Prerelease tags may also point to a commit on `v3`. Set `$releaseTag` to

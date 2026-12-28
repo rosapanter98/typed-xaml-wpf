@@ -7,10 +7,14 @@ Visual Studio editor support for [TypedXaml.Wpf](https://rosapanter98.github.io/
 ## What's new in 3.6.0
 
 Use IntelliSense to find localization keys from `tx:LocSource`, or use a
-Quick Action to correct a misspelled key reported by `TX0243`. Quick Info
-and Go to Definition follow the individual members of a dotted column path
-and the properties in `MultiDataTrigger` conditions. The editor checks the
-project's compiler version before offering 3.6 features.
+Quick Action to correct a misspelled key reported by `TX0243`. On a
+`ResourceDictionary` with `tx:ThemeGroup`, press `Ctrl+.` to see whether
+Visual Studio can copy a missing resource (`TX0242`) from a peer dictionary.
+The loaded target frameworks must agree on the edit.
+Quick Info and Go to Definition follow the individual
+members of a dotted column path and the properties in `MultiDataTrigger`
+conditions. The editor checks the project's compiler version before offering
+3.6 features.
 
 ## What's new in 3.5.0
 
@@ -32,7 +36,7 @@ identifies direct bindings and explains when WPF handles a binding.
 - **Go to Definition & Rename** between typed XAML bindings (`{tx:Bind ...}`, `{= ...}`) and C# ViewModel members
 - **IntelliSense & QuickInfo** for typed `DataType` scopes, inline state setters (`Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*`), `<tx:Case Is="...">` enum values, attached properties (`MenuItem.Shortcut`, `WrapPanel.Spacing`, responsive forms), and generated control parts
 - **Syntax coloring** with depth-aware nested `{ }` braces and customizable `Typed XAML binding options` (`Debounce`, `Mode`, `When`, etc.)
-- **Live diagnostics & Quick Actions** to fix typos, add `tx:Scope.DataType`, insert missing template parts, and convert stock `{Binding}` to `{tx:Bind}`
+- **Live diagnostics & Quick Actions** to fix typos, add `tx:Scope.DataType`, insert missing template parts or `tx:ThemeGroup` resources (`TX0242`), and convert stock `{Binding}` to `{tx:Bind}`
 - **Use the NuGet package** with `dotnet add package TypedXaml.Wpf`
 
 ## Links

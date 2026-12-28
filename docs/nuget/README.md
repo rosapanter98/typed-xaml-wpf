@@ -95,12 +95,12 @@ accepts the quoted `tx:Expression` spelling used above.
 
 ## What's new in 3.6.0
 
-- **[Direct cells and triggers](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36)** support `<Column Bind="Customer.Name" />`, inline style triggers and named `DataTemplate.Triggers` with one or more conditions. Enable `TypedXamlDirectBindings` to try the generated accessors. WPF handles setter precedence.
+- **[Direct cells and triggers](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36)** support nested paths, read-only expressions such as `<Column Bind="{= Price * Quantity}" Format="N2" />`, inline style triggers and named targets in `DataTemplate.Triggers`. Enable `TypedXamlDirectBindings` to try the generated accessors. WPF handles setter precedence.
 - **[Type matching](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/ControlFlow.md#match-on-a-runtime-type)** uses `<tx:Match Value="{Bind Page}">` with typed `tx:When` branches and an optional `tx:Default`.
 - **[Theme checks](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup)** compare explicit keys, implicit styles and typed data templates in dictionaries sharing a `tx:ThemeGroup` (`TX0242`).
 - **[Localization](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md#localize-strings-with-txlocsource-and-txloc)** validates `{Loc SaveButton}` against `tx:LocSource` (`TX0243`). Enable `TypedXamlCheckTranslations` to warn when an existing satellite is missing a neutral string key (`TX0244`).
 - **Parameterized calls** accept literals, enum members, named arguments and nested properties in commands, events and shortcuts. For example, use `{Call Export('csv', true)}`.
-- **[Performance analysis](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md#analyze-performance-and-allocations)** flags potential costs in XAML before a build. Run `dotnet typed-xaml analyze MyApp.sln --perf --json`.
+- **[Performance analysis](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md#analyze-performance-and-allocations)** flags potential costs in XAML before a build. Run `dotnet typed-xaml analyze MyApp.sln --perf --json`. Add `--fix` to preview suggested edits.
 
 ## What's new in 3.5.0
 

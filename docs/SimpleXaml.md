@@ -2450,10 +2450,36 @@ Declare `AccentBrush` in a resource dictionary in scope.
 Use the same form in `DataTemplate.Triggers` and `ControlTemplate.Triggers`.
 The Native build also accepts `When="{= HasSelection &amp;&amp; !IsBusy}"`
 as shorthand. The plain `When` attribute works with the stock editor schema.
-When `TypedXamlDirectBindings` is enabled, the compiler can [evaluate simple
-`DataTrigger` and `MultiDataTrigger` conditions](Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36)
-in an inline style or directly on a data template with named targets.
-WPF still applies the setters.
+When `TypedXamlDirectBindings` is enabled, the compiler can
+[evaluate path and `{= ...}` expression conditions in `DataTrigger` and `MultiDataTrigger`](Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36)—including
+dotted hops such as `{= Customer.Balance > 0}`—in an inline `Style.Triggers` or
+directly in `DataTemplate.Triggers` with named targets. WPF still applies the
+setters.
+
+~~~xml
+<DataTemplate DataType="{x:Type vm:InvoiceRow}">
+    <TextBlock x:Name="AmountText" Text="{Bind Amount, StringFormat=N2}">
+        <TextBlock.Style>
+            <Style TargetType="TextBlock">
+                <Style.Triggers>
+                    <DataTrigger Binding="{= Amount > 100}" Value="True">
+                        <Setter Property="Foreground" Value="Red" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </TextBlock.Style>
+    </TextBlock>
+    <DataTemplate.Triggers>
+        <MultiDataTrigger>
+            <MultiDataTrigger.Conditions>
+                <Condition Binding="{Bind IsOverdue}" Value="True" />
+                <Condition Binding="{= Customer.Balance > 0}" Value="True" />
+            </MultiDataTrigger.Conditions>
+            <Setter TargetName="AmountText" Property="FontWeight" Value="Bold" />
+        </MultiDataTrigger>
+    </DataTemplate.Triggers>
+</DataTemplate>
+~~~
 
 ### Show a different template for each state
 

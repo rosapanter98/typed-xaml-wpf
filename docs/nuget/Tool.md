@@ -14,6 +14,8 @@ dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json
 dotnet typed-xaml analyze .\MyApp.sln --perf
 dotnet typed-xaml analyze .\MyApp.sln --perf --json
+dotnet typed-xaml analyze .\MyApp.sln --perf --fix
+dotnet typed-xaml analyze .\MyApp.sln --perf --fix --apply
 dotnet typed-xaml migrate .\MyApp.csproj
 dotnet typed-xaml fix .\MyApp.csproj --json
 ~~~
@@ -28,6 +30,12 @@ read-only code-behind `DataContext` inference). Pass `--summary`, `--broken-only
 
 Run `analyze --perf` with a project, solution, folder or XAML file for a static
 review without building the app. Add `--json` for findings by file and rule.
+Add `--fix` to preview changes to disabled virtualization settings on
+`ListBox`, `ListView` and `DataGrid` (`PERF001`) and simple path bindings
+in typed data templates (`PERF005`). Plain `ItemsControl` findings require
+manual review. Converting bindings requires a project that compiles Typed
+XAML. With `--fix --json`, the report includes a `fixes` array. Review the
+preview, add `--apply` to write the changes, then build and test the views.
 
 - `PERF001` checks list and grid virtualization. It follows `ItemsPanel` references
   through visible dictionaries in the same file, including inline merges.

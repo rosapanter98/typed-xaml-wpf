@@ -10,6 +10,8 @@ dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json
 dotnet typed-xaml analyze .\MyApp.sln --perf
 dotnet typed-xaml analyze .\MyApp.sln --perf --json
+dotnet typed-xaml analyze .\MyApp.sln --perf --fix
+dotnet typed-xaml analyze .\MyApp.sln --perf --fix --apply
 dotnet typed-xaml doctor .\MyApp.sln
 dotnet typed-xaml doctor .\MyApp.sln --json
 ~~~
@@ -299,6 +301,9 @@ MSBuild build:
 dotnet typed-xaml analyze .\MyApp.sln --perf
 dotnet typed-xaml analyze .\MyApp.csproj --perf --json
 dotnet typed-xaml analyze .\Views\Orders.xaml --perf
+dotnet typed-xaml analyze .\MyApp.sln --perf --fix
+dotnet typed-xaml analyze .\MyApp.sln --perf --fix --apply
+dotnet typed-xaml analyze .\MyApp.sln --perf --fix --json
 ~~~
 
 The target can be a `.csproj`, `.sln`, `.slnx`, a single `.xaml` file, or a
@@ -324,12 +329,38 @@ even when declared later. Local entries override merged dictionaries, and later
 merges override earlier ones. If an external dictionary could supply the panel,
 the analyzer leaves that reference unclassified.
 
+Pass `--fix` to preview edits for `PERF001` and `PERF005`. Review the changes
+before adding `--apply` to write them. The analyzer reports more cases than
+it can fix automatically.
+
+- **`PERF001`** can change a local virtualization setting from `False` to
+  `True` on a `ListBox`, `ListView` or `DataGrid`. For example, it can restore
+  `EnableRowVirtualization="True"` on a grid. It leaves plain `ItemsControl`,
+  custom panels and shared styles for manual review. Check that the new
+  scrolling behavior fits your UI.
+- **`PERF005`** can replace a simple path such as `{Binding Customer.Name}`
+  with a typed binding in an explicitly typed `DataTemplate` or
+  `HierarchicalDataTemplate`. It looks for existing Typed XAML usage
+  and handles selected display properties such as `TextBlock.Text`,
+  `Image.Source` and `ListBox.ItemsSource`. It skips editors, changes of
+  data context, explicit sources and converters. Use this conversion in
+  projects that compile Typed XAML.
+
+Applying fixes preserves the file encoding, byte order mark and line
+endings. Build the project and exercise the changed views afterward. The
+static scan cannot verify property types or change notifications.
+
 Pass `--json` for machine-readable output (`schemaVersion: 1`, `mode: "perf"`),
 containing `input`, `summary` (`projectsScanned`, `xamlFilesScanned`,
 `filesWithFindings`, `totalFindings`, `bySeverity`, `byRule`), per-file
 `files` summaries, and `findings` (`ruleId`, `severity`, `project`, `file`,
-`line`, `column`, `message`, `suggestion`). Exit code is `0` on success (even
-with findings), `1` on I/O or XML errors, and `2` on invalid arguments.
+`line`, `column`, `message`, `suggestion`). When `--fix` is passed, the JSON
+object also includes a `fixes` array (`ruleId`, `filePath`, `line`, `column`,
+`before`, `after`, `applied`). Omitting `--fix` preserves the original JSON
+shape without `fixes`. A scan can finish with exit code `0` and report
+warnings for files it could not read or parse. If there are such warnings,
+`--fix --apply` exits with code `1` before writing changes. Invalid arguments
+return `2`.
 
 ## Install the CLI and Visual Studio extension
 
@@ -345,7 +376,7 @@ or download and open `TypedXaml.Wpf.VisualStudio.vsix` from the matching
 
 ### Install the tool from a workflow build
 
-Download and extract the matching `typed-xaml-wpf-tooling` artifact from a
+Download and extract the matching `typed-xaml-wpf-tooling-<attempt>` artifact from a
 successful release verification run. Use the version from the downloaded
 `TypedXaml.Wpf.Tool` package and set `$artifactDirectory` to the extracted directory.
 

@@ -55,9 +55,9 @@ targets and increasing version numbers. The manifest targets Visual Studio
 17.8 through 18.x on x64 and Arm64. Test installation and upgrade on the
 intended hosts separately.
 
-The release workflow attaches the VSIX to GitHub releases. A Marketplace
-listing still needs publisher verification, a decision on signing and a live
-install and update test. Preserve the [extension ID and increase its version](https://learn.microsoft.com/en-us/visualstudio/extensibility/how-to-update-a-visual-studio-extension).
+The release workflow attaches the VSIX to GitHub releases. Stable releases
+can also publish that archive to the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf).
+Preserve the [extension ID and increase its version](https://learn.microsoft.com/en-us/visualstudio/extensibility/how-to-update-a-visual-studio-extension).
 For a signed package, use a [trusted certificate](https://learn.microsoft.com/en-us/visualstudio/extensibility/signing-vsix-packages)
 and verify the final archive before recording its hash. Review the
 [Marketplace package details](https://learn.microsoft.com/en-us/visualstudio/extensibility/visualstudio-extensibility/ship/publish-to-marketplace)

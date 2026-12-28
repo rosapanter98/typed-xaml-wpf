@@ -493,6 +493,17 @@ Exact type matches, inheritance relationships, and types in the same WPF resourc
 `DataTemplateSelector`, and `StyleSelector`) are compatible. Add the missing
 key or align the resource type across every dictionary in the theme group.
 
+With a 3.6 compiler, place the caret on the `ResourceDictionary` start tag or
+`tx:ThemeGroup` in Visual Studio. Press `Ctrl+.` and choose **Add missing
+resource 'Key' from 'Peer.xaml'** to copy the entry in one undo step.
+If it uses `StaticResource`, add the referenced keys first.
+
+The loaded target frameworks must agree on the edit. The action skips
+incompatible types and entries that would depend on missing namespace
+prefixes or a different localization source. If the action is unavailable,
+check relative paths, event handlers and other dependencies before adding
+the resource manually.
+
 ### TX0243
 
 A compile-time checked

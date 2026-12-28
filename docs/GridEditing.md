@@ -146,8 +146,22 @@ a cell's `TextBlock`. The grid keeps its WPF editor, clipboard and sort path.
     <Column Bind="Customer.Name" Editable="True" />
     <Column Bind="Customer.Address.City" />
     <Column Bind="DailyRate" Format="N2" />
+    <Column Header="Total" Bind="{= DailyRate * Quantity}" Format="N2" SortMemberPath="DailyRate" />
+    <Column Header="Contact" Bind="{= $'{Customer.FirstName} {Customer.LastName}'}" />
 </DataGrid>
 ~~~
+
+Expression columns (`Bind="{= ...}"`, `{Bind = ...}`, or `{tx:Bind = ...}`)
+are read-only. Combining one with `Editable="True"` reports `TX0215`.
+Set `Header` and `SortMemberPath` explicitly when needed.
+
+Eligible direct cells evaluate arithmetic, interpolated strings, conditionals
+and nested paths such as `Customer.Discount * DailyRate` for display. They
+follow changes to the referenced properties, detach from replaced objects
+and clear the cell when an intermediate object is missing. On this route,
+`Format` and interpolation use the grid's `Language` for display and default
+clipboard text. You can supply a custom `ClipboardContentBinding` or handle
+`CopyingCellClipboardContent` to change the copied value.
 
 For live updates, implement `INotifyPropertyChanged` on the loan, customer
 and address. Raise `PropertyChanged` for `City` when it changes, for `Address`

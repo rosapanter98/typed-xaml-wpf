@@ -11,7 +11,7 @@ The optional Controls package adds one assembly.
 | 3.0 preview | Rebuild libraries that expose [generated task commands](#validate-a-form-and-cancel-an-async-command) and their callers. Also check the RC1 changes below. |
 | 3.0 RC1 | Review [direct edits](#1-opt-in-direct-bindings), [component data contexts](#2-reactive-component-authoring) and [Controls](#4-control-defaults). |
 | 3.0.0 through 3.3.0 | Check grid alignment, formatted edits and [direct interpolation culture](#direct-formatting-in-35). |
-| 3.4.0 or 3.5.0 | No breaking changes. Review the new [3.6 capabilities](#whats-new-in-36) and optional direct-binding coverage below. |
+| 3.5.0 | Review the new [3.6 capabilities](#whats-new-in-36) and optional direct-binding coverage below. |
 
 Version 3.6.0 builds on the 3.5 grid and direct-binding engine. Update the
 packages together. Worker text batching and the shared dispatcher queue
@@ -30,16 +30,17 @@ dotnet add package TypedXaml.Wpf.Controls --version 3.6.0
 
 ## What's new in 3.6
 
-- **[Direct DataGrid cells](GridEditing.md#direct-display-cells)** follow eligible paths such as `Name` and `Customer.Name`. The display cell tracks changes to the customer and its name.
-- **[Compiled trigger conditions](#direct-datagrid-cells-and-datatriggers-in-36)** support `DataTrigger` and `MultiDataTrigger` in inline styles and on named children of a data template.
+- **[Direct DataGrid cells](GridEditing.md#direct-display-cells)** follow eligible paths such as `Name`, `Customer.Name`, and read-only inline expressions such as `<Column Bind="{= Price * Quantity}" Format="N2" />` or `{= $'{First} {Last}'}`. The display cell tracks changes across operands and dotted hops.
+- **[Compiled trigger conditions](#direct-datagrid-cells-and-datatriggers-in-36)** support path and `{= ...}` expression conditions in `DataTrigger` and `MultiDataTrigger` in inline styles and on named children of a data template, including dotted hops.
 - **[`tx:Match`](ControlFlow.md#match-on-a-runtime-type)** selects a branch by CLR type. Each `tx:When` narrows the data context. The compiler checks whether the branch can run.
 - **[Theme parity](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup)** compares explicit keys, implicit control styles and implicit data templates across dictionaries in the same `tx:ThemeGroup` (`TX0242`).
 - **[Localization](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc)** checks `{Loc SaveButton}` against `tx:LocSource` (`TX0243`). Keep using the C# designer property name even when the underlying key contains spaces or punctuation. Enable `TypedXamlCheckTranslations` to warn about missing strings in existing satellite files (`TX0244`).
 - **Parameterized calls** can pass literals, enum members, named arguments and nested properties, for example `{Call Export('csv', true)}`.
-- **[Performance analysis](Migration.md#analyze-performance-and-allocations)** checks virtualization, template bindings and resources. Run `dotnet typed-xaml analyze MyApp.sln --perf --json`. These are source-level findings. Measure the effect in your own application.
+- **[Performance analysis](Migration.md#analyze-performance-and-allocations)** checks virtualization, template bindings and resources. Run `dotnet typed-xaml analyze MyApp.sln --perf --json`, or preview suggested `PERF001` and `PERF005` edits with `--perf --fix`. Review the preview before adding `--apply`. Measure the effect in your own application.
 
 Visual Studio offers completions for the new syntax, suggests corrections for
-localization keys and navigates typed properties in grid paths and trigger
+localization keys (`TX0243`), inserts missing theme resources from a peer
+dictionary (`TX0242`), and navigates typed properties in grid paths and trigger
 conditions. Editor support follows the capabilities of the referenced compiler.
 
 ### Check an existing grid
@@ -223,42 +224,65 @@ with class-backed native views. The setting remains opt-in. Use
 A compact `<Column Bind="Customer.Name" />` can update its display through
 generated property accessors. The cell follows `INotifyPropertyChanged` at
 each notifying level, drops old subscriptions on replacement and shows an
-empty value for a missing customer. Editing and the clipboard keep their WPF
-bindings. If your app replaces the column's `Binding` in code, WPF also
-handles display for that column. See [eligibility and fallback](GridEditing.md#direct-display-cells).
+empty value for a missing customer. Read-only expression columns such as
+`<Column Header="Total" Bind="{= Price * Quantity}" Format="N2" />` and
+`<Column Header="Name" Bind="{= $'{First} {Last}'}" />` (including dotted hops
+such as `Customer.Discount * Price`) also compile directly into the cell's
+`TextBlock`, update live on UI and worker threads, and copy formatted text
+using the grid's `Language`. Editing and the clipboard on path columns keep
+their WPF bindings. If your app replaces a path column's `Binding` in code,
+WPF also handles display for that column. See
+[eligibility and fallback](GridEditing.md#direct-display-cells).
 
 In a typed `DataTemplate` or `HierarchicalDataTemplate`, generated C# can
-evaluate a `DataTrigger` or a `MultiDataTrigger` with two or more conditions.
+evaluate a `DataTrigger` or a `MultiDataTrigger` with two or more conditions,
+using simple paths, `{= ...}` (or `{Bind = ...}`) expressions, or a mix of both.
 An ordinary WPF property trigger applies the setters, so clearing a local
 value or binding restores the active trigger immediately.
 Put the trigger in an inline `Style.Triggers` on the child, or use
-`DataTemplate.Triggers` with a named target in the template. Here the label
-dims only while the loan is overdue and the record remains active.
+`DataTemplate.Triggers` with a named target in the template. Amounts over
+100 turn the label crimson. An overdue loan also gets a bold label if it
+hasn't been archived and the customer has a positive balance.
 
 ```xml
 <DataTemplate DataType="{x:Type local:Loan}">
-    <TextBlock x:Name="Label" Text="{Bind Title}" />
+    <TextBlock x:Name="Label" Text="{Bind Title}">
+        <TextBlock.Style>
+            <Style TargetType="TextBlock">
+                <Style.Triggers>
+                    <DataTrigger Binding="{= Amount > 100}" Value="True">
+                        <Setter Property="Foreground" Value="Crimson" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </TextBlock.Style>
+    </TextBlock>
     <DataTemplate.Triggers>
         <MultiDataTrigger>
             <MultiDataTrigger.Conditions>
                 <Condition Binding="{Bind IsOverdue}" Value="True" />
-                <Condition Binding="{Bind IsArchived}" Value="False" />
+                <Condition Binding="{= !IsArchived &amp;&amp; Customer.Balance > 0}" Value="True" />
             </MultiDataTrigger.Conditions>
-            <Setter TargetName="Label" Property="Opacity" Value="0.5" />
+            <Setter TargetName="Label" Property="FontWeight" Value="Bold" />
         </MultiDataTrigger>
     </DataTemplate.Triggers>
 </DataTemplate>
 ```
 
-Each condition reads one simple row property (`{Bind Name}` or `{tx:Bind Name}`)
-and compares it to a literal. Supported types include `bool`, `string`,
-`int`, `long`, enums and nullable forms of the value types. Setters can
-assign literal values to `Foreground`, `Background`, `Opacity`, `Visibility`,
-`FontWeight`, `FontStyle`, `TextDecorations` and `IsEnabled`. Later matching
-setters win. A named template setter can override a literal on its target.
-An inline style trigger that competes with a local value stays on WPF, as
-do bindings on the affected property, complex paths in conditions, actions
-and dynamic resources. A misspelled typed path still produces a compile error.
+Each condition reads a simple row property (`{Bind Name}` or `{tx:Bind Name}`)
+or an eligible compiled expression (`{= Amount > 100}`, `{= Status != RowState.Closed}`,
+`{= Customer?.Address?.Zip == '10001'}`, or `{Bind = ...}`) and compares it to
+a literal. Supported comparison types include `bool`, `string`, `int`, `long`,
+enums and nullable forms of the value types. Dotted hops track
+`INotifyPropertyChanged` along each intermediate object and detach replaced
+owners cleanly. Setters can assign literal values to `Foreground`,
+`Background`, `Opacity`, `Visibility`, `FontWeight`, `FontStyle`,
+`TextDecorations` and `IsEnabled`. Later matching setters win. A named
+template setter can override a literal on its target. An inline style trigger
+that competes with a local value stays on WPF, as do bindings on the affected
+property, actions, dynamic resources, and expressions that need collection
+`.Count` signals or `string.Format`. A misspelled typed path or invalid
+expression still produces a compile error (`TX0215` / `TX0201`).
 
 Raise `PropertyChanged` for each condition whose value changed. If `IsOverdue`
 is computed from `Due`, changing the date should also notify `IsOverdue`.

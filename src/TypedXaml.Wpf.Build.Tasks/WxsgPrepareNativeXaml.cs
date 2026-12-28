@@ -67,6 +67,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     public string RuleSet { get; set; } = string.Empty;
     [Output] public ITaskItem[] PreparedPages { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] GeneratedSources { get; set; } = Array.Empty<ITaskItem>();
+    [Output] public ITaskItem[] LocalizedFormats { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] ContextSources { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] WrittenFiles { get; set; } = Array.Empty<ITaskItem>();
     [Output] public bool PreparationSkipped { get; set; }
@@ -601,6 +602,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         }
         var pages = new List<ITaskItem>(Pages.Length);
         var sources = new List<ITaskItem>();
+        var formats = new List<ITaskItem>();
         foreach (var entry in publication.Outputs)
         {
             if (entry.Name == "Source")
@@ -620,10 +622,22 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             item.SetMetadata("Link", input.GetMetadata("WxsgPhysicalTargetPath"));
             item.SetMetadata("SourceItemGroup", input.GetMetadata("SourceItemGroup"));
             pages.Add(item);
+            // Format contracts live with their page in the publication, including
+            // when only .resx files changed and Native reused the existing page.
+            foreach (XmlNode child in entry.ChildNodes)
+            {
+                if (child is not XmlElement { Name: "LocFormat" } format) continue;
+                ITaskItem2 contract = new TaskItem(entry.GetAttribute("Path"));
+                contract.SetMetadataValueLiteral("BaseName", format.GetAttribute("BaseName"));
+                contract.SetMetadataValueLiteral("ResourceKey", format.GetAttribute("Key"));
+                contract.SetMetadataValueLiteral("Arguments", format.GetAttribute("Arguments"));
+                formats.Add(contract);
+            }
         }
         if (originals.Count != 0) throw new InvalidOperationException("Native output omitted a selected Page.");
         PreparedPages = pages.ToArray();
         GeneratedSources = sources.ToArray();
+        LocalizedFormats = formats.ToArray();
         ContextSources = new ITaskItem[] { new TaskItem(publication.ContextPath) };
         WrittenFiles = publication.Files.Select(path => (ITaskItem)new TaskItem(path)).ToArray();
     }

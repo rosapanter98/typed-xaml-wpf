@@ -159,16 +159,12 @@ internal static partial class Program
         if (run.Workspace.IndexOfAny([',', ';']) >= 0 || logger.IndexOfAny([',', ';']) >= 0)
             throw new ArgumentException("Choose tool and scratch directories without commas or semicolons.");
         var targets = Path.Combine(AppContext.BaseDirectory, "Analyze.targets");
-        var start = CreateSdkStart(project);
-        start.Environment["TYPEDXAML_REPAIR_REPORTS"] = reports;
-        foreach (var argument in new[]
-        {
-            "build", project, "--artifacts-path", Path.Combine(run.Workspace, "build"),
-            "--disable-build-servers", "--verbosity", "quiet", "-m:1", "-nr:false",
+        var start = CreateBuildStart(project, Path.Combine(run.Workspace, "build"),
+        [
             $"-p:CustomAfterMicrosoftCommonTargets={targets}", "-p:_TypedXamlRequestRepairs=true",
             $"-logger:TypedXaml.Wpf.Tool.BuildDiagnosticLogger,{logger};{events}"
-        })
-            start.ArgumentList.Add(argument);
+        ]);
+        start.Environment["TYPEDXAML_REPAIR_REPORTS"] = reports;
         start.RedirectStandardOutput = json;
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
         var log = json ? process.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardError(), token) : Task.CompletedTask;

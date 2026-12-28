@@ -489,8 +489,9 @@ For example, a field that updates its model as you type keeps its update trigger
 ~~~
 
 With no trigger in the original binding, WPF still writes back when the
-field loses focus. Batch migration and the Visual Studio Quick Action use
-the same conversion rules.
+field loses focus. Inside a grid or view with `LiveEditing="True"`, the
+conversion adds `UpdateSourceTrigger=Default` to preserve that behavior.
+Batch migration and the Visual Studio Quick Action use the same conversion rules.
 
 The tool skips files when the projects or target frameworks that include them
 disagree on the edits or were excluded from the build. The check uses projects
@@ -546,6 +547,61 @@ the dictionary itself. In a `DataGridTextColumn`, the action checks the row
 that supplies the cell. For example, if the grid's rows expose `Equipment`,
 it can correct `Binding="{tx:Bind Equipemnt, Mode=OneWay}"` to `Equipment`
 and preserve the binding mode.
+
+### Type this view in Visual Studio (3.7)
+
+In a Native project with the 3.7 package and extension, place the caret on
+`x:Class` in the root tag and choose **Ctrl+. → Type this view…**. Review
+the proposed edits, how many bindings will change and why others stay in
+WPF. The preview flags possible errors in the confirmed scope and leaves
+those paths untouched. Confirm the named runtime `DataContext` type before choosing **Apply
+to view**. The edit includes unsaved text. One Undo restores the whole view.
+
+For example, consider a view with a designer instance of `local:Order`.
+Its sealed view model implements `INotifyPropertyChanged` and exposes a
+writable string property called `Name`.
+
+~~~xml
+<UserControl x:Class="Shop.Orders"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Shop"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance Type=local:Order}">
+    <StackPanel>
+        <TextBox x:Name="Filter" />
+        <TextBlock Text="{Binding Name}" />
+        <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock Text="{Binding Text, ElementName=Filter}" />
+    </StackPanel>
+</UserControl>
+~~~
+
+The action proposes `tx:Scope.DataType="local:Order"` once and imports
+`xmlns:tx="urn:typed-xaml"` if needed. With explicit syntax, the first two
+bindings become `{tx:Bind Name, Mode=OneWay}` and
+`{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}`. The third still
+reads from `Filter`. The action leaves designer data and the runtime
+`DataContext` assignment alone. Existing root type declarations take
+precedence. Nested scopes, templates, converters and bindings that depend on
+runtime property resolution stay unchanged. For example, confirming a view
+model with a `Name` property leaves `{Binding Name}` inside a `tx:For` row
+or a `DetailOf` panel alone.
+
+A context menu has its own data context. The action can follow
+`tx:ContextMenu.InheritDataContext="True"` on an inline menu. It leaves
+bindings for review if the markup redirects the placement target. If a
+shared style or application code changes that target at runtime, check
+the menu's actual model before accepting the preview.
+
+The action requires a class-backed page with a root type declaration or a
+resolvable root `d:DesignInstance`. It also needs at least one eligible
+conversion. The extension checks the proposed view with each loaded owner
+and declared target framework. A missing target, conflicting plan or
+changed document prevents the edit. The [CLI migration rules](#convert-verified-bindings)
+and the single-binding action still work independently.
 
 ### Preview compact syntax conflicts
 

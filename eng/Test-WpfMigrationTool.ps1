@@ -106,11 +106,21 @@ function Test-PerformanceReport {
 }
 
 function Test-GridRulesExample([string]$Rules, [string]$Version, [string]$ConfigFile) {
-    $grid = [regex]::Match($Rules, '(?s)<DataGrid\s.*?</DataGrid>')
-    if (!$grid.Success) { throw 'Missing complete DataGrid example in ai-rules output.' }
-    [xml]$example = $grid.Value
+    $grids = [regex]::Matches($Rules, '(?s)<DataGrid\s.*?</DataGrid>')
+    if (!$grids.Count) { throw 'Missing complete DataGrid example in ai-rules output.' }
+    $xaml = $grids[0].Value
+    [xml]$example = $xaml
     if (!$example.SelectSingleNode('/DataGrid/Column[@Filter and @Summary="Sum" and @Editable="True" and @Format]')) {
         throw 'The ai-rules grid must exercise formatted numeric editing, filtering and summation together.'
+    }
+    if ([version]($Version.Split('-')[0]) -ge [version]'3.7.0') {
+        if ($grids.Count -lt 2) { throw 'Missing the 3.7 grid example in ai-rules output.' }
+        [xml]$additional = $grids[1].Value
+        if (!$additional.SelectSingleNode('/DataGrid/Column[@Lookup and @SelectedValuePath and @Searchable="True"]') -or
+            !$additional.SelectSingleNode('/DataGrid/Column[starts-with(@Bind,"{=") and @Summary="Sum"]')) {
+            throw 'The 3.7 ai-rules grid must exercise lookup search and a calculated summary.'
+        }
+        $xaml = "<StackPanel>$xaml$($grids[1].Value)</StackPanel>"
     }
 
     $app = New-Item -ItemType Directory -Path (Join-Path $OutputRoot 'rules grid')
@@ -126,7 +136,7 @@ function Test-GridRulesExample([string]$Rules, [string]$Version, [string]$Config
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:GridExample">
-$($grid.Value)
+$xaml
 </UserControl>
 "@ | Set-Content -LiteralPath (Join-Path $app.FullName 'Editor.xaml')
     @'
@@ -146,6 +156,8 @@ public sealed class Loan
     public string Equipment { get; set; }
     public System.DateOnly Due { get; set; }
     public int Quantity { get; set; }
+    public decimal DailyRate { get; set; }
+    public Supplier Customer { get; set; }
     public int SupplierId { get; set; }
 }
 '@ | Set-Content -LiteralPath (Join-Path $app.FullName 'Editor.xaml.cs')
@@ -233,6 +245,16 @@ function Test-BindingRepairs([string]$LibraryVersion) {
     <DefineConstants Condition="'$(TargetFramework)' == 'net8.0-windows'">$(DefineConstants);FIRST</DefineConstants>
   </PropertyGroup>
   <ItemGroup><PackageReference Include="TypedXaml.Wpf" Version="VERSION" /></ItemGroup>
+  <!-- WPF temporary compiles can share a DLL. Detect overlap even if both compiler writes succeed. -->
+  <Target Name="MarkCompile" BeforeTargets="CoreCompile">
+    <WriteLinesToFile File="@(IntermediateAssembly->'%(FullPath).owner')" Lines="$(TargetFramework)" Overwrite="true" />
+  </Target>
+  <Target Name="CheckCompile" AfterTargets="CoreCompile">
+    <ReadLinesFromFile File="@(IntermediateAssembly->'%(FullPath).owner')">
+      <Output TaskParameter="Lines" ItemName="_CompileOwner" />
+    </ReadLinesFromFile>
+    <Error Condition="'@(_CompileOwner)' != '$(TargetFramework)'" Text="Concurrent target frameworks wrote @(IntermediateAssembly)." />
+  </Target>
 </Project>
 '@.Replace('VERSION', $LibraryVersion) | Set-Content -LiteralPath $project
     @'

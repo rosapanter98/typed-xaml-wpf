@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 
 namespace TypedXaml.Wpf.Controls;
@@ -31,24 +33,80 @@ public sealed partial class Form
         if (owner != null) WeakEventManager<Window, CancelEventArgs>.AddHandler(owner, nameof(Window.Closing), OwnerClosing);
     }
 
+    // Each Closing event has its own args. Later prompts can edit a form already checked for this close.
+    private static readonly ConditionalWeakTable<CancelEventArgs, Dictionary<Form, int>> closingForms = new();
+
     private void OwnerClosing(object? sender, CancelEventArgs e)
     {
-        // A later handler can still cancel the close. Leave the draft intact.
-        if (!e.Cancel && Window.GetWindow(this) == ownerWindow && IsDirty && ConfirmDiscard && !ConfirmDiscardChanges()) e.Cancel = true;
+        if (e.Cancel || Window.GetWindow(this) != ownerWindow || !ConfirmDiscard) return;
+        var revisions = closingForms.GetOrCreateValue(e);
+        revisions[this] = editRevision;
+        if (IsDirty && (!ConfirmDiscardChanges(revisions) || revisions.Any(previous =>
+            previous.Key.editRevision != previous.Value && previous.Key.IsDirty &&
+            previous.Key.ConfirmDiscard && Window.GetWindow(previous.Key) == ownerWindow)))
+            e.Cancel = true;
     }
 
-    internal bool ConfirmDiscardChanges()
+    private bool ConfirmDiscardChanges(Dictionary<Form, int>? revisions = null)
     {
         if (prompting) return false;
         var draft = Edit;
+        revisions ??= new() { [this] = editRevision };
+        var owner = Window.GetWindow(this);
+        // A modal dialog blurs the focused editor, which can commit or reject its current text.
+        // Ignore just this transfer when the original edit was still current as focus left.
+        var focused = Keyboard.FocusedElement as UIElement;
+        var active = focused != null ? Owner(focused) ?? this : this;
+        if (!revisions.ContainsKey(active) || !active.editors.Any(editor =>
+            editor.HasPendingInput && editor is UIElement { IsKeyboardFocusWithin: true }))
+            focused = null;
+        bool settling = false;
+        void BeforeBlur(object sender, DependencyPropertyChangedEventArgs args) =>
+            settling = args.NewValue is false && revisions[active] == active.editRevision;
+
+        void OnBlur(object sender, KeyboardFocusChangedEventArgs args)
+        {
+            if (settling && args.OldFocus == focused && args.NewFocus == null) revisions[active] = active.editRevision;
+            settling = false;
+        }
+
+        // Some editors only notify when input first becomes pending. Detect a second edit,
+        // including one made to a previously confirmed form in the same window.
+        UIElement scope = owner as UIElement ?? this;
+        static void OnTextChanged(object sender, TextChangedEventArgs args)
+        {
+            for (var current = args.OriginalSource as DependencyObject; current is not (null or Form); current = GetVisualParent(current))
+                if (current is IPendingInputEditor { HasPendingInput: true } && Owner(current) is { } form)
+                {
+                    form.editRevision++;
+                    break;
+                }
+        }
+
         prompting = true;
+        if (focused != null)
+        {
+            focused.IsKeyboardFocusedChanged += BeforeBlur;
+            active.AddHandler(Keyboard.LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(OnBlur), true);
+        }
+        scope.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler(OnTextChanged), true);
         try
         {
             var confirmed = DiscardPrompt?.Invoke() ?? ConfirmButton.Ask(this, "Discard changes?",
                 "Your edits have not been saved.", "Discard", "Keep editing");
-            return confirmed && ReferenceEquals(draft, Edit);
+            return confirmed && ConfirmDiscard && ReferenceEquals(draft, Edit) &&
+                editRevision == revisions[this] && Window.GetWindow(this) == owner;
         }
-        finally { prompting = false; }
+        finally
+        {
+            if (focused != null)
+            {
+                focused.IsKeyboardFocusedChanged -= BeforeBlur;
+                active.RemoveHandler(Keyboard.LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(OnBlur));
+            }
+            scope.RemoveHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler(OnTextChanged));
+            prompting = false;
+        }
     }
 
     protected override void OnKeyDown(KeyEventArgs e)

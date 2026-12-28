@@ -175,21 +175,26 @@ Escape clears an editable query. A second Escape reaches the surrounding dialog.
 ## Navigation and commands
 
 ~~~xml
-<Grid>
+<Grid x:Name="Workspace">
     <ui:NavigationView ItemsSource="{Binding Pages}" SelectedItem="{Binding CurrentPage}"
                        IsCompact="{Binding Compact}" CompactPaneWidth="64"
                        CompactItemTemplate="{StaticResource PageIcon}"/>
-    <ui:CommandPalette x:Name="Palette">
+    <ui:CommandPalette x:Name="Palette" GestureScope="{Binding ElementName=Workspace}"
+                       OpenGesture="Ctrl+K">
         <ui:PaletteCommand Title="Save checkout" Command="{Binding SaveCommand}"/>
         <ui:PaletteCommand Title="Copy checkout ID" Command="{Binding CopyLoanIdCommand}"
-                           Shortcut="Ctrl+Shift+C"/>
+                           Gesture="Ctrl+Shift+C"/>
     </ui:CommandPalette>
 </Grid>
 ~~~
 
-Place the palette last in a Grid and call `Palette.Open()` or bind `IsOpen`. Filter by title or shortcut, move with the arrows, press Enter to run an enabled command or Escape to close. `Shortcut` is a searchable hint. Register the gesture on the host, as in [Checkout](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/LoanWorkspace.xaml.cs).
+Place the palette last in a Grid. Open it with Ctrl+K, `Palette.Open()` or a binding to `IsOpen`. Filter by title or shortcut, move with the arrows, press Enter to run an enabled command or Escape to close.
 
-Search keeps the host's collection filter intact. Hidden, collapsed and disabled commands are skipped by keyboard navigation. `HasMatches` indicates whether the query matches any visible command, including disabled commands.
+In 3.7, `GestureScope` names the ancestor where the palette listens for unhandled keys. While focus is inside that scope, Ctrl+Shift+C can run the copy command even when the palette is closed. An editor or input binding can handle the key before it reaches the scope. A window above the scope receives the key later in the route. The opener wins a conflict, followed by the first matching enabled command in list order. Give commands distinct gestures. The palette ignores key repeats and detaches on unload.
+
+`Gesture` supplies the displayed shortcut and automation text. An opener can bind its tooltip to `OpenGestureText`. If your app already registers shortcuts, omit `GestureScope` and keep `Shortcut` as a searchable hint. [Checkout](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/LoanWorkspace.xaml) shows the complete setup.
+
+Search keeps the host's collection filter intact. Hidden, collapsed and disabled commands are skipped by keyboard navigation. `HasMatches` follows changes to the title, shortcut and visibility of each command while the palette is open. Disabled commands still count as visible matches. If the app hides the selected command, use the arrow keys to choose another before pressing Enter.
 
 The navigation pane starts open with no toggle. Set `IsPaneToggleVisible="True"` to add a keyboard-accessible toggle and localize its tooltip and automation name with `PaneToggleText`. Bind `IsPaneOpen` to control the pane from the host. Closing the pane keeps the selected page visible. If focus is in the list, it moves to the visible pane toggle. Reopening it restores the current `IsCompact` layout.
 

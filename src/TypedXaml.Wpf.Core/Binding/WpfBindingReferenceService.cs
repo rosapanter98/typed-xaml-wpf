@@ -49,7 +49,7 @@ public static class WpfBindingReferenceService
         bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false,
         bool includeDeferredImages = false, ImmutableArray<WpfBindingExplanation>.Builder? explanations = null,
         bool directTwoWayBindings = false, ImmutableArray<WpfLocalizationReference>.Builder? localizations = null,
-        bool supportsEditor36 = true)
+        bool supportsEditor36 = true, bool supportsGrid37 = true, bool supportsEditor37 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -67,6 +67,8 @@ public static class WpfBindingReferenceService
         {
             Explanations = explanations,
             SupportsEditor36 = supportsEditor36,
+            SupportsGrid37 = supportsGrid37,
+            SupportsEditor37 = supportsEditor36 && supportsEditor37,
             DirectTwoWayBindings = directTwoWayBindings,
             RecordPathProperty = RecordPath,
             // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.

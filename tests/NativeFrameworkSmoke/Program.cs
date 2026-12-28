@@ -28,6 +28,7 @@ namespace NativeFrameworkSmoke
         }
 
         public bool CanSave => Name.Length != 0;
+        public decimal Amount { get; set; }
         public int Saves { get; private set; }
         public TaskCompletionSource<bool> Pending { get; } = new TaskCompletionSource<bool>();
 
@@ -41,6 +42,7 @@ namespace NativeFrameworkSmoke
     internal static partial class Program
     {
         static partial void CheckFormattedNumbers();
+        static partial void CheckFormattedMessages();
 
         [STAThread]
         private static int Main()
@@ -80,6 +82,7 @@ namespace NativeFrameworkSmoke
                 if (!save.IsEnabled || model.Saves != 1)
                     throw new InvalidOperationException("The command did not recover after the save.");
                 CheckFormattedNumbers();
+                CheckFormattedMessages();
                 Console.WriteLine("Detached net481 binding and guarded async save passed.");
                 return 0;
             }

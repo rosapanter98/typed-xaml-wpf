@@ -50,15 +50,20 @@ internal static class XamlFormProperties
     internal static bool SupportsGrid35(Project project) => WpfNativeDesignTimeOptions.IsTrue(
         project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, Grid35Capability);
 
+    internal static bool SupportsGrid37(Project project) => WpfNativeDesignTimeOptions.IsTrue(
+        project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "_TypedXamlSupportsGrid37");
+
     internal static Func<string, string?> ColumnDescriptions(Project[] projects)
     {
         // A linked view must be editable in every owning project.
         var grid34 = projects.All(project => Supports(project, "Column.Sort"));
         var grid35 = projects.All(SupportsGrid35);
-        return name => name is "Editable" or "Format" ? Description("Column." + name, grid34, grid35) : null;
+        var grid37 = projects.All(SupportsGrid37);
+        return name => name is "Editable" or "Format" or "Searchable" or "Filter" or "Summary"
+            ? Description("Column." + name, grid34, grid35, grid37) : null;
     }
 
-    private static string? Description(string? property, bool grid34 = false, bool grid35 = false) => property switch
+    private static string? Description(string? property, bool grid34 = false, bool grid35 = false, bool grid37 = false) => property switch
     {
         "ButtonStyle.Variant" => "Choose Secondary, Primary, Danger, Success or Ghost. An explicit button style takes precedence.",
         "ButtonStyle.Size" => "Choose Small, Normal or Large. Each size follows the current theme density.",
@@ -88,10 +93,13 @@ internal static class XamlFormProperties
         "DataGrid.ShowValidation" => "Expose validation errors on generated editors and rows as tooltips and automation help text.",
         "DataGrid.RememberLayout" => "Save column widths, order and visibility under a stable key unique to this grid.",
         "Column.Sort" => "Initial sort direction, Ascending or Descending. Multiple columns sort in declaration order.",
+        "Column.Searchable" when grid37 => "Search a string path or the displayed text of a bound lookup. Omit SearchMembers on the grid.",
         "Column.Searchable" => "Include this string column in the grid’s Search. Omit SearchMembers on the grid.",
+        "Column.Filter" when grid37 => "Filter a row property or nested path. A lookup filter matches the stored key. A row must match every active filter.",
         "Column.Filter" when !grid35 => "Bind a string on the grid view model to filter this direct text column. A row must match every active filter.",
         "Column.Filter" => "Bind a value on the grid view model to filter this string, enum, Boolean, scalar, or key-backed lookup column. A row must match every active filter.",
         "Column.ClipboardContentBinding" => "Override the binding used when copying cells from this column to the clipboard. Bound lookups copy the displayed label. Formatted columns copy the displayed text.",
+        "Column.Summary" when grid37 => "Show Count, Sum, Avg, Average, Min or Max below the header. Numeric expressions use unrounded values. Count ignores Format. Omit HeaderTemplate to use a summary.",
         "Column.Summary" => "Show Count, Sum, Avg, Average, Min or Max below the header. Count ignores Format. Omit HeaderTemplate to use a summary.",
         "Form.IsDirty" => "Track unsaved input in this container. Bind to a writable Boolean property. Set it back to false after saving to accept the current values.",
         "Column.Editable" when !grid34 => "Set True to edit a writable string, number or Boolean property on the row. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
@@ -208,7 +216,8 @@ internal static class XamlFormProperties
         var canonical = optional ?? (columnOption ? "Column." + alias : WpfImplicitPropertyAliases.GetCanonicalName(alias, element.Name.LocalName));
         var grid34 = (columnOption || element.Name.LocalName == "DataGrid") && Supports(project, "Column.Sort");
         var grid35 = columnOption && SupportsGrid35(project);
-        if (qualified && canonical != name.LocalName || Description(canonical, grid34, grid35) is not { } description ||
+        var grid37 = columnOption && SupportsGrid37(project);
+        if (qualified && canonical != name.LocalName || Description(canonical, grid34, grid35, grid37) is not { } description ||
             !Supports(project, canonical)) return null;
         if (!grid34)
         {
@@ -252,7 +261,8 @@ internal static class XamlFormProperties
         var probe = qualified ? input with { Text = input.Text.Remove(span.Start, span.Length).Insert(span.Start, alias) } : input;
         var members = WpfBindingMemberCompletion.Find(probe, compilation, options, false, span.Start + alias.Length, token,
             implicitProperties: implicitProperties, attributeName: true, implicitExtensions: implicitExtensions,
-            supportsGrid35: grid35);
+            supportsGrid35: grid35, supportsEditor36: XamlBindingQuickFixProvider.SupportsEditor36(project),
+            supportsGrid37: grid37, supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project));
         return members is not null && members.Members.Contains(alias)
             ? (span, (columnOption ? canonical : prefix + ":" + canonical) + Environment.NewLine + description) : null;
     }

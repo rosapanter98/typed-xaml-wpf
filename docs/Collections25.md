@@ -1,5 +1,8 @@
 # Collection views and column formats in 2.5
 
+For per-column search, nested filters, lookup labels and calculated totals
+in 3.7, see [grid editing](GridEditing.md#search-and-sort).
+
 Use a stock WPF `ListBox`, `ListView` or `DataGrid` with a typed `ItemsSource` in a class-backed view. Each query gets a private view, so two controls can show the same rows in different orders.
 
 ~~~xml

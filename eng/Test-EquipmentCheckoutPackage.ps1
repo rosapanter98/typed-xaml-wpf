@@ -151,6 +151,9 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
     if ($ControlsRoot -and $lines -cnotcontains 'Controls workspace smoke passed.') {
         throw "The optional Checkout workspace was not verified. See $log."
     }
+    if ($releaseVersion -ge [version]'3.7.0' -and $lines -cnotcontains 'PASS  Nested filters, lookup search and calculated totals.') {
+        throw "Missing the 3.7 grid checks. See $log."
+    }
     if ($releaseVersion -ge [version]'3.5.0' -and $lines -cnotcontains 'PASS  Typed column filters, live totals, formatted copy and form dirty reset.') {
         throw "Missing the 3.5 grid and form checks. See $log."
     }

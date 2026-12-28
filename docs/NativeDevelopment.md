@@ -158,7 +158,7 @@ To test an upgrade from 3.3.0 and a rollback without cleaning, first
 output directory. The first restore needs access to NuGet.org.
 
 ~~~powershell
-./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.3.0 -OutputRoot (Join-Path $run 'upgrade')
+./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.6.0 -OutputRoot (Join-Path $run 'upgrade')
 ~~~
 
 To compare two locally verified builds, point `-BaselineVerificationRoot`
@@ -784,6 +784,12 @@ The probe shifts two references in the unsaved XAML buffer, opens the C# propert
 declaration, then selects the expression from the XAML reference list. It checks
 both files on disk and restores the XAML buffer.
 
+For 3.7 and later, `-IncludeTypeViewPreview` checks the **Type this view**
+preview on the live editor buffer and verifies that neither the buffer nor
+the file changes. `-IncludeNavigation` also exercises Cancel, confirms the
+conversion, checks the converted and retained bindings and restores the
+original buffer with one Undo. Both checks use the disposable fixture.
+
 Add `-IncludeOrdinaryBindingQuickAction` to check the stock binding typo repair.
 The probe uses the editor's Quick Actions service, applies the VSIX action,
 and verifies that only the misspelled path member changed. It checks diagnostics
@@ -1360,21 +1366,27 @@ The [controls package](Controls.md) is published with each release. Add the exac
 The library, CLI and controls have separate publish jobs. If one fails, choose **Re-run failed jobs** on the same run. A job succeeds without pushing if nuget.org already serves the same files, and fails if the published files differ.
 
 For a hosted dry run, set `$candidateBranch` to a pushed branch or tag.
-Run the release workflow with publishing disabled. To test an editor change,
-run the second command separately on the same commit.
+Run both workflows on the same commit. The publication workflow checks
+its own eight jobs. It does not wait for the separate live editor run.
 
 ```powershell
-gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f publish=false
-gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f live-editor=both
+gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f publish=false -f publish-vsix=false -f include-controls=true
+gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f full-matrix=true -f live-editor=both
 ```
 
-The workflow builds and tests the selected commit and its pinned compiler
-with Git line endings. It produces the package and symbols for review.
+Before tagging 3.7, check that the dry run and Windows CI both passed on
+the exact release commit. Confirm both Visual Studio 2022 and 2026 passed
+the migration preview. The 2026 job also checks Cancel, Apply and one Undo.
+The dry run builds the selected commit and its pinned compiler with Git line
+endings and produces the package and symbols for review.
 
-For 3.6.0, rehearse the stable version on the integrated commit with
-`publish=false` and `publish-vsix=false`. The consumer job runs in parallel
-with reproduction and ARM64 verification. It checks the exact package hash,
-upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0 and 3.5.0 and rolls back
+For 3.7.0, rehearse the stable version on the integrated commit with
+`publish=false`, `publish-vsix=false` and `include-controls=true`. Once the
+core package passes verification, tooling, samples, installed consumers,
+desktop checks, compatibility, reproduction and ARM64 can run in parallel.
+Publication requires success from all eight jobs, including the core build.
+The compatibility job checks the exact package hash,
+upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0, 3.5.0 and 3.6.0 and rolls back
 each time without clearing `bin` or `obj`. It also checks 34 consecutive
 Toolkit edits across compiler retirement. These checks block publication.
 A publishing run checks all selected NuGet IDs for conflicting contents

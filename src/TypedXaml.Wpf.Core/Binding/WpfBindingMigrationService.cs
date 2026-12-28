@@ -27,10 +27,11 @@ public static class WpfBindingMigrationService
         FindNamespaceImport(input, compilation, selection, options, supportsEditor36: true);
 
     internal static WpfBindingMigrationQuickFix? FindNamespaceImport(XamlFileInput input, Compilation compilation,
-        TextSpan selection, GeneratorOptions options, bool supportsEditor36) =>
+        TextSpan selection, GeneratorOptions options, bool supportsEditor36, bool supportsEditor37 = true) =>
         CanFindFix(input, compilation, selection) && input.Text.IndexOf("tx:", StringComparison.Ordinal) >= 0
             ? WpfBindingMigrationEdits.TypedImport(input.Text, selection,
-                WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes, supportsEditor36)
+                WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes,
+                supportsEditor36, supportsEditor37)
             : null;
 
     /// <summary>Finds one eligible binding whose authored attribute contains the caret or selection.</summary>
@@ -161,7 +162,7 @@ public static class WpfBindingMigrationService
 
     internal static WpfBindingMigrationQuickFix? FindLocalizationKeyFix(XamlFileInput input, Compilation compilation,
         TextSpan selection, GeneratorOptions? options, bool namespaceOnly, bool implicitExtensions, bool implicitProperties,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool supportsEditor37 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!CanFindFix(input, compilation, selection)) return null;
@@ -173,7 +174,7 @@ public static class WpfBindingMigrationService
 
         WpfBindingMigrationQuickFix? fix = null;
         foreach (var candidate in WpfNativeBindingCompiler.FindLocalizationCorrections(input, compilation, options,
-                     namespaceOnly, cancellationToken, implicitExtensions, implicitProperties))
+                     namespaceOnly, cancellationToken, implicitExtensions, implicitProperties, supportsEditor37))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (authored.PlanLocalizationKey(candidate.Line, candidate.Column, candidate.OriginalValue,

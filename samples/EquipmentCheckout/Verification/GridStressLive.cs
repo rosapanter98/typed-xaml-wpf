@@ -20,6 +20,13 @@ internal static partial class GridStress
         int steps = Setting("CHECKOUT_GRID_STEPS", 256, 32, 4096);
         int seed = Setting("CHECKOUT_STRESS_SEED", 72931, 0, int.MaxValue);
         var variant = Environment.GetEnvironmentVariable("CHECKOUT_GRID_VARIANT") ?? "both";
+#if CHECKOUT_VERIFY_GRID36
+        if (variant == "live-columns")
+        {
+            await MeasureLiveColumnsAsync(count, steps, seed);
+            return;
+        }
+#endif
 #if CHECKOUT_VERIFY_COMPONENTS && CHECKOUT_FORMS_26
         if (variant is "lookup" or "lookup-stock")
         {
@@ -63,7 +70,7 @@ internal static partial class GridStress
             return;
         }
 #endif
-        Require(variant is "stock" or "compiled" or "both", "Use stock, native, compiled, both or (with v3 components) light, enum, enum-stock, lookup or lookup-stock for CHECKOUT_GRID_VARIANT.");
+        Require(variant is "stock" or "compiled" or "both", "Use stock, native, compiled, both, light, enum, enum-stock, lookup, lookup-stock or (with 3.6+ direct bindings) live-columns for CHECKOUT_GRID_VARIANT.");
         if (variant != "compiled") await MeasureLiveAsync(new GridStressStock(), count, steps, seed);
         if (variant != "stock") await MeasureLiveAsync(new GridStressTyped(), count, steps, seed);
 
@@ -170,6 +177,10 @@ internal static partial class GridStress
         try { grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle); }
         finally { grid.LayoutUpdated -= CountLayout; }
         VerifyBurst();
+#if CHECKOUT_VERIFY_GRID36
+        if (grid is GridStressLiveColumns)
+            await MeasureColumnInputAsync(grid.Dispatcher, PrepareBurst, Publish, VerifyBurst);
+#endif
         if (first != 0) MoveTo(0);
         CheckWorkerOrder(grid, visible);
         Console.WriteLine("GRID-WORKER " + JsonSerializer.Serialize(new
@@ -310,6 +321,13 @@ internal static partial class GridStress
 
     private static void CheckLiveRow(DataGrid grid, DataGridRow row, CheckoutDraft item)
     {
+#if CHECKOUT_VERIFY_GRID36
+        if (grid is GridStressLiveColumns columns)
+        {
+            CheckDirectCells(columns, row, item);
+            return;
+        }
+#endif
         if (grid.Columns[1] is DataGridTextColumn)
         {
             for (int i = 0; i < 3; i++)

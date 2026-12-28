@@ -13,6 +13,8 @@ using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
+using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Framework;
 using TypedXaml.Wpf.Core.Native;
 using Xunit;
@@ -158,6 +160,244 @@ public sealed class NativeLocalizationTests
             Assert.Equal("Cancel", cancelBtn.Content);
             Assert.Equal("Discard changes", cancelBtn.ToolTip);
         });
+    }
+
+    private const string FormattedSource = StringsSource + """
+
+        namespace NativePrepareFixture
+        {
+            public class Order : System.ComponentModel.INotifyPropertyChanged
+            {
+                public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                private decimal total;
+                private Order? other;
+                public decimal Total
+                {
+                    get => total;
+                    set { total = value; PropertyChanged?.Invoke(this, new(nameof(Total))); }
+                }
+                public Order? Other
+                {
+                    get => other;
+                    set { other = value; PropertyChanged?.Invoke(this, new(nameof(Other))); }
+                }
+            }
+            public class Invoice
+            {
+                public static ResourceManager ResourceManager { get; } = new InMemoryResourceManager(new()
+                {
+                    ["en-US"] = new() { ["Due.Today"] = "Total {0:F2}, other {1:F1}", ["Bad"] = "{9}", ["Literal"] = "Use {Count}" },
+                    ["de-DE"] = new() { ["Due.Today"] = "{{{1:F1}}} / {0:F2} / {1:F1}", ["Bad"] = "{0" }
+                });
+                public static string Due_Today => ResourceManager.GetString("Due.Today", null)!;
+                public static string Bad => throw new System.Exception("Do not evaluate the property");
+                public static string Literal => throw new System.Exception("Do not evaluate the property");
+            }
+        }
+        """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Formatted_localization_follows_language_and_nested_arguments_without_losing_plain_labels(bool direct)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+                <TextBlock x:Name="Live" Text="{Loc Due_Today, Total, Other.Total}"/>
+                <Button x:Name="Bad" Content="{wx:Loc Bad, Total}" ToolTip="{wx:Loc Literal}"/>
+            </StackPanel>
+            """, dataType: "local:Order", declarations: """wx:LocSource="local:Invoice" wx:Scope.DefaultBindMode="OneTime" """,
+            extraSource: FormattedSource, implicitExtensions: true, directBindings: direct);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var live = Assert.IsType<TextBlock>(view.FindName("Live"));
+            var button = Assert.IsType<Button>(view.FindName("Bad"));
+            dynamic Make(decimal total)
+            {
+                dynamic order = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.Order", true)!)!;
+                order.Total = total;
+                return order;
+            }
+
+            dynamic first = Make(18.5m);
+            dynamic other = Make(5.1m);
+            first.Other = other;
+            view.DataContext = first;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Total 18.50, other 5.1", live.Text);
+            Assert.Equal("Bad", button.Content);
+            Assert.Equal("Use {Count}", button.ToolTip);
+            first.Total = 12.2m;
+            Assert.Equal("Total 12.20, other 5.1", live.Text);
+            view.Language = XmlLanguage.GetLanguage("de-DE");
+            Assert.Equal("{5,1} / 12,20 / 5,1", live.Text);
+            Assert.Equal("Bad", button.Content);
+            other.Total = 6.2m;
+            Assert.Equal("{6,2} / 12,20 / 6,2", live.Text);
+            first.Other = null;
+            Assert.Equal("Due_Today", live.Text);
+            first.Other = Make(7.3m);
+            other.Total = 111.1m;
+            Assert.Equal("{7,3} / 12,20 / 7,3", live.Text);
+            dynamic next = Make(0m);
+            next.Other = Make(9.4m);
+            view.DataContext = next;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            first.Total = 33m;
+            Assert.Equal("{9,4} / 0,00 / 9,4", live.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData("SaveButton, Count, Count", null)]
+    [InlineData("SaveButton, Misspelled", "TX0215")]
+    [InlineData("SaveButton, Count,, Name", "TX0243")]
+    [InlineData("SaveButton, Count,", "TX0243")]
+    [InlineData("SaveButton, {wx:Bind Count}", "TX0243")]
+    [InlineData("SaveButton, Count + 1", "TX0243")]
+    [InlineData("SaveButton, 'Count'", "TX0243")]
+    [InlineData(", SaveButton, Count", "TX0243")]
+    [InlineData("SaveButton, Count, ", "TX0243")]
+    [InlineData("Key=SaveButton, Count", "TX0243")]
+    [InlineData("SaveButton, Arg0=Count", "TX0243")]
+    public void Format_arguments_are_typed_positional_paths(string markup, string? expected)
+    {
+        var fixture = Prepare($$"""<TextBlock Text="{wx:Loc {{markup}}}" />""");
+        if (expected is null) fixture.AssertSuccess(1);
+        else fixture.AssertFailure(expected);
+    }
+
+    [Fact]
+    public void Formatted_argument_error_selects_only_the_misspelled_segment_in_authored_XML()
+    {
+        var f = Prepare("""<Button Content="{wx:Loc SaveButton, Count, Child.M&#105;ssing}" />""");
+        f.AssertFailure("TX0215");
+        var diagnostic = Assert.Single(f.Result.Diagnostics, d => d.Id == "TX0215");
+        var span = f.Result.DiagnosticSpans[diagnostic];
+        Assert.Equal("M&#105;ssing", f.Input.Text.Substring(span.Start, span.Length));
+    }
+
+    [Fact]
+    public void Formatted_lookup_in_an_item_template_checks_arguments_against_the_item()
+    {
+        const string template = """
+            <DataTemplate DataType="{x:Type local:Model}">
+              <TextBlock Text="{wx:Loc SaveButton, Count}"/>
+            </DataTemplate>
+            """;
+        var f = Prepare("<ItemsControl><ItemsControl.ItemTemplate>" + template +
+            "</ItemsControl.ItemTemplate></ItemsControl>", dataType: "local:ChildModel");
+        f.AssertSuccess(1);
+
+        var dictionary = f.Input with { Text = $$"""
+            <ResourceDictionary xmlns="{{Presentation}}" xmlns:x="{{Xaml}}"
+                    xmlns:local="clr-namespace:NativePrepareFixture" xmlns:wx="urn:typed-xaml"
+                    wx:LocSource="local:Strings">
+                {{template}}
+            </ResourceDictionary>
+            """ };
+        var result = new WpfNativeBindingCompiler().PrepareResourceDictionary(dictionary, f.Compilation, f.Options,
+            TestContext.Current.CancellationToken);
+        new NativeFixture(f.Compilation, dictionary, f.Options, result).AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("public static ResourceManager ResourceManager { get; } = new(typeof(Catalog));", "NativePrepareFixture.Catalog")]
+    [InlineData("public static ResourceManager ResourceManager { get; set; } = new(typeof(Catalog));", null)]
+    [InlineData("public static ResourceManager ResourceManager => new ResourceManager(\"Test.Book\", typeof(Catalog).Assembly);", "Test.Book")]
+    [InlineData("public static ResourceManager ResourceManager => new ResourceManager(\"Test.Book\", typeof(string).Assembly);", null)]
+    [InlineData("public static ResourceManager ResourceManager => Strings.ResourceManager;", null)]
+    [InlineData("public static ResourceManager ResourceManager => new InMemoryResourceManager(new());", null)]
+    [InlineData("""
+        private static ResourceManager? _manager;
+        public static ResourceManager ResourceManager
+        {
+            get
+            {
+                if (_manager == null)
+                {
+                    var value = new ResourceManager("Test.Generated", typeof(Catalog).Assembly);
+                    _manager = value;
+                }
+                return _manager;
+            }
+        }
+        """, "Test.Generated", true)]
+    public void Only_proven_local_resource_sets_publish_used_format_keys(string manager, string? expected, bool generated = false)
+    {
+        var attribute = generated ? """[System.CodeDom.Compiler.GeneratedCode("System.Resources.Tools.StronglyTypedResourceBuilder", "1.0")]""" : "";
+        var source = StringsSource + "\n" + $$"""
+            namespace NativePrepareFixture
+            {
+                {{attribute}}
+                public class Catalog
+                {
+                    {{manager}}
+                    public static string Due_Today => ResourceManager.GetString("Due.Today")!;
+                    public static string Label => ResourceManager.GetString("Label")!;
+                }
+            }
+            """;
+        var f = NativeTestSchema.Prepare("""
+            <StackPanel>
+                <TextBlock Text="{wx:Loc Due_Today, Count, Name}"/>
+                <TextBlock Text="{wx:Loc Due_Today, Name, Name}"/>
+                <TextBlock Text="{wx:Loc Label}"/>
+            </StackPanel>
+            """, declarations: """wx:LocSource="local:Catalog" """, extraSource: source);
+        f.AssertSuccess(3);
+        if (expected is null) Assert.Empty(f.Result.LocalizedFormats);
+        else Assert.Equal((expected, "Due.Today", 2), Assert.Single(f.Result.LocalizedFormats));
+    }
+
+    [Fact]
+    public void A_key_repair_keeps_XML_quoting_and_never_changes_an_argument_with_the_same_spelling()
+    {
+        var f = NativeTestSchema.Prepare("""
+            <TextBlock Text="{wx:Loc &quot;Count&quot;, Count}"/>
+            """, declarations: """wx:LocSource="local:Catalog" """,
+            extraSource: StringsSource + "\n" + """
+                namespace NativePrepareFixture
+                {
+                    public class Catalog : Strings { public static string Counts => "Counts"; }
+                }
+                """);
+        f.AssertFailure("TX0243");
+        var position = f.Input.Text.IndexOf("Count&quot;", StringComparison.Ordinal);
+        WpfBindingMigrationQuickFix? Fix(bool current) => WpfBindingMigrationService.FindLocalizationKeyFix(
+            f.Input, f.Compilation, new TextSpan(position, 0), f.Options, false, false, false,
+            TestContext.Current.CancellationToken, supportsEditor37: current);
+        Assert.Null(Fix(false));
+        var fix = Fix(true);
+        Assert.NotNull(fix);
+        Assert.True(fix.TryApply(f.Input.Text, out var updated));
+        Assert.Contains("{wx:Loc &quot;Counts&quot;, Count}", updated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Formatted_keys_and_argument_segments_have_disjoint_references_and_versioned_completions()
+    {
+        var f = NativeTestSchema.Prepare("""
+            <TextBlock Text="{wx:Loc &quot;Due_Today&quot;, Total, Other.T&#111;tal}"/>
+            """, dataType: "local:Order", declarations: """wx:LocSource="local:Invoice" """, extraSource: FormattedSource);
+        f.AssertSuccess(1);
+        var token = TestContext.Current.CancellationToken;
+        var key = Assert.Single(WpfBindingReferenceService.FindLocalizationReferences(
+            f.Input, f.Compilation, f.Options, cancellationToken: token));
+        Assert.Equal("Due_Today", f.Input.Text.Substring(key.KeySpan.Start, key.KeySpan.Length));
+        var members = WpfBindingReferenceService.FindPropertyReferences(f.Input, f.Compilation, f.Options, token);
+        Assert.Equal(new[] { "Total", "Other", "T&#111;tal" },
+            members.Select(m => f.Input.Text.Substring(m.Span.Start, m.Span.Length)));
+
+        var input = f.Input with { Text = f.Input.Text.Replace("Other.T&#111;tal", "Other.To", StringComparison.Ordinal) };
+        var caret = input.Text.IndexOf("Other.To", StringComparison.Ordinal) + "Other.To".Length;
+        WpfBindingMemberCompletion? Complete(bool current) => WpfBindingMemberCompletion.Find(input, f.Compilation,
+            f.Options, false, caret, token, implicitProperties: false, attributeName: false, implicitExtensions: false,
+            supportsGrid35: true, supportsEditor36: true, supportsEditor37: current);
+        Assert.Equal("Total", Assert.Single(Complete(true)!.Members));
+        Assert.Null(Complete(false));
     }
 
     [Fact]
@@ -494,7 +734,7 @@ public sealed class NativeLocalizationTests
         var fixture = Prepare("""
             <StackPanel>
               <TextBlock x:Name="SaveLabel" Text="{wx:Loc SaveButton}" />
-              <Button x:Name="CancelBtn" Content="{Loc CancelButton}" />
+              <Button x:Name="CancelBtn" Content="{Loc CancelButton}" ToolTip="{Loc CancelToolTip, Count}" />
             </StackPanel>
             """, implicitExtensions: true);
 
@@ -513,6 +753,7 @@ public sealed class NativeLocalizationTests
         var cancelBtn = Assert.Single(doc.Descendants(Presentation + "Button"), e => (string?)e.Attribute(Xaml + "Name") == "CancelBtn");
         Assert.Equal("SaveButton", (string?)saveLabel.Attribute("Text"));
         Assert.Equal("CancelButton", (string?)cancelBtn.Attribute("Content"));
+        Assert.Equal("CancelToolTip", (string?)cancelBtn.Attribute("ToolTip"));
     }
 
     [Fact]
@@ -551,6 +792,33 @@ public sealed class NativeLocalizationTests
         NativeFixture.AssertCompiles(comp9);
         Assert.DoesNotContain(comp9.GetDiagnostics(TestContext.Current.CancellationToken),
             d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
+    }
+
+    [Fact]
+    public void Formatted_bindings_use_csharp9_and_the_localization_helper_stays_csharp73_compatible()
+    {
+        var fixture = Prepare("""<Button Content="{wx:Loc SaveButton, Count}" />""");
+        fixture.AssertSuccess(1);
+        var token = TestContext.Current.CancellationToken;
+        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary);
+        var parse9 = new CSharpParseOptions(LanguageVersion.CSharp9);
+        var generated = CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9);
+        var comp9 = CSharpCompilation.Create("Loc9_" + Guid.NewGuid().ToString("N"),
+            fixture.Compilation.SyntaxTrees.Select(tree => CSharpSyntaxTree.ParseText(tree.GetText(token), parse9)).Append(generated),
+            fixture.Compilation.References, options.WithNullableContextOptions(NullableContextOptions.Enable));
+        NativeFixture.AssertCompiles(comp9);
+        Assert.DoesNotContain(comp9.GetDiagnostics(token), d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
+
+        // The normal compiled binding host uses C# 9. Exercise the generated
+        // lookup and format converter separately, as for parameterized calls.
+        var helper = Assert.Single(generated.GetRoot(token).DescendantNodes()
+            .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>(),
+            cls => cls.Identifier.ValueText.StartsWith("__WXSG_Loc_", StringComparison.Ordinal));
+        var comp73 = CSharpCompilation.Create("Loc73_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(helper.ToString(), new CSharpParseOptions(LanguageVersion.CSharp7_3))],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()), options);
+        NativeFixture.AssertCompiles(comp73);
+        Assert.DoesNotContain(comp73.GetDiagnostics(token), d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
     }
 
     private static NativeFixture Prepare(string body, string? dataType = "local:Model",

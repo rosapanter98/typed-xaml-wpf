@@ -30,6 +30,7 @@ public sealed record WpfBindingMigrationFinding(WpfBindingMigrationKind Kind, st
     public ImmutableArray<WpfBindingMigrationEdit> Edits { get; init; } = ImmutableArray<WpfBindingMigrationEdit>.Empty;
 
     internal TextSpan? AttributeSpan { get; init; }
+    internal string? ReviewReason { get; init; }
 }
 
 /// <summary>One replacement in the analyzed UTF-16 source snapshot.</summary>

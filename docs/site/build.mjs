@@ -19,8 +19,8 @@ const gallery = [
   'vsix-showcase.jpg'
 ]
 const tutorials = [
-  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.6',
-    description: 'Upgrade to TypedXaml.Wpf 3.6 for direct DataGrid cells, compiled DataTriggers, tx:Match, tx:ThemeGroup parity, {tx:Loc} localization, parameterized {Call}, and analyze --perf.' },
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.7',
+    description: 'Upgrade to TypedXaml.Wpf 3.7 for nested grid filters, lookup search, calculated totals, protected drafts, localized messages and Visual Studio migration previews.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',

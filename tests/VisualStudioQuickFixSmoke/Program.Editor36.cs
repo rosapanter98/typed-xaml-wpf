@@ -62,12 +62,14 @@ internal static partial class Program
         solution = solution.WithDocumentText(sourceId, SourceText.From(ModelSource + Environment.NewLine + Editor36ExtraSource));
 
         Project MakeProject(bool implicitExtensions = false, bool implicitProperties = false,
-            bool directBindings = false, bool report = false, string itemGroup = "WxsgNativePage", bool editor36 = true)
+            bool directBindings = false, bool report = false, string itemGroup = "WxsgNativePage", bool editor36 = true,
+            bool editor37 = false)
         {
             var cfg = CreateConfig(path, itemGroup: itemGroup, implicitProperties: implicitProperties,
                 implicitExtensions: implicitExtensions, grid35: true).Replace("is_global = true", $"""
                 is_global = true
                 {(editor36 ? "build_property._TypedXamlSupportsEditor36 = true" : "")}
+                {(editor37 ? "build_property._TypedXamlSupportsEditor37 = true" : "")}
                 build_property.TypedXamlDirectBindings = {directBindings}
                 build_property.TypedXamlDirectBindingsReport = {report}
                 """);
@@ -86,6 +88,8 @@ internal static partial class Program
             !XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{}{tx:Loc ", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{Loc ", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{Loc Key='", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{Loc SaveButton, ", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc SaveButton, Owner.", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc Sav", typedCharacter: false),
             "Expected {tx:Loc}/{Loc} completion triggers.");
 
@@ -143,6 +147,16 @@ internal static partial class Program
         await CheckLocCompletion(previousProject, """<Button Content="{tx:Loc Sav|}" />""",
             Array.Empty<string>(), "SaveButton").ConfigureAwait(false);
 
+        var formatProject = MakeProject(implicitExtensions: true, implicitProperties: true, editor37: true);
+        const string formatBody = """<Button x:DataType="local:DirectGridRow" Content="{tx:Loc SaveButton, Owner.Title}" />""";
+        var memberBody = formatBody.Replace("Owner.Title", "Owner.|");
+        await CheckLocCompletion(formatProject, memberBody, new[] { "Title", "Amount" }, "SaveButton").ConfigureAwait(false);
+        await CheckLocCompletion(formatProject, formatBody.Replace("tx:Loc SaveButton, Owner.Title", "Loc SaveButton, |"),
+            new[] { "Owner", "Amount" }, "SaveButton").ConfigureAwait(false);
+        await CheckLocCompletion(compactProject, memberBody, Array.Empty<string>(), "Title", "Amount").ConfigureAwait(false);
+        await CheckLocCompletion(compactProject, formatBody.Replace("SaveButton", "Sav|"),
+            Array.Empty<string>(), "SaveButton").ConfigureAwait(false);
+
         // 3. {tx:Loc} / {Loc} Quick Info hover & Go to Definition
         var locHoverPage = locPageTemplate.Replace("BODY",
             """<StackPanel><Button Content="{tx:Loc SaveButton}" /><Button Content="{Loc CancelButton}" ToolTip="{tx:Loc Key='CancelToolTip'}" /></StackPanel>""");
@@ -183,6 +197,22 @@ internal static partial class Program
                 path, locHoverPage, saveKeyPos + 2, token).ConfigureAwait(false) is null,
             "A project missing the 3.6 capability must not get localization navigation or Quick Info.");
 
+        var formatted = locPageTemplate.Replace("BODY", formatBody);
+        var argumentPosition = formatted.IndexOf("Title", StringComparison.Ordinal) + 1;
+        var argumentHover = await XamlPropertyQuickInfoProvider.FindAsync(new[] { formatProject }, new[] { owner },
+            path, formatted, argumentPosition, token).ConfigureAwait(false);
+        var argumentDefinition = await XamlBindingNavigation.FindDefinitionAsync(new[] { formatProject }, new[] { owner },
+            path, formatted, new TextSpan(argumentPosition, 0), token).ConfigureAwait(false);
+        Require(argumentHover is { } argumentInfo && argumentInfo.Content.Contains("Display name of the row.") &&
+            formatted.Substring(argumentInfo.Span.Start, argumentInfo.Span.Length) == "Title" &&
+            argumentDefinition is not null && argumentDefinition.Text.ToString(argumentDefinition.Span) == "Title",
+            "Formatted localization must navigate to the argument property on hover and F12: " + argumentHover?.Content);
+        Require(await XamlBindingNavigation.FindDefinitionAsync(new[] { compactProject }, new[] { owner },
+                path, formatted, new TextSpan(argumentPosition, 0), token).ConfigureAwait(false) is null &&
+            await XamlPropertyQuickInfoProvider.FindAsync(new[] { compactProject }, new[] { owner },
+                path, formatted, argumentPosition, token).ConfigureAwait(false) is null,
+            "3.6 must not show 3.7 format argument navigation or Quick Info.");
+
         // 4. TX0243 Quick Fix for unknown {tx:Loc} / {Loc} keys
         var locTypoPage = locPageTemplate.Replace("BODY", """<Button Content="{tx:Loc SaveButon}" />""");
         var typoOffset = locTypoPage.IndexOf("SaveButon", StringComparison.Ordinal);
@@ -216,6 +246,23 @@ internal static partial class Program
                 await XamlBindingQuickFixProvider.FindProjectFixAsync(previousProject, path, missingPrefix,
                     missingAt, token).ConfigureAwait(false) is null,
             "Only a 3.6 compiler supports importing a namespace for tx:Loc.");
+
+        var formatTypo = formatted.Replace("SaveButton", "SaveButon");
+        var formatAt = new TextSpan(formatTypo.IndexOf("SaveButon", StringComparison.Ordinal) + 1, 0);
+        var formatFix = await XamlBindingQuickFixProvider.FindProjectFixAsync(formatProject, path, formatTypo,
+            formatAt, token).ConfigureAwait(false);
+        Require(formatFix is { SuggestedLocalizationKey: "SaveButton" } &&
+                formatFix.TryApply(formatTypo, out var formatRepaired) && formatRepaired == formatted &&
+                await XamlBindingQuickFixProvider.FindProjectFixAsync(compactProject, path, formatTypo,
+                    formatAt, token).ConfigureAwait(false) is null,
+            "Only a 3.7 compiler supports key corrections in formatted lookups.");
+        var formatMissing = formatted.Replace("xmlns:tx=\"urn:typed-xaml\"", "");
+        var importAt = new TextSpan(formatMissing.IndexOf("SaveButton", StringComparison.Ordinal), 0);
+        Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(formatProject, path, formatMissing,
+                    importAt, token).ConfigureAwait(false) is { ImportsTypedNamespace: true } &&
+                await XamlBindingQuickFixProvider.FindProjectFixAsync(compactProject, path, formatMissing,
+                    importAt, token).ConfigureAwait(false) is null,
+            "Only a 3.7 compiler supports importing a namespace for formatted lookups.");
 
         // 5. 3.6 XAML syntax completions (tx:Match, tx:Case, tx:Default, tx:ThemeGroup, tx:LocSource)
         async Task CheckSyntaxCompletion(Project proj, string xamlWithPipe, string[] expected, params string[] excluded)

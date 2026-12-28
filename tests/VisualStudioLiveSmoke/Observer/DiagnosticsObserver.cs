@@ -10,6 +10,9 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -493,7 +496,9 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             Write(run, $"MemberCompletion.Passed={passed}");
         }
 
-        if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_NAVIGATION") == "1")
+        var checkNavigation = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_NAVIGATION") == "1";
+        var checkViewPreview = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_TYPE_VIEW") == "1";
+        if (checkNavigation || checkViewPreview)
             await ObserveNavigationAsync();
 
         async Task<bool> CheckFeatureAsync(string name, Func<Task<bool>> check)
@@ -712,6 +717,40 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             var token = timeout.Token;
+            if (checkViewPreview)
+            {
+                using var action = await FindActionAsync(view, buffer, initial.IndexOf("x:Class", StringComparison.Ordinal) + 2,
+                    "Type this view");
+                var preview = await action.GetPreviewAsync(token);
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                if (!action.HasPreview || preview is not string text ||
+                    !text.Contains("LiveDiagnosticsFixture.EditorModel") || !text.Contains("{Bind StockName, Mode=OneWay}") ||
+                    !text.Contains("{Bind EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}") ||
+                    !text.Contains("Keep in WPF"))
+                    throw new InvalidOperationException("The view preview lost the model, conversion or unchanged bindings.");
+                AssertBuffer(initial, "Type this view preview");
+                Write(run, "Navigation.TypeViewPreview=True; RuntimeType=True; Untouched=True; DiskIntact=True");
+                if (!checkNavigation) return;
+                // Only the private full-navigation fixture has a known runtime model.
+                timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                InvokeTypeView(action, accept: false);
+                AssertBuffer(initial, "Type this view cancel");
+                view.ViewScroller.EnsureSpanVisible(new SnapshotSpan(buffer.CurrentSnapshot, stockOffset, stock.Length),
+                    EnsureSpanVisibleOptions.AlwaysCenter);
+                await Dispatcher.Yield(DispatcherPriority.Loaded);
+                Capture(run, "before-type-view", view);
+                InvokeTypeView(action, accept: true);
+                var converted = initial.Replace(stock, "Text=\"{Bind StockName, Mode=OneWay}\"")
+                    .Replace("{Binding EditableName}", "{Bind EditableName}")
+                    .Replace("{Binding EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}",
+                        "{Bind EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}");
+                AssertBuffer(converted, "Type this view apply");
+                await Dispatcher.Yield(DispatcherPriority.Loaded);
+                Capture(run, "after-type-view", view);
+                UndoTo(initial, "Type this view");
+                Write(run, "Navigation.TypeViewApplied=True; CancelUnchanged=True; Confirmed=True; OneUndo=True; DiskIntact=True");
+                timeout.CancelAfter(TimeSpan.FromSeconds(25));
+            }
             var modelPath = Path.Combine(Path.GetDirectoryName(fixture)!, "Views.cs");
             var modelHash = HashFile(modelPath);
             var offset = AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length;
@@ -911,6 +950,55 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider, fixture, VSConstants.LOGVIEWID_Code,
                     out _, out _, out _, out _);
                 Write(run, "Navigation.ProjectOptOut=True; Preview=True; OneUndo=True; DiskIntact=True");
+            }
+
+            void InvokeTypeView(ISuggestedAction action, bool accept)
+            {
+                ThreadHelper.ThrowIfNotOnUIThread();
+                // The modal dispatcher pumps WPF messages inside Invoke. Match only our
+                // deployed action's own dialog in the disposable Live.xaml process.
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+                Exception? failure = null;
+                var invoked = false;
+                timer.Tick += (_, _) =>
+                {
+                    var dialog = System.Windows.Application.Current.Windows.OfType<System.Windows.Window>()
+                        .FirstOrDefault(w => w.IsVisible && w.IsLoaded && w.GetType().Assembly == release &&
+                            w.GetType().DeclaringType == action.GetType() && w.Title == "Type this view — Live.xaml");
+                    if (dialog is null) return;
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (invoked) return;
+                        var panel = (DockPanel)dialog.Content;
+                        var confirm = panel.Children.OfType<CheckBox>().Single();
+                        var buttons = panel.Children.OfType<DockPanel>().Single().Children.OfType<Button>();
+                        var apply = buttons.Single(b => b.IsDefault);
+                        if (confirm.Content is not TextBlock { Text: "I confirm the runtime DataContext is LiveDiagnosticsFixture.EditorModel." }
+                            || confirm.IsChecked != false || apply.IsEnabled)
+                            throw new InvalidOperationException("Expected the fixture model and a disabled Apply button.");
+                        if (accept)
+                        {
+                            Capture(run, "type-view-confirmation", dialog, "Type this view dialog");
+                            ((IToggleProvider)new CheckBoxAutomationPeer(confirm)).Toggle();
+                            if (!apply.IsEnabled) throw new InvalidOperationException("Confirmation did not enable Apply.");
+                        }
+                        var button = accept ? apply : buttons.Single(b => b.IsCancel);
+                        invoked = true;
+                        ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
+                    }
+                    catch (Exception error)
+                    {
+                        failure = error;
+                        timer.Stop();
+                        dialog.Close();
+                    }
+                };
+                timer.Start();
+                try { action.Invoke(token); }
+                finally { timer.Stop(); }
+                if (failure is not null || !invoked)
+                    throw new InvalidOperationException("The Type this view dialog did not complete.", failure);
             }
 
             async Task<ISuggestedAction> FindActionAsync(IWpfTextView editor, ITextBuffer subject, int position, string label)
@@ -1726,11 +1814,13 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         string.Equals(Path.GetFullPath(actual), expected, StringComparison.OrdinalIgnoreCase);
 
     private static void Capture(string run, string stage, IWpfTextView view)
+        => Capture(run, stage, view.VisualElement, view.TextBuffer.ContentType.TypeName + " editor");
+
+    private static void Capture(string run, string stage, System.Windows.FrameworkElement visual, string surface)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         try
         {
-            var visual = view.VisualElement;
             var width = Math.Min(1600, (int)Math.Ceiling(visual.ActualWidth));
             var height = Math.Min(960, (int)Math.Ceiling(visual.ActualHeight));
             if (width < 100 || height < 50) return;
@@ -1740,7 +1830,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using var output = File.Create(Path.Combine(run, stage + ".png"));
             encoder.Save(output);
-            Write(run, $"Capture={stage}.png; Surface=disposable {view.TextBuffer.ContentType.TypeName} editor");
+            Write(run, $"Capture={stage}.png; Surface=disposable {surface}");
         }
         catch (Exception exception)
         {

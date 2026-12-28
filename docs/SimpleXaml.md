@@ -180,8 +180,9 @@ matches a string parameter.
 
 ## Format localized labels
 
-Use `string.Format` with an observable ViewModel format string or a
-strongly typed resource property. Declare the resource class's XAML
+In 3.7, use [`{Loc ItemsSummary, Count, Total}`](#localize-strings-with-txlocsource-and-txloc)
+to follow the element's `Language`. For a culture or format string supplied
+by your view model, use `string.Format`. Declare the resource class's XAML
 namespace and use `prefix:Type.Property` in the format argument.
 
 ```xml
@@ -233,7 +234,7 @@ non-generic class exposing a `public static ResourceManager` property), declare
         xmlns:res="clr-namespace:MyApp.Properties"
         xmlns:tx="urn:typed-xaml"
         tx:LocSource="res:Strings">
-    <StackPanel Spacing="8">
+    <StackPanel>
         <TextBlock Text="{Loc WelcomeTitle}" />
         <Button Content="{tx:Loc Key=SaveButton}" />
     </StackPanel>
@@ -250,18 +251,42 @@ non-generic class exposing a `public static ResourceManager` property), declare
   class's resource manager, it uses the constant key from the getter.
   A constant string fallback is fine. Computed keys, multiple lookups and
   properties available only in a compiled assembly use the property name.
-- **Runtime `Language` reactivity:** Native lowers each lookup to a generated
-  `OneWay` binding on `FrameworkElement.LanguageProperty` that reads
-  `ResourceManager.GetString(key, culture)` with zero runtime DLLs, so updating
-  `Language` on a window or subtree refreshes translated labels automatically.
-- **Constraints:** Place `tx:LocSource` once as a non-conditional attribute on
-  the root element. Use `{tx:Loc Key}` directly on a property attribute with one
-  non-empty literal key—do not nest it inside another markup extension or write
-  it as `<tx:Loc>`. [Localization diagnostics](Diagnostics.md#tx0243)
+- **Live language changes.** Native generates a one-way binding that reads
+  `ResourceManager.GetString(key, culture)`. Changing `Language` on a window
+  or subtree refreshes the labels that inherit that language.
+- **Placement.** Declare `tx:LocSource` once as a non-conditional attribute on
+  the root element. Use the lookup directly on a property attribute. Nested
+  markup extensions and `<tx:Loc>` object elements are unsupported.
+  See [localization diagnostics](Diagnostics.md#tx0243).
+
+In 3.7, pass property paths after the key to format live values. For example,
+use `{0} loans due by {1:d}` in `Strings.resx` and `Bis {1:d} fällig – {0} Ausleihen`
+in `Strings.de.resx`. With the root declaration above and a typed data
+context such as `x:DataType="local:LoansViewModel"`, either spelling works.
+
+```xml
+<TextBlock Text="{Loc LoansDue, Count, NextLoan.Due}" />
+<TextBlock Text="{tx:Loc LoansDue, Count, NextLoan.Due}" />
+```
+
+The compiler checks each path against the current binding scope. Each path
+is one-way, even when the view defaults to two-way binding. Notifications for
+`Count`, `NextLoan`, `NextLoan.Due` or the element's `Language` refresh the
+text. Dates and numbers use the same culture as the resource lookup.
+If a path is unavailable or formatting throws `FormatException`, the label
+shows the key.
+
+To put braces around a formatted value, use `{{{0:F1}}}`. With a value
+of `5.1` and German as the element language, both .NET and .NET Framework
+display `{5,1}`. Keep the escaped braces outside the format specifier.
+
+Use a positional key and comma-separated paths for formatted labels.
+`{Loc Key=SaveButton}` and `{Loc SaveButton}` still return the string verbatim,
+including any braces.
 
 ### Check satellite translations at build time
 
-In 3.6, enable this optional check in the WPF project file to find missing
+Starting in 3.6, enable this optional check in the WPF project file to find missing
 translations before shipping. It defaults to `false`.
 
 ```xml
@@ -290,11 +315,26 @@ is unambiguous. String keys remain case-sensitive.
 For `ResXFileRef` entries, the check reads the declared resource type in
 the XML. A linked `System.String`
 counts as a translation without the checker opening the linked file.
-The check skips unpaired files, non-string resources and designer metadata.
-It checks key presence only. Extra keys and empty translations are allowed.
+Extra keys are allowed. The check ignores non-string resources and designer
+metadata. An empty string satisfies the key presence check.
 
-Missing keys produce warnings. Normal `ResourceManager` culture fallback
-still applies at runtime. To require complete translations in CI, run
+In 3.7, the same option checks that keys used with arguments still exist as
+strings in the matching neutral `.resx`, then checks their formats.
+For `{Loc LoansDue, Count, NextLoan.Due}`, the neutral string and each existing
+translation must include both `{0}` and `{1}`. Translators can reorder or repeat
+placeholders, add alignment or format specifiers, and write literal braces as
+`{{` and `}}`. Missing, out-of-range or malformed placeholders produce
+[TX0244](Diagnostics.md#tx0244). The check also runs on a neutral format
+without satellites.
+
+The compiler identifies local resources from generated resource classes or
+a read-only property that constructs a `ResourceManager` directly. It skips
+format validation for opaque managers, external assemblies, linked `ResXFileRef`
+values and keys used only as plain labels. A value's type determines which
+format specifiers it accepts at runtime.
+
+Normal `ResourceManager` culture fallback still applies at runtime.
+To require complete translations in CI, run
 
 ```powershell
 dotnet build CheckoutDemo.csproj -p:TypedXamlCheckTranslations=true -warnaserror:TX0244

@@ -4,8 +4,11 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Emission;
 
 namespace TypedXaml.Wpf.Core.Native;
 
@@ -79,16 +82,48 @@ internal sealed partial class WpfNativeMarkupRewriter
             named.ContainingNamespace.ToDisplayString() == "System";
     }
 
-    private static IPropertySymbol? FindFilterableProperty(INamedTypeSymbol row, string path)
+    private sealed record QueryPath(ITypeSymbol Type, string Read, bool Lifted);
+
+    // The compiled column binder checks the authored path independently (including setters
+    // and navigation spans). Build a getter for the same path without creating WPF bindings
+    // for every row just to evaluate the filter.
+    private static QueryPath? ReadQueryPath(INamedTypeSymbol row, string path)
     {
-        var property = TypeMemberFinder.FindProperty(row, path);
-        if (property is not { IsStatic: false, IsIndexer: false, CanBeReferencedByName: true,
-                GetMethod.DeclaredAccessibility: Accessibility.Public, Type.IsRefLikeType: false })
-            return null;
-        return IsFilterableScalar(property.Type) ? property : null;
+        ITypeSymbol current = row;
+        var read = "row";
+        var lifted = false;
+        foreach (var part in path.Split('.'))
+        {
+            if (!SyntaxFacts.IsValidIdentifier(part) || part.StartsWith("@", StringComparison.Ordinal) ||
+                WpfExpressionPaths.UnwrapNullable(current) is not INamedTypeSymbol receiver ||
+                TypeMemberFinder.FindProperty(receiver, part) is not { CanBeReferencedByName: true } property ||
+                !WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false) ||
+                property.Type.TypeKind == TypeKind.Dynamic)
+                return null;
+            var optional = read != "row" && (current.IsReferenceType ||
+                current.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T);
+            lifted |= optional;
+            read += (optional ? "?." : ".") + CodeGenUtilities.EscapeIdentifier(part);
+            current = property.Type;
+        }
+        return new QueryPath(current, read, lifted);
     }
 
-    private static void OfferColumnQueryCompletion(ColumnQuery probe, List<ColumnQuery> columns,
+    private bool CanSearchLookup(XamlObjectNode column, XamlPropertyAssignment lookup, BindingContext context)
+    {
+        context = context.WithXmlNamespaces(column.XmlNamespaces);
+        if (context.DataType is null || !WpfCompiledBinding.IsDirectMarker(lookup.Value, context) ||
+            !parser.TryParseMarkupExtension(lookup.Value.Trim(), out var markup) ||
+            column.PropertyAssignments.FirstOrDefault(a => a is { XmlNamespace.Length: 0, PropertyName: "DisplayMemberPath" }) is not { } display)
+            return false;
+        var path = markup.Arguments.FirstOrDefault(a => !a.IsNamed || a.Name == "Path").Value;
+        return !string.IsNullOrWhiteSpace(path) &&
+            ReadQueryPath(context.DataType, XamlQuotedValueSemantics.TrimAndUnquote(path).Trim()) is { } source &&
+            WpfNativeItemsSourceType.GetItemType(source.Type, context.Compilation) is { } item &&
+            ReadQueryPath(item, display.Value)?.Type.SpecialType == SpecialType.System_String;
+    }
+
+    private void OfferColumnQueryCompletion(ColumnQuery probe, List<ColumnQuery> columns,
         List<XamlPropertyAssignment> options, INamedTypeSymbol row, BindingContext context)
     {
         var query = context.NativePathQuery!;
@@ -96,8 +131,19 @@ internal sealed partial class WpfNativeMarkupRewriter
             !probe.Column.PropertyAssignments.Any(p => p.XmlNamespace.Length == 0 && p.PropertyName == name);
         var bind = probe.Bind.Value.Trim();
         // CompactColumns already offers direct string filters on 3.4.
-        if (query.SupportsGrid35 && Available("Filter") && FindFilterableProperty(row, bind) is not null)
-            query.Members!.Add("Filter");
+        var nested = bind.Contains('.');
+        if ((!nested || query.SupportsGrid37) && ReadQueryPath(row, bind) is { } member)
+        {
+            if (query.SupportsGrid35 && Available("Filter") && IsFilterableScalar(member.Type))
+                query.Members!.Add("Filter");
+            if (query.SupportsGrid37 && Available("Searchable") && !options.Any(a => a.PropertyName == "Items.SearchMembers"))
+            {
+                var lookup = probe.Column.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "Lookup", XmlNamespace.Length: 0 });
+                var keyed = lookup is not null && probe.Column.PropertyAssignments.Any(a => a is { PropertyName: "SelectedValuePath", XmlNamespace.Length: 0 });
+                if (keyed ? CanSearchLookup(probe.Column, lookup!, context) : member.Type.SpecialType == SpecialType.System_String)
+                    query.Members!.Add("Searchable");
+            }
+        }
         if (Available("Sort") && !options.Any(a => a.PropertyName == "Items.SortBy"))
         {
             var path = ColumnSortPath(probe.Column, bind);
@@ -174,7 +220,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     private bool AddColumnQueries(List<ColumnQuery> columns, List<XamlPropertyAssignment> options,
         INamedTypeSymbol host, INamedTypeSymbol row, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, List<(string Name, bool Descending)> sort,
-        List<string> members, List<WpfNativeColumnFilter> filters, XElement grid)
+        List<WpfNativeSearchMember> members, List<WpfNativeColumnFilter> filters, XElement grid)
     {
         WpfPendingBindingValidationException? pendingValidation = null;
         foreach (var column in columns)
@@ -209,58 +255,78 @@ internal sealed partial class WpfNativeMarkupRewriter
                 continue;
             }
 
-            var hasLookup =
-                column.Column.PropertyAssignments.Any(a => a.PropertyName == "Lookup" && a.XmlNamespace.Length == 0);
-            var isKeyLookup = hasLookup &&
+            var lookup =
+                column.Column.PropertyAssignments.FirstOrDefault(a => a.PropertyName == "Lookup" && a.XmlNamespace.Length == 0);
+            var isKeyLookup = lookup is not null &&
                 column.Column.PropertyAssignments.Any(a => a.PropertyName == "SelectedValuePath" && a.XmlNamespace.Length == 0);
+            if (context.NativePathQuery is { SupportsGrid37: false, ProbeMember: not null } &&
+                (path.Contains('.') || isKeyLookup && option.PropertyName == "Searchable"))
+                continue;
+            var member = ReadQueryPath(row, path);
             if (option.PropertyName == "Searchable")
             {
-                if (isKeyLookup)
-                    return Error(option, "cannot search a key-backed Lookup column; Bind holds the key rather than the displayed label.");
-                var searchableProp = TypeMemberFinder.FindProperty(row, path);
-                if (searchableProp is not { IsStatic: false, IsIndexer: false, CanBeReferencedByName: true,
-                        GetMethod.DeclaredAccessibility: Accessibility.Public, Type.SpecialType: SpecialType.System_String })
-                    return Error(option, "requires Bind to name a string property directly on the row.");
                 if (!bool.TryParse(option.Value, out _)) return Error(option, "requires True or False.");
                 if (options.Any(a => a.PropertyName == "Items.SearchMembers"))
                     return Error(option, "cannot be combined with SearchMembers on its grid.");
                 if (!options.Any(a => a.PropertyName == "Items.Search"))
                     return Error(option, "requires Search on its grid.");
-                if (members.Contains(path)) return Error(option, "can include a row property only once.");
-                members.Add(path);
+                if (members.Any(m => m.Member == path)) return Error(option, "can include a row property only once.");
+                if (isKeyLookup)
+                {
+                    if (member is null || !WpfCompiledBinding.IsDirectMarker(lookup!.Value, context.WithXmlNamespaces(column.Column.XmlNamespaces)) ||
+                        !column.Column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "DisplayMemberPath" }))
+                        return Error(option, "requires a bound Lookup with a string DisplayMemberPath to search a stored key by label.");
+                    var id = nextLookupId++;
+                    (lookupSearchIds ??= new()).Add((lookup.Line, lookup.Column), id);
+                    // Display indexes boxed keys. Preserve its equality for custom IDs whose
+                    // IEquatable<T> differs from object.Equals, and avoid boxing scalar keys.
+                    var type = "object";
+                    if (IsFilterableScalar(member.Type))
+                    {
+                        type = member.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                        if (member.Lifted && member.Type.IsValueType && member.Type.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T)
+                            type += "?";
+                    }
+                    members.Add(new(path, member.Read, id, "__WXSG_Lookup_" + WpfNativeBindingCompiler.Identity(context.Document), type));
+                }
+                else
+                {
+                    if (member?.Type.SpecialType != SpecialType.System_String)
+                        return Error(option, "requires Bind to name a readable string property or dotted path on the row.");
+                    members.Add(new(path, member.Read));
+                }
                 continue;
             }
 
-            var filterProp = FindFilterableProperty(row, path);
-            if (filterProp is null)
-                return Error(option, "requires Bind to name a readable string, enum, Boolean, or scalar property directly on the row.");
+            if (member is null || !IsFilterableScalar(member.Type))
+                return Error(option, "requires Bind to name a readable string, enum, Boolean, or scalar property or dotted path on the row.");
             if (context.NativePathQuery is { SupportsGrid35: false, ProbeMember: not null } &&
-                (isKeyLookup || filterProp.Type.SpecialType != SpecialType.System_String))
+                (isKeyLookup || member.Type.SpecialType != SpecialType.System_String))
                 continue;
 
             WpfNativeColumnFilterKind kind;
             ITypeSymbol expectedType;
             string valueType;
             bool rowIsNullable;
-            if (filterProp.Type.SpecialType == SpecialType.System_String)
+            if (member.Type.SpecialType == SpecialType.System_String)
             {
                 kind = isKeyLookup ? WpfNativeColumnFilterKind.StringExact : WpfNativeColumnFilterKind.StringContains;
-                expectedType = filterProp.Type;
+                expectedType = member.Type;
                 valueType = "string";
                 rowIsNullable = false;
             }
             else
             {
                 kind = WpfNativeColumnFilterKind.ValueExact;
-                expectedType = WpfExpressionPaths.UnwrapNullable(filterProp.Type);
+                expectedType = WpfExpressionPaths.UnwrapNullable(member.Type);
                 valueType = expectedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                rowIsNullable = filterProp.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+                rowIsNullable = member.Lifted || member.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
             }
 
             // DataGridColumn is outside the tree. Put each typed filter on the grid,
             // retaining the original attribute location for diagnostics and navigation.
             var property = "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document)
-                + ".ColumnFilter" + filters.Count;
+                + "." + WpfNativeControlBehaviorEmitter.ColumnFilterName(filters.Count, kind);
             var target = new XAttribute(XName.Get(property, "clr-namespace:" + context.Document.ClassNamespace), "");
             try
             {
@@ -278,7 +344,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 continue;
             }
             if (!IsDesignerPreview) grid.Add(target);
-            filters.Add(new WpfNativeColumnFilter(path, kind, valueType, rowIsNullable));
+            filters.Add(new WpfNativeColumnFilter(path, member.Read, kind, valueType, rowIsNullable));
         }
         if (pendingValidation is not null) throw pendingValidation;
         return true;

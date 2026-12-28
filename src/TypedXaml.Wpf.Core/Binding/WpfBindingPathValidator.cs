@@ -81,11 +81,11 @@ internal static partial class WpfBindingPathValidator
 
     public static ImmutableArray<WpfBindingMigrationFinding> ClassifyMigrationBindings(XamlDocumentModel document,
         string authoredXaml, Compilation compilation, CancellationToken cancellationToken, BindingObserver? observe = null,
-        bool implicitExtensions = false)
+        bool implicitExtensions = false, WpfBindingMigrationEdits? authored = null)
     {
         if (!document.IsValid) return ImmutableArray<WpfBindingMigrationFinding>.Empty;
         var findings = ImmutableArray.CreateBuilder<WpfBindingMigrationFinding>();
-        var authored = WpfBindingMigrationEdits.TryRead(authoredXaml, document.XmlNamespaces);
+        authored ??= WpfBindingMigrationEdits.TryRead(authoredXaml, document.XmlNamespaces);
         ValidateCore(document, compilation, cancellationToken, resourceDictionary: false, nativeRowTypes: true, findings,
             authored, observe: observe, implicitExtensions: implicitExtensions);
         return findings.ToImmutable().Sort(static (left, right) =>
@@ -174,6 +174,14 @@ internal static partial class WpfBindingPathValidator
                 (nativeRowTypes ? WpfDataGridRowType.IsDataGridColumn(type, parent) : IsA(type, "System.Windows.Controls.DataGridColumn")) ||
                 (resourceDictionary || nativeRowTypes) && IsA(type, "System.Windows.FrameworkTemplate"))
                 parent = parent.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
+            // The popup has its own data context. Start the boundary here so the
+            // menu, its Items property element and its direct children agree.
+            if (findings is not null && node.DataType is null && IsA(type, "System.Windows.Controls.ContextMenu") &&
+                !node.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "InheritDataContext" } or
+                    { XmlNamespace: WpfXmlNamespaces.TypedXaml, PropertyName: "ContextMenu.InheritDataContext" } &&
+                    string.Equals(a.Value.Trim(), "True", StringComparison.OrdinalIgnoreCase) &&
+                    migrationEdits?.UsesOwnerPlacementTarget(a) == true))
+                parent = parent.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
             var isClasslessControlTemplate = resourceDictionary && WpfNativeDictionaryTypeScopes.IsControlTemplate(type, parent);
             if (isClasslessControlTemplate)
                 parent = parent.WithoutCompiledBindings();
@@ -260,7 +268,7 @@ internal static partial class WpfBindingPathValidator
                     AddMigrationFinding(findings, bindingPath, mode, current, line, column, supportsPathCheck,
                         plan: null, ownDesignHint is not null,
                         unverifiedReason: DescribeUnverifiedBinding(sourceNames, bindingPath, supportsPathCheck),
-                        usesCodeBehindHint: ownCodeBehindHint);
+                        usesCodeBehindHint: ownCodeBehindHint, reviewReason: "Binding elements need manual migration.");
                     if (path is not null)
                         observe?.Invoke(path, supportsPathCheck && ownDesignHint is null ? current.DataType : null,
                             findings[findings.Count - 1]);
@@ -355,9 +363,14 @@ internal static partial class WpfBindingPathValidator
             }
             foreach (var child in node.ConstructorArguments) Walk(child, current, inheritedDesignHint: ownDesignHint, inheritedCodeBehindHint: ownCodeBehindHint);
             var childContext = formContent ?? (isClasslessControlTemplate ? current.WithCompiledBindings() : current);
-            if (findings is not null && node.DataType is null && IsA(type, "System.Windows.Controls.ContextMenu") &&
-                !node.PropertyAssignments.Any(a => a.PropertyName is "ContextMenu.InheritDataContext" or "InheritDataContext" &&
-                    string.Equals(a.Value.Trim(), "True", StringComparison.OrdinalIgnoreCase)))
+            // Migration sees the authored tree, before Native lowers these bodies
+            // into templates. A property on the view cannot prove a row's binding.
+            var repeat = findings is not null && node.XmlNamespace == WpfXmlNamespaces.TypedXaml && node.XmlTypeName == "For";
+            if (findings is not null &&
+                (node.XmlNamespace == WpfXmlNamespaces.TypedXaml && node.XmlTypeName is "Loaded" or "When" ||
+                 node.XmlNamespace == WpfXmlNamespaces.Presentation && node.XmlTypeName == "ContentControl" &&
+                 node.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "DetailOf" } or
+                     { XmlNamespace: WpfXmlNamespaces.TypedXaml, PropertyName: "ContentControl.DetailOf" })))
                 childContext = childContext.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
             // The authored detail has a direct child. Native preparation places
             // that child in a DataTemplate at the source attribute's coordinates.
@@ -369,7 +382,9 @@ internal static partial class WpfBindingPathValidator
             var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, type, current)
                 ? gridViewRowType : null;
             foreach (var child in node.ChildObjects)
-                Walk(child, childContext, styleScope: styleScope, inheritedDesignHint: editForm ? null : ownDesignHint,
+                Walk(child, repeat && child is not { XmlNamespace: WpfXmlNamespaces.TypedXaml, XmlTypeName: "Empty" }
+                        ? childContext.WithDataType(null, MissingDataTypeReason.ScopeBoundary) : childContext,
+                    styleScope: styleScope, inheritedDesignHint: editForm ? null : ownDesignHint,
                     gridViewRowType: directGridViewChildRow, inheritedCodeBehindHint: editForm ? false : ownCodeBehindHint);
 
             DesignTypeHint? EffectiveDesignHint(BindingContext valueContext, bool inheritsParent)
@@ -592,12 +607,22 @@ internal static partial class WpfBindingPathValidator
         var plan = canConvert ? migrationEdits?.Plan(assignment.Line, assignment.Column, assignment.PropertyName, assignment.Value,
             normalizedPath, replacementMode, updateTrigger, designHint?.DataContext, designHint?.TypeToken,
             WpfMarkupExtensionSemantics.IsImplicitExtension("Bind", assignment.Value, context)) : null;
+        var target = type?.Name + "." + assignment.PropertyName;
         AddMigrationFinding(findings, path, effectiveMode, context, assignment.Line, assignment.Column, supportsPathCheck,
             plan, designHint is not null, requireStableEndpoint: declaredMode == "Default" && effectiveMode == "TwoWay",
-            targetName: type?.Name + "." + assignment.PropertyName,
+            targetName: target,
             unverifiedReason: DescribeUnverifiedBinding(markup.NamedArguments.Keys, normalizedPath, supportsPathCheck),
-            usesCodeBehindHint: usesCodeBehindHint);
+            usesCodeBehindHint: usesCodeBehindHint, reviewReason: plan is null && observe is not null ? ReviewReason() : null);
         observe?.Invoke(assignment, supportsPathCheck && designHint is null && !usesCodeBehindHint ? context.DataType : null, findings[findings.Count - 1]);
+
+        string ReviewReason()
+        {
+            var option = markup.NamedArguments.Keys.FirstOrDefault(name => name is not ("Path" or "Mode" or "UpdateSourceTrigger"));
+            if (option is not null) return option + " needs manual migration.";
+            if (normalizedPath.Contains(".")) return "Automatic migration requires a single source property.";
+            if (!display && !editableText) return target + " with Mode=" + effectiveMode + " needs manual migration.";
+            return "Could not verify equivalent updates for " + target + ".";
+        }
     }
 
     internal static IPropertySymbol? ResolveStableProperty(string path, ITypeSymbol? source) =>
@@ -874,7 +899,8 @@ internal static partial class WpfBindingPathValidator
     private static void AddMigrationFinding(ImmutableArray<WpfBindingMigrationFinding>.Builder findings, string path,
         string? mode, BindingContext context, int line, int column, bool supportsPathCheck,
         WpfBindingMigrationEdits.EditPlan? plan, bool usesDesignHint, bool requireStableEndpoint = false,
-        string? targetName = null, string? unverifiedReason = null, bool usesCodeBehindHint = false)
+        string? targetName = null, string? unverifiedReason = null, bool usesCodeBehindHint = false,
+        string? reviewReason = null)
     {
         path = NormalizePath(path);
         var effectiveMode = NormalizeMode(mode);
@@ -924,7 +950,8 @@ internal static partial class WpfBindingPathValidator
         {
             Edits = kind == WpfBindingMigrationKind.Convertible && plan is { } conversion
                 ? conversion.Edits : ImmutableArray<WpfBindingMigrationEdit>.Empty,
-            AttributeSpan = kind == WpfBindingMigrationKind.Convertible ? plan?.AttributeSpan : null
+            AttributeSpan = kind == WpfBindingMigrationKind.Convertible ? plan?.AttributeSpan : null,
+            ReviewReason = kind == WpfBindingMigrationKind.Valid ? reviewReason : null
         });
     }
 
@@ -939,25 +966,25 @@ internal static partial class WpfBindingPathValidator
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (element.Attribute(design + "DataContext") is not { } dataContext) continue;
-            string? type = null;
-            if (MarkupParser.TryParseMarkupExtension(dataContext.Value, out var markup))
-            {
-                var separator = markup.Name.IndexOf(':');
-                if (separator > 0 && markup.Name.Substring(separator + 1) == "DesignInstance" &&
-                    element.GetNamespaceOfPrefix(markup.Name.Substring(0, separator)) == design &&
-                    markup.Arguments.All(argument => !argument.IsNamed || argument.Name is "Type" or "IsDesignTimeCreatable") &&
-                    markup.Arguments.Count(argument => argument.Name == "Type") <= 1)
-                {
-                    if (markup.PositionalArguments.IsEmpty)
-                        markup.NamedArguments.TryGetValue("Type", out type);
-                    else if (markup.PositionalArguments.Length == 1 && !markup.NamedArguments.ContainsKey("Type"))
-                        type = markup.PositionalArguments[0];
-                }
-            }
             // An unsupported design declaration starts a new design scope as well.
-            hints[WpfBindingMigrationEdits.Position(element)] = new DesignTypeHint(dataContext, type);
+            hints[WpfBindingMigrationEdits.Position(element)] = new DesignTypeHint(dataContext, ReadDesignType(dataContext));
         }
         return hints.ToImmutable();
+    }
+
+    internal static string? ReadDesignType(XAttribute dataContext)
+    {
+        if (dataContext.Parent is not { } element ||
+            !MarkupParser.TryParseMarkupExtension(dataContext.Value, out var markup)) return null;
+        var separator = markup.Name.IndexOf(':');
+        if (separator <= 0 || markup.Name.Substring(separator + 1) != "DesignInstance" ||
+            element.GetNamespaceOfPrefix(markup.Name.Substring(0, separator)) != WpfXmlNamespaces.BlendDesign ||
+            markup.Arguments.Any(argument => argument.IsNamed && argument.Name is not ("Type" or "IsDesignTimeCreatable")) ||
+            markup.Arguments.Count(argument => argument.Name == "Type") > 1) return null;
+        if (markup.PositionalArguments.IsEmpty)
+            return markup.NamedArguments.TryGetValue("Type", out var type) ? type : null;
+        return markup.PositionalArguments.Length == 1 && !markup.NamedArguments.ContainsKey("Type")
+            ? markup.PositionalArguments[0] : null;
     }
 
     internal static bool IsRuntimeShaped(ITypeSymbol type)

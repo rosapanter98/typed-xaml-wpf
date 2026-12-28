@@ -55,7 +55,7 @@ public sealed partial class Form
         else Dispatcher.InvokeAsync(QueueErrorRefresh, DispatcherPriority.DataBind);
     }
 
-    private void QueueErrorRefresh()
+    internal void QueueErrorRefresh()
     {
         // Errors can be removed and added in one transfer. Read the settled editor bindings.
         if (refreshQueued) return;
@@ -157,13 +157,13 @@ public sealed partial class Form
                 if (field.Editor is { } editor)
                 {
                     if (editor is IPendingInputEditor { InvalidInput: true } invalid)
-                        current.Add(new($"{field.Caption} needs {invalid.InvalidMessage}.", field.Bind));
+                        current.Add(new($"{field.MessageCaption} needs {invalid.InvalidMessage}.", field.Bind));
                     IEnumerable<ValidationError> bindingErrors = Validation.GetErrors(editor);
                     if (field.EditorTemplate != null) bindingErrors = bindingErrors.Concat(TemplateErrors(editor));
                     foreach (var error in bindingErrors)
                     {
                         var message = error.ErrorContent?.ToString();
-                        current.Add(new(string.IsNullOrWhiteSpace(message) ? $"Check {field.Caption}." : message, field.Bind));
+                        current.Add(new(string.IsNullOrWhiteSpace(message) ? $"Check {field.MessageCaption}." : message, field.Bind));
                     }
                 }
                 else if (field.ErrorMessage != null) current.Add(new(field.ErrorMessage, field.Bind));
@@ -173,7 +173,7 @@ public sealed partial class Form
                 if (!editor.InvalidInput) continue;
                 var field = Enclosing((DependencyObject)editor);
                 var name = AutomationProperties.GetName((DependencyObject)editor);
-                if (string.IsNullOrWhiteSpace(name)) name = field?.Caption ?? "This field";
+                if (string.IsNullOrWhiteSpace(name)) name = field?.MessageCaption ?? "This field";
                 current.Add(new($"{name} needs {editor.InvalidMessage}.", field?.Bind));
             }
 

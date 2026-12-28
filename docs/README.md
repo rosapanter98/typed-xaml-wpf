@@ -2,7 +2,7 @@
 
 Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
-The [3.6 upgrade guide](Upgrade3.md) covers [what's new in 3.6](Upgrade3.md#whats-new-in-36) (direct DataGrid cells, compiled direct `DataTrigger`s, `<tx:Match>`, `tx:ThemeGroup`, `{tx:Loc}`, parameterized `{Call}`, and `analyze --perf`), [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings), a [filter component](Upgrade3.md#2-reactive-component-authoring) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
+The [3.7 upgrade guide](Upgrade3.md) covers [grid search and summaries, drafts, shortcuts, localization and editor changes](Upgrade3.md#whats-new-in-37). It also explains [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
 
 ## Compact syntax
 
@@ -11,7 +11,7 @@ forms below still work.
 
 | Task | Guide |
 | --- | --- |
-| Upgrade an existing app | [Check 3.6 features, defaults and rollback](Upgrade3.md) · [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
+| Upgrade an existing app | [Check 3.7 features, defaults and rollback](Upgrade3.md) · [Preview a whole view](Migration.md#type-this-view-in-visual-studio-37) · [Visual Studio settings](EditorCompatibility.md) |
 | Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
 | Browse records (2.5) | [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) · [Defer thumbnails](SimpleXaml.md#defer-thumbnail-bindings) · [Checkout example](../samples/EquipmentCheckout/Views/LoanBrowser.xaml) |
 | Protect a draft or edit a grid cell | [Form, Section, FormActions, ValidationSummary, ConfirmButton, Lookup and Editor](Forms.md) |
@@ -57,7 +57,7 @@ forms below still work.
 | [Match a property pattern](SimpleXaml.md#match-properties-in-an-expression) | `Visibility="{tx:Visible 'Item is { Schedule.DaysLate: > 7 }'}"` |
 | [Write an expression](SimpleXaml.md#put-small-display-expressions-in-xaml) | `IsEnabled='{tx:Expression Code="ItemCount > 0"}'` |
 | [Combine values](SimpleXaml.md#format-a-label-or-choose-a-brush) | `Text="{tx:Format 'Showing {VisibleCount} of {TotalCount} items'}"` |
-| [Localize a string (3.6)](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc) | `tx:LocSource="res:Strings"` on root and `Text="{Loc SaveButton}"` / `Text="{tx:Loc SaveButton}"` |
+| [Localize a string](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc) | `tx:LocSource="res:Strings"` on root and `Text="{Loc SaveButton}"` or `Text="{Loc LoansDue, Count, NextLoan.Due}"` |
 | [Find missing translations](SimpleXaml.md#check-satellite-translations-at-build-time) | Set `TypedXamlCheckTranslations` to `true` for [TX0244](Diagnostics.md#tx0244) warnings in existing satellite files |
 | [Show a task result](SimpleXaml.md#show-an-async-result-and-command-state) | `Text="{tx:Async LookupTask, FallbackValue=Loading}"` |
 
@@ -96,7 +96,8 @@ forms below still work.
 | Inline state setters (2.10) | `Hover.Background="..."`, `Focus.BorderBrush="..."`, `Pressed.Opacity="..."`, `Disabled.Opacity="..."`, `Checked.*`, `Selected.*` — compiled into native WPF `Style` triggers (moves matching base attributes into base `Setter`s and preserves `Style="..."` via `BasedOn`) |
 | [Show an empty list template](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | `tx:Items.EmptyTemplate="{StaticResource Empty}"` |
 | [Generate read-only columns](SimpleXaml.md#infer-a-row-type-from-itemssource) | `<DataGrid ItemsSource="{tx:Bind Loans}" IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower" />` |
-| [Edit and summarize a grid](GridEditing.md) (3.5–3.6) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `Lookup="{Bind Suppliers}"`, `Sort`, `Filter`, `Summary`, `ShowValidation`, `RememberLayout`, and [direct display cells](GridEditing.md#direct-display-cells) |
+| [Edit and summarize a grid](GridEditing.md) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `<Column Bind="{= Rate * Hours}" Summary="Sum"/>`, lookup search, nested filters and [direct display cells](GridEditing.md#direct-display-cells) |
+| [Protect an unsaved draft](Forms.md#protect-a-draft-when-switching-rows) | `ui:Form.GuardSelection="{Binding ElementName=LoanForm}"` on a read-only, single-select grid and `<ui:ChangeSummary/>` inside the form |
 | [Track unsaved input](Forms.md#track-unsaved-input) (3.5) | `<StackPanel tx:Form.IsDirty="{Bind IsDirty}">` |
 | [Type explicit DataGrid columns](SimpleXaml.md#type-templates-styles-and-grid-columns) | `tx:DataGrid.RowType="vm:Loan"` |
 | [Defer a section](SimpleXaml.md#load-a-view-section-when-it-is-needed) | `tx:ContentControl.Load="{tx:Bind ShowDetails}"` |

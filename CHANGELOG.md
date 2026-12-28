@@ -1,5 +1,49 @@
 # Changelog
 
+## [3.7.0]
+
+### Search and total the same grid
+
+- Search a nested string such as `Customer.Name` or the displayed supplier
+  name of a key-backed lookup. A column filter on that lookup still tests the
+  stored key. Live filtering follows changes to nested objects and the lookup
+  directory. Search and filter changes wait for a pending edit to finish.
+- Use `<Column Bind="{= Quantity * DailyRate}" Summary="Sum" Format="N2" />`
+  to display each charge and total the filtered rows. The total uses the
+  unrounded numbers. Cached value summaries update the affected blocks on
+  a tail append or removal. Grids with only `Count` summaries track rows
+  entering and leaving the view without rescanning it after every edit.
+  See [grid editing](docs/GridEditing.md).
+- In the [250,000-row Checkout comparison](docs/BindingComparison.md#visible-direct-grids-in-37),
+  appending 64 rows with a quantity total took 0.70 ms in 3.7 and 3.10 ms in
+  3.6. The optional shared queue reduced worker allocations for a burst of
+  direct cell updates by 98.5% with the UI running concurrently.
+
+### Protect drafts and register shortcuts
+
+- With the optional Controls package, use
+  [`ui:Form.GuardSelection`](docs/Forms.md#protect-a-draft-when-switching-rows)
+  on a read-only, single-select grid with explicit two-way selection.
+  `ui:ChangeSummary` links changed field labels to their editors.
+- A [command palette](docs/Controls.md#navigation-and-commands) can listen for
+  `OpenGesture` and command `Gesture` inside a named `GestureScope`. Existing
+  `Shortcut` hints continue to work with host-owned input bindings.
+
+### Localized messages and Visual Studio
+
+- Use [`{Loc LoansDue, Count, NextLoan.Due}`](docs/SimpleXaml.md#format-localized-labels)
+  for live values formatted in the element's language. Optional translation
+  checks catch mismatched placeholder indices in satellite resources.
+- In Visual Studio, choose [Type this view…](docs/Migration.md#type-this-view-in-visual-studio-37)
+  on the root `x:Class`. Preview the changes and see why other bindings stay
+  in WPF. Confirm the runtime type, then apply the edits in one undo step.
+- On multi-target WPF projects, `typed-xaml expand` and `typed-xaml eject`
+  now build targets serially to avoid two temporary compilations writing
+  the same intermediate assembly.
+
+The [upgrade guide](docs/Upgrade3.md#whats-new-in-37) covers compatibility and
+rollback. WPF bindings remain the default. The shared dispatcher queue stays opt-in.
+
 ## [3.6.0]
 
 WPF bindings remain the default. The [upgrade guide](docs/Upgrade3.md#whats-new-in-36)

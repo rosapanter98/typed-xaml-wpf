@@ -23,10 +23,10 @@ internal static partial class WpfNativeDirectBindingEmitter
     internal static string Emit(
         XamlDocumentModel document,
         string identity,
-        WpfNativeDirectBindingPlanner planner, string? supportOwner, out WpfNativeBindingSupport shared)
+        WpfNativeDirectBindingPlanner planner, string? supportOwner, bool queueCells, out WpfNativeBindingSupport shared)
     {
         shared = WpfNativeBindingSupport.None;
-        if (!planner.HasEntries || string.IsNullOrWhiteSpace(document.ClassName))
+        if ((!planner.HasEntries && !queueCells) || string.IsNullOrWhiteSpace(document.ClassName))
             return string.Empty;
 
         var sb = new StringBuilder(2048);
@@ -43,6 +43,8 @@ internal static partial class WpfNativeDirectBindingEmitter
         // still contribute their helper requirements to incremental compilations.
         var observation = supportOwner is null ? "__TxObservation_" + identity : "__TxObservation";
         var support = GetSupport(planner.RootEntries);
+        // A DataGrid with an explicit row type can have direct cells without a view binder.
+        if (queueCells) support |= WpfNativeBindingSupport.DirectObservation;
         foreach (var group in planner.TemplateGroups)
             support |= GetSupport(group.Entries);
         if (supportOwner is not null)
@@ -94,10 +96,18 @@ internal static partial class WpfNativeDirectBindingEmitter
 
     internal static void EmitSharedHelpers(StringBuilder sb, WpfNativeBindingSupport support)
     {
-        if ((support & WpfNativeBindingSupport.DirectSession) == 0) return;
+        if ((support & (WpfNativeBindingSupport.DirectSession | WpfNativeBindingSupport.DirectObservation)) == 0) return;
         sb.AppendLine("#if !" + TemporarySymbol);
         sb.AppendLine("#nullable enable");
-        EmitSessionBase(sb, support, shared: true);
+        if ((support & WpfNativeBindingSupport.DirectSession) != 0)
+            EmitSessionBase(sb, support, shared: true);
+        else
+        {
+            // A cells-only project needs the queue, but has no subclasses to initialize a session.
+            sb.AppendLine("    internal static class DirectSession {");
+            EmitObservation(sb, "__TxObservation");
+            sb.AppendLine("    }");
+        }
         sb.AppendLine("#nullable disable");
         sb.AppendLine("#endif");
     }
@@ -430,7 +440,7 @@ internal static partial class WpfNativeDirectBindingEmitter
     }
 
     private const string BatchWorkerTextSymbol = "TYPEDXAML_WPF_BATCH_WORKER_TEXT";
-    private const string SharedDispatcherQueueSymbol = "TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE";
+    internal const string SharedDispatcherQueueSymbol = "TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE";
 
     private static bool CanBatchWorkerText(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
         entry.OneTime || (!entry.IsExpression && !entry.ReadLength && entry.Steps.Length == 1 &&
@@ -459,14 +469,25 @@ internal static partial class WpfNativeDirectBindingEmitter
                 private readonly SharedQueue sharedQueue;
                 private long pendingMask;
 
+                // Retain only the weak cell adapter. Each reservation carries a token so
+                // unloading and recycling cannot consume a newer row's pending update.
+                internal abstract class CellTarget
+                {
+                    private readonly SharedQueue queue;
+                    protected CellTarget(global::System.Windows.Threading.Dispatcher dispatcher) => queue = SharedQueue.For(dispatcher);
+                    internal void Post(global::System.Windows.Threading.Dispatcher dispatcher, int token) =>
+                        queue.PostCell(dispatcher, this, token);
+                    internal abstract void Complete(int token, bool deliver);
+                }
+
                 private readonly struct WorkItem
                 {
-                    internal readonly {{name}} Owner;
+                    internal readonly object Owner;
                     internal readonly int Route;
                     internal readonly global::System.ComponentModel.PropertyChangedEventArgs? Raw;
                     internal readonly global::System.Threading.ExecutionContext? Context;
 
-                    internal WorkItem({{name}} owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
+                    internal WorkItem(object owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
                     {
                         Owner = owner;
                         Route = route;
@@ -476,8 +497,12 @@ internal static partial class WpfNativeDirectBindingEmitter
 
                     internal void Deliver()
                     {
-                        if (Raw is not null) Owner.DeliverRaw(Raw);
-                        else Owner.Deliver(Route);
+                        if (Owner is {{name}} observation)
+                        {
+                            if (Raw is not null) observation.DeliverRaw(Raw);
+                            else observation.Deliver(Route);
+                        }
+                        else ((CellTarget)Owner).Complete(Route, true);
                     }
                 }
 
@@ -600,12 +625,24 @@ internal static partial class WpfNativeDirectBindingEmitter
                         Schedule(owner.dispatcher, retriesRemaining: 2);
                     }
 
+                    internal void PostCell(global::System.Windows.Threading.Dispatcher dispatcher, CellTarget cell, int token)
+                    {
+                        if (dispatcher.HasShutdownStarted) { cell.Complete(token, false); Clear(); return; }
+                        items.Enqueue(new WorkItem(cell, token, null));
+                        Schedule(dispatcher, retriesRemaining: 2);
+                    }
+
                     private void Clear()
                     {
                         while (items.TryDequeue(out var dropped))
                         {
+                            if (dropped.Owner is not {{name}} observation)
+                            {
+                                ((CellTarget)dropped.Owner).Complete(dropped.Route, false);
+                                continue;
+                            }
                             long bit = RouteBit(dropped.Route);
-                            if (bit != 0) UpdateMask(ref dropped.Owner.pendingMask, bit, add: false);
+                            if (bit != 0) UpdateMask(ref observation.pendingMask, bit, add: false);
                         }
                     }
 
@@ -668,13 +705,18 @@ internal static partial class WpfNativeDirectBindingEmitter
                             while (processed < 256 && items.TryDequeue(out var item))
                             {
                                 processed++;
+                                if (item.Owner is not {{name}} observation)
+                                {
+                                    run.Invoke(item);
+                                    continue;
+                                }
                                 long bit = RouteBit(item.Route);
                                 if (bit != 0)
                                 {
-                                    long pending = UpdateMask(ref item.Owner.pendingMask, bit, add: false);
+                                    long pending = UpdateMask(ref observation.pendingMask, bit, add: false);
                                     if (pending < 0 && item.Route != BindingQueue.All) continue;
                                 }
-                                if (item.Owner.target is not null) run.Invoke(item);
+                                if (observation.target is not null) run.Invoke(item);
                             }
                         }
                         finally

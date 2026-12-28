@@ -277,6 +277,8 @@
       <_TypedXamlSupportsGrid34>true</_TypedXamlSupportsGrid34>
       <_TypedXamlSupportsGrid35>true</_TypedXamlSupportsGrid35>
       <_TypedXamlSupportsEditor36>true</_TypedXamlSupportsEditor36>
+      <_TypedXamlSupportsGrid37>true</_TypedXamlSupportsGrid37>
+      <_TypedXamlSupportsEditor37>true</_TypedXamlSupportsEditor37>
       <_TypedXamlSupportsColumnEditors>true</_TypedXamlSupportsColumnEditors>
       <_TypedXamlSupportsEditableColumns>true</_TypedXamlSupportsEditableColumns>
       <_TypedXamlSupportsButtonStyles>true</_TypedXamlSupportsButtonStyles>
@@ -286,6 +288,7 @@
     </PropertyGroup>
     <ItemGroup>
       <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews;_TypedXamlSupportsCollections25;_TypedXamlSupportsGrid34;_TypedXamlSupportsGrid35;_TypedXamlSupportsEditor36;_TypedXamlSupportsColumnEditors;_TypedXamlSupportsEditableColumns;_TypedXamlSupportsButtonStyles" />
+      <CompilerVisibleProperty Include="_TypedXamlSupportsGrid37;_TypedXamlSupportsEditor37" />
       <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlAutomaticSelection" Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />
@@ -463,6 +466,7 @@
         WarningsAsErrors="$(WarningsAsErrors)" WarningsNotAsErrors="$(WarningsNotAsErrors)" RuleSet="$(ResolvedCodeAnalysisRuleSet)">
       <Output TaskParameter="PreparedPages" ItemName="_WxsgNativePrepared" />
       <Output TaskParameter="GeneratedSources" ItemName="_WxsgNativeBindingCode" />
+      <Output TaskParameter="LocalizedFormats" ItemName="_WxsgNativeLocalizedFormats" />
       <Output TaskParameter="ContextSources" ItemName="_WxsgNativeContextCode" />
       <Output TaskParameter="WrittenFiles" ItemName="FileWrites" />
       <Output TaskParameter="PreparationSkipped" PropertyName="_WxsgNativePreparationSkipped" />

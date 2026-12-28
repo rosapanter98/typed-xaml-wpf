@@ -17,6 +17,10 @@ internal sealed partial class WpfNativeMarkupRewriter
                 .Select(c => "                case " + c.Id.ToString(CultureInfo.InvariantCulture) + ": { return " + c.ReadKey + "; }"));
             var labels = string.Join("\n", realLookups.Where(c => c.ReadLabel is not null).OrderBy(c => c.Id)
                 .Select(c => "                case " + c.Id.ToString(CultureInfo.InvariantCulture) + ": { return " + c.ReadLabel + "; }"));
+            var checkSearch = lookupSearchIds is null ? "" :
+                "var refreshSearch = changed && owner != null && !readingSearch && (" +
+                string.Join(" || ", lookupSearchIds.Values.OrderBy(id => id).Select(id => "LookupId == " + id.ToString(CultureInfo.InvariantCulture))) +
+                ") && SearchChanged(" + behaviorOwner + ".GetSearch(owner)?.Trim());";
             builder.Append($$"""
             public sealed class {{name}} : global::System.Windows.Controls.DataGridComboBoxColumn,
                 global::System.Windows.Data.IValueConverter
@@ -75,6 +79,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 private global::System.Collections.Generic.Dictionary<object, Choice> nextChoices =
                     new global::System.Collections.Generic.Dictionary<object, Choice>();
 
+            {{(lookupSearchIds is null ? "" : EmitLookupSearch(name))}}
                 private void EnsureSelection()
                 {
                     var binding = (SelectedValueBinding ?? SelectedItemBinding) as global::System.Windows.Data.Binding;
@@ -301,12 +306,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                             }
                         }
                     }
+                    {{checkSearch}}
                     var swapChoices = choices;
                     choices = nextChoices;
                     nextChoices = swapChoices;
                     // A detached column might never rebuild again. Release retired keys and labels now.
                     nextChoices.Clear();
                     if (changed) NotifyPropertyChanged("LookupIndex");
+                    {{(lookupSearchIds is null ? "" : "if (refreshSearch && owner != null) " + behaviorOwner + ".LookupChanged(owner);")}}
                 }
 
                 object global::System.Windows.Data.IValueConverter.Convert(object value, global::System.Type type,
@@ -502,6 +509,48 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
         return builder.ToString();
     }
+
+    private static string EmitLookupSearch(string name) => $$"""
+                private bool readingSearch;
+
+                private static bool MatchesLabel(object value, string term) =>
+                    value is string label && label.IndexOf(term, global::System.StringComparison.CurrentCultureIgnoreCase) >= 0;
+
+                // A rename still repaints cells. Avoid resetting the whole view when
+                // all keys are unchanged and both labels answer the current search alike.
+                private bool SearchChanged(string term)
+                {
+                    if (string.IsNullOrEmpty(term)) return false;
+                    if (choices.Count != nextChoices.Count) return true;
+                    foreach (var pair in nextChoices)
+                    {
+                        if (!choices.TryGetValue(pair.Key, out var previous)) return true;
+                        if (!global::System.Object.ReferenceEquals(previous.Label, pair.Value.Label) &&
+                            MatchesLabel(previous.Label, term) != MatchesLabel(pair.Value.Label, term)) return true;
+                    }
+                    return false;
+                }
+
+                // Resolve labels once per term using the same first-match index as display and copy.
+                internal static global::System.Collections.Generic.HashSet<T> MatchingKeys<T>(
+                    global::System.Windows.Controls.ItemsControl list, int id, string term)
+                {
+                    if (string.IsNullOrEmpty(term)) return null;
+                    foreach (var column in ((global::System.Windows.Controls.DataGrid)list).Columns)
+                    {
+                        if (!(column is {{name}} lookup) || lookup.LookupId != id) continue;
+                        lookup.readingSearch = true;
+                        try { lookup.Connect(); }
+                        finally { lookup.readingSearch = false; }
+                        var matches = new global::System.Collections.Generic.HashSet<T>();
+                        foreach (var pair in lookup.choices)
+                            if (MatchesLabel(pair.Value.Label, term) && pair.Key is T key)
+                                matches.Add(key);
+                        return matches;
+                    }
+                    return null;
+                }
+        """;
 
     private static string EmitFormatConverter(string name) => $$"""
             internal sealed class {{name}} : global::System.Windows.Data.IValueConverter

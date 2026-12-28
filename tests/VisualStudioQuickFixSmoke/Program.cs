@@ -185,6 +185,7 @@ internal static partial class Program
             await VerifyBindingHoverAsync(Path.GetDirectoryName(args.Single())!).ConfigureAwait(false);
             await VerifyEditor36Async().ConfigureAwait(false);
             await VerifyProjectFixAsync(reference).ConfigureAwait(false);
+            await VerifyTypeViewAsync().ConfigureAwait(false);
             Console.WriteLine("Visual Studio quick-fix smoke passed.");
             return 0;
         }
@@ -1076,6 +1077,28 @@ internal static partial class Program
             await CheckAttribute(current, summary.Replace("Summary=\"|\"", "Sum|"), "Summary");
             await CheckFormHover(current, summary.Replace("|", "Sum"), "Summary", "Column.Summary");
             await CheckFormHover(grid34Temporal, summary.Replace("Quantity", "Due").Replace("|", "Max"), "Summary", null);
+
+            var grid37 = current.Solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+                CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, implicitExtensions: true,
+                    grid35: true, grid37: true))).GetProject(projectId)!;
+            var calculated = summary.Replace("Quantity", "{= Quantity * 2}");
+            await CheckAttribute(grid37, calculated, numeric);
+            await CheckAttribute(current, calculated);
+            await CheckAttribute(grid37, calculated.Replace("Quantity * 2", "Quantity > 0"), "Count");
+            await CheckFormHover(grid37, calculated.Replace("|", "Sum"), "Summary", "unrounded");
+            const string customer = """<DataGrid ItemsSource="{Bind Rows}" Search="{Bind Name}"><Column Bind="Draft.Name" Sear| /></DataGrid>""";
+            await CheckAttribute(grid37, customer, "Searchable");
+            await CheckAttribute(current, customer);
+            await CheckAttribute(grid37, customer.Replace("Sear|", "Fil|"), "Filter");
+            await CheckAttribute(current, customer.Replace("Sear|", "Fil|"));
+            var supplier = gridLookup.Replace("/>", " Sear| />")
+                .Replace("<DataGrid ", """<DataGrid Search="{Bind Name}" """);
+            await CheckAttribute(grid37, supplier, "Searchable");
+            await CheckAttribute(current, supplier);
+            await CheckFormHover(grid37, supplier.Replace("Sear|", "Searchable='True'"), "Searchable", "displayed text");
+            Require(XamlFormProperties.ColumnDescriptions(new[] { grid37 })("Filter")?.Contains("nested path") == true &&
+                XamlFormProperties.ColumnDescriptions(new[] { grid37, current })("Filter")?.Contains("nested path") == false,
+                "A linked 3.5 consumer must suppress descriptions that require 3.7.");
 
             // A 3.5 filter in a shared view must not suppress a later 3.4 completion.
             await CheckAttribute(previous, """
@@ -2157,7 +2180,7 @@ internal static partial class Program
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
         string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false,
         bool selectionShorthand = true, bool forms = true, bool advancedForms = true, bool collections = true,
-        bool grid35 = false) =>
+        bool grid35 = false, bool grid37 = false) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
@@ -2171,6 +2194,7 @@ internal static partial class Program
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsEditableColumns = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsButtonStyles = true" : "")}
         {(grid35 ? "build_property._TypedXamlSupportsGrid34 = true\nbuild_property._TypedXamlSupportsGrid35 = true" : "")}
+        {(grid37 ? "build_property._TypedXamlSupportsGrid37 = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

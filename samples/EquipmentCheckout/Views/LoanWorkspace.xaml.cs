@@ -35,11 +35,12 @@ public partial class LoanWorkspace : UserControl
     private void Attach(CheckoutViewModel model)
     {
         DataContext = model;
-#if CHECKOUT_CONTROLS_27
+#if CHECKOUT_CONTROLS_27 && !CHECKOUT_CONTROLS_37
         InputBindings.Add(new KeyBinding(model.CopyLoanIdCommand, Key.C, ModifierKeys.Control | ModifierKeys.Shift));
 #endif
 #if CHECKOUT_FORMS_26
         LoanForm.Validator = model.ValidateLoanAsync;
+#if !CHECKOUT_CONTROLS_37
         Loans.SelectionChanged += (_, e) =>
         {
             if (e.OriginalSource != Loans || model.IsBusy || ReferenceEquals(Loans.SelectedItem, model.Selection))
@@ -52,6 +53,7 @@ public partial class LoanWorkspace : UserControl
                 Loans.GetBindingExpression(DataGrid.SelectedItemProperty)?.UpdateTarget();
         };
 #endif
+#endif
     }
 
 #if CHECKOUT_CONTROLS_27
@@ -61,7 +63,9 @@ public partial class LoanWorkspace : UserControl
     {
         base.OnPreviewKeyDown(e);
         if (e.Handled || Palette.IsOpen || Keyboard.Modifiers != ModifierKeys.Control) return;
+#if !CHECKOUT_CONTROLS_37
         if (e.Key == Key.K) { Palette.Open(); e.Handled = true; }
+#endif
         if (e.Key == Key.F && Query.IsEnabled)
         {
             Query.Focus();

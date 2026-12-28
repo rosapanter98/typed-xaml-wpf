@@ -140,7 +140,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
                 caret, token, implicitProperties, attributeName, implicitExtensions,
-                supportsGrid35: XamlFormProperties.SupportsGrid35(project), supportsEditor36: editor36);
+                supportsGrid35: XamlFormProperties.SupportsGrid35(project), supportsEditor36: editor36,
+                supportsGrid37: XamlFormProperties.SupportsGrid37(project),
+                supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project));
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.
             if (attributeName && !IsStyleTag(text, caret) && !inlineState && !isSyntax)
@@ -251,6 +253,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             // The outer attribute can use the same delimiter as the key.
             // Start completion when the closing semicolon finishes its entity.
             var arg = System.Net.WebUtility.HtmlDecode(head.Substring(end)).Trim();
+            if (arg.EndsWith(",", StringComparison.Ordinal) ||
+                arg.IndexOf(',') >= 0 && arg.EndsWith(".", StringComparison.Ordinal))
+                return true;
             if (arg.Length > 0 && arg[arg.Length - 1] is '\'' or '"')
                 arg = arg.Substring(0, arg.Length - 1).TrimEnd();
             return arg.Length == 0 || arg.EndsWith("=", StringComparison.Ordinal) &&

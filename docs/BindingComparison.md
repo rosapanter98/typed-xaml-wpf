@@ -43,6 +43,76 @@ TypedXaml.Wpf also checks resource keys and value types, infers template and `Da
 
 ## Performance measurements
 
+### Visible direct grids in 3.7
+
+The [Checkout grid](../samples/EquipmentCheckout/Verification/GridStressLiveColumns.xaml)
+started with 250,000 rows. It displayed equipment, an editable borrower, a
+calculated label and a formatted quantity with a running sum. The window was
+visible on a private Windows desktop. The probe checked the displayed and
+accessible total, edited rows and recycled cells on every run.
+
+**Appending rows.** With direct bindings enabled and the shared dispatcher
+queue off, 3.7 took less time in all 16 pairs for both batch sizes. It reuses
+unchanged blocks of the filtered view when a batch changes only the end.
+The timings include collection notifications, layout and dispatcher work.
+Building the row objects is outside the timed interval.
+
+| Append workload | 3.6 median | 3.7 median | 3.6 p95 | 3.7 p95 | Paired time change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One row | 2.809 ms | 0.444 ms | 3.235 ms | 0.537 ms | −84.2% |
+| 64 rows | 3.100 ms | 0.695 ms | 3.509 ms | 0.805 ms | −77.4% |
+
+Each run appended both batch sizes 64 times after four warmups. Each row
+raised an individual collection notification, with one dispatcher drain per
+batch. Every run finished with 254,420 rows and a total quantity of 12,466,107.
+A reset or a change in the middle of a view with value summaries can still
+require a scan. Grids with only `Count` summaries track additions, removals
+and replacements from the view's collection notifications.
+
+**Optional shared queue.** A separate comparison ran 3.7 with
+[`TypedXamlSharedDispatcherQueue`](Upgrade3.md) off and on. A worker changed
+two properties eight times on 16 visible rows. Each burst affected 48 cells,
+including the calculated labels. All 24 pairs reduced the number of posts
+in an untimed, blocked reference burst from 48 to 1.
+
+| Mode | Queue off | Queue on | Worker allocations off / on | Faster with queue |
+| --- | ---: | ---: | ---: | ---: |
+| UI waits for producer | 3.699 ms | 3.429 ms | 55,424 / 592 B | 8 of 8 |
+| UI processes updates concurrently | 3.662 ms | 3.578 ms | 56,973 / 841 B | 10 of 16 |
+
+Worker timings include the UI drain. Allocations cover only the worker
+setters. With concurrent updates, the paired median reduction in worker
+allocations was 98.5%. The median per-run p95 wait for an input-priority
+callback went from 5.06 to 4.77 ms. This tests dispatcher availability
+between bursts. It does not measure physical keyboard or rendering latency.
+The queue remains off by default.
+
+**Editing and input.** The shorter replay showed a higher median edit time
+in 3.7 and with the queue enabled. Most of the variation occurred while
+draining the dispatcher and updating layout after `CommitEdit` returned.
+We repeated both comparisons with four times as many edits per process.
+
+| Full edit | 16 edits per process | 64 edits per process |
+| --- | ---: | ---: |
+| 3.6 → 3.7, queue off | 18.02 → 19.96 ms | 21.59 → 20.26 ms |
+| 3.7, queue off → on | 15.78 → 18.42 ms | 22.06 → 21.11 ms |
+
+In the longer queue test the input-priority p95 went from 4.52 to 4.89 ms.
+Neither edit time nor input delay showed a consistent direction. Use the
+queue for its effect on worker allocations and measure actual interaction
+latency in your app.
+
+**Method.** The [replay instructions](../samples/EquipmentCheckout/README.md#compare-a-visible-grid-with-four-direct-columns)
+use the same sample source, .NET 11 Release builds and alternating process
+order. The first 80 launches used 64 steps each. The version comparison
+used eight pairs per worker mode. The queue comparison used eight blocked
+pairs and 16 concurrent pairs. The 32 extra launches used 256 steps each
+and eight concurrent pairs per comparison. Each process measured 64 worker
+bursts after 16 warmups and 32 input callbacks after four warmups.
+Tables show medians across processes, including the per-run p95s and mean
+worker bytes per burst. Percentage changes use the median of the individual
+pair differences relative to the earlier build or setting.
+
 ### Direct cells and triggers in 3.6
 
 On a 250,000-row grid, 100 scroll jumps on `Customer.Name` took 142.17 ms

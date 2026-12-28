@@ -4,6 +4,17 @@ Visual Studio editor support for [TypedXaml.Wpf](https://rosapanter98.github.io/
 
 ![Typed XAML for WPF in Visual Studio](https://rosapanter98.github.io/typed-xaml-wpf/vsix-showcase.jpg)
 
+## What's new in 3.7.0
+
+With the 3.7 compiler, put the caret on the root `x:Class`, press `Ctrl+.`
+and choose **Type this view…**. Review the proposed data type, each edit and
+the reasons for leaving bindings in WPF. Confirm the runtime type to apply
+the changes to the open buffer. One Undo restores the previous text.
+
+IntelliSense understands nested grid filters, lookup label search, numeric
+expression summaries and the typed paths in formatted `{Loc}` messages.
+Linked projects must agree on the capabilities used by an edit.
+
 ## What's new in 3.6.0
 
 Use IntelliSense to find localization keys from `tx:LocSource`, or use a

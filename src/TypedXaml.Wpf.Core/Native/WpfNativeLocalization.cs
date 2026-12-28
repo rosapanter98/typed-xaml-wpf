@@ -19,7 +19,7 @@ using TypedXaml.Wpf.Core.Framework;
 namespace TypedXaml.Wpf.Core.Native;
 
 /// <summary>Compile-time checked <c>{tx:Loc Key}</c> / <c>{Loc Key}</c> localization backed by a <c>tx:LocSource</c> resource class.</summary>
-internal sealed class WpfNativeLocalization
+internal sealed partial class WpfNativeLocalization
 {
     internal const string DiagnosticId = "TX0243";
     private const string LocSourceName = "LocSource";
@@ -32,11 +32,12 @@ internal sealed class WpfNativeLocalization
     private readonly int? locSourceLine;
     private readonly INamedTypeSymbol? sourceType;
     private readonly bool hasLocSourceError;
-    private readonly List<(int Line, int Column, IPropertySymbol Property)> usages = new();
+    private readonly List<(int Line, int Column, IPropertySymbol Property, int Arguments)> usages = new();
     private readonly CancellationToken cancellationToken;
     private string? typeName;
 
-    internal int Count => usages.Count;
+    // Formatted uses are already counted by the normal MultiBinding emitter.
+    internal int Count => usages.Count(usage => usage.Arguments == 0);
     internal string TypeName => typeName ??= "__WXSG_Loc_" + WpfNativeBindingCompiler.Identity(context.Document);
 
     internal static bool IsDeclaration(string xmlNamespace, string name) =>
@@ -130,7 +131,8 @@ internal sealed class WpfNativeLocalization
         }
     }
 
-    internal bool TryRewrite(XamlPropertyAssignment assignment, BindingContext valueContext)
+    internal bool TryRewrite(XamlPropertyAssignment assignment, BindingContext valueContext,
+        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
     {
         var value = assignment.Value;
         if (!WpfMarkupExtensionSemantics.IsMarkupAttribute(value) ||
@@ -154,9 +156,13 @@ internal sealed class WpfNativeLocalization
             return true;
         }
 
-        if (markup.Arguments.Length != 1 || (markup.Arguments[0].IsNamed && markup.Arguments[0].Name != "Key"))
+        if (markup.Arguments.Length > 1 && valueContext.NativePathQuery is { SupportsEditor37: false })
+            return true;
+
+        if (markup.Arguments.Length == 0 || (markup.Arguments[0].IsNamed &&
+            (markup.Arguments[0].Name != "Key" || markup.Arguments.Length != 1)))
         {
-            Report(assignment, "tx:Loc requires one literal resource key, positionally or as Key=.");
+            Report(assignment, "Use tx:Loc with one literal key or a positional key followed by property paths.");
             return true;
         }
 
@@ -175,6 +181,8 @@ internal sealed class WpfNativeLocalization
             Report(assignment, "tx:Loc requires a non-empty resource key.");
             return true;
         }
+
+        if (!TryReadArguments(assignment, markup, out var arguments)) return true;
 
         if (sourceType is null)
         {
@@ -197,7 +205,9 @@ internal sealed class WpfNativeLocalization
         if (FindPublicStaticProperty(sourceType, key, context.Compilation) is { Type.SpecialType: SpecialType.System_String } property)
         {
             valueContext.NativePathQuery?.RecordLocalization?.Invoke(assignment, rawToken, sourceType, property);
-            usages.Add((assignment.Line, assignment.Column, property));
+            if (arguments.Length > 0)
+                BindFormat(assignment, valueContext, property.Name, arguments, bindings);
+            usages.Add((assignment.Line, assignment.Column, property, arguments.Length));
             return true;
         }
 
@@ -250,8 +260,9 @@ internal sealed class WpfNativeLocalization
                 root.SetAttributeValue(XNamespace.Xmlns + prefix, clrNamespace);
         }
 
-        foreach (var (line, column, property) in usages)
+        foreach (var (line, column, property, arguments) in usages)
         {
+            if (!isDesignerPreview && arguments != 0) continue;
             if (!attributes.TryGetValue((line, column), out var matches) || matches.Length != 1 ||
                 matches[0].Document != root.Document)
             {
@@ -280,11 +291,13 @@ internal sealed class WpfNativeLocalization
         var name = TypeName;
         var resourceNames = EmitResourceNames(sourceType);
         var lookup = resourceNames is null ? "key" : "ResourceName(key)";
+        var formats = usages.Any(usage => usage.Arguments != 0);
 
         var body = $$"""
             public sealed class {{name}} : global::System.Windows.Data.Binding
             {
                 private static readonly global::System.Windows.Data.IValueConverter LocConverter = new LocValueConverter();
+                {{(formats ? "internal static readonly global::System.Windows.Data.IMultiValueConverter Formatter = (global::System.Windows.Data.IMultiValueConverter)LocConverter;" : "")}}
                 private static readonly global::System.Windows.PropertyPath LanguagePath =
                     new global::System.Windows.PropertyPath(global::System.Windows.FrameworkElement.LanguageProperty);
 
@@ -307,20 +320,28 @@ internal sealed class WpfNativeLocalization
                     set { this.ConverterParameter = value; }
                 }
 
-                private sealed class LocValueConverter : global::System.Windows.Data.IValueConverter
+                private sealed class LocValueConverter : global::System.Windows.Data.IValueConverter{{(formats ? ", global::System.Windows.Data.IMultiValueConverter" : "")}}
                 {
                     public object Convert(object value, global::System.Type targetType, object parameter, global::System.Globalization.CultureInfo culture)
                     {
                         var key = parameter as string;
                         if (key == null) return string.Empty;
-                        global::System.Globalization.CultureInfo locCulture = null;
+                        return ReadText(key, LanguageCulture(value, culture));
+                    }
+
+                    private static global::System.Globalization.CultureInfo LanguageCulture(object value, global::System.Globalization.CultureInfo culture)
+                    {
                         var language = value as global::System.Windows.Markup.XmlLanguage;
                         if (language != null)
                         {
-                            try { locCulture = language.GetSpecificCulture(); }
-                            catch (global::System.InvalidOperationException) { locCulture = null; }
+                            try { return language.GetSpecificCulture(); }
+                            catch (global::System.InvalidOperationException) { }
                         }
-                        if (locCulture == null) locCulture = culture;
+                        return culture;
+                    }
+
+                    private static string ReadText(string key, global::System.Globalization.CultureInfo locCulture)
+                    {
                         global::System.Resources.ResourceManager manager = {{sourceTypeName}}.ResourceManager;
                         var text = manager == null ? null : manager.GetString({{lookup}}, locCulture);
                         return text != null ? text : key;
@@ -331,6 +352,7 @@ internal sealed class WpfNativeLocalization
                         return global::System.Windows.Data.Binding.DoNothing;
                     }
 
+            {{(formats ? FormatConverter : "")}}
             {{resourceNames}}
                 }
             }

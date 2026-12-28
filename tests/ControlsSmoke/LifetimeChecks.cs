@@ -26,6 +26,12 @@ internal static class LifetimeChecks
         Require(!editor.TryGetTarget(out _), "Closed CollectionEditor must not stay rooted by its ItemsSource.");
         GC.KeepAlive(longLivedItems);
 
+        var persistentForm = new Form();
+        var summary = ShowAndCloseChangeSummary(persistentForm);
+        Collect();
+        Require(!summary.TryGetTarget(out _), "A closed summary must detach from a form kept alive by another view.");
+        GC.KeepAlive(persistentForm);
+
         var notifications = ShowAndCloseNotificationHost();
         Collect();
         Require(!notifications.TryGetTarget(out _), "Closed NotificationHost must stop its timer and be collectible.");
@@ -43,6 +49,18 @@ internal static class LifetimeChecks
         var animatedControls = ShowAndCloseAnimatedControls();
         Collect();
         Require(!animatedControls.TryGetTarget(out _), "Closed Window with active Skeleton and ProgressRing must stop animations and be collectible.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<ChangeSummary> ShowAndCloseChangeSummary(Form form)
+    {
+        var summary = new ChangeSummary { Target = form };
+        var window = new Window { Content = summary, Width = 300, Height = 200, ShowInTaskbar = false };
+        window.Show();
+        Pump(DispatcherPriority.ApplicationIdle);
+        window.Close();
+        Pump(DispatcherPriority.ApplicationIdle);
+        return new WeakReference<ChangeSummary>(summary);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

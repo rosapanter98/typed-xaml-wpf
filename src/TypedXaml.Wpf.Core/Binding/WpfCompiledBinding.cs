@@ -396,6 +396,20 @@ internal static class WpfCompiledBinding
             allowDeferredPathCorrection: isGridViewDisplay);
     }
 
+    // Format arguments read the current DataContext exactly like a typed OneWay binding.
+    // Keep the enclosing Loc assignment so diagnostics and navigation refer to its real XML.
+    internal static string BindLocalizationArgument(XamlPropertyAssignment assignment, TextSpan span, BindingContext context)
+    {
+        var path = assignment.Value.Substring(span.Start, span.Length);
+        var markup = new MarkupExtensionInfo("Bind", ImmutableArray.Create(path),
+            ImmutableDictionary<string, string>.Empty.Add("Mode", "OneWay"),
+            ImmutableArray.Create(new MarkupExtensionArgument(null, path, false, 0),
+                new MarkupExtensionArgument("Mode", "OneWay", true, 1)));
+        BindCore(markup, assignment, null, "Bindings", false, null, context, requiresDependencyPropertyTarget: false,
+            allowTwoWay: false, out var expression, out _, out _, argumentPath: span);
+        return expression;
+    }
+
     internal static void BindNativeCollectionChild(XamlPropertyAssignment path,
         ImmutableArray<XamlPropertyAssignment> assignments, BindingContext context,
         bool allowTwoWay, bool retainClipboardWriter, ITypeSymbol? deferredLiteralTarget,
@@ -439,7 +453,8 @@ internal static class WpfCompiledBinding
         Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
         ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false,
         WpfNativeOwningViewBindings.Source? owningViewSource = null, INamedTypeSymbol? templateParentType = null,
-        bool nestedItemsSource = false, bool generatedControlTarget = false, Func<BoundValueType, bool>? acceptsLeaf = null)
+        bool nestedItemsSource = false, bool generatedControlTarget = false, Func<BoundValueType, bool>? acceptsLeaf = null,
+        TextSpan? argumentPath = null)
     {
         var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
@@ -806,14 +821,23 @@ internal static class WpfCompiledBinding
             var diagnostic = Report(context, failedAttribute.Line, failedAttribute.Column, failure);
             if (failedReplacement is { Value.Length: > 0 })
                 context.RecordAttributeValueSpan?.Invoke(diagnostic, failedAttribute, new TextSpan(0, failedAttribute.Value.Length));
-            if (!objectForm && assignment.Condition is null && missingMember is { } missing)
+            if (argumentPath is { } argument)
+                context.RecordAttributeValueSpan?.Invoke(diagnostic, assignment,
+                    missingMember is { } missingArgument ? ArgumentSegment(argument, missingArgument.SegmentIndex) : argument);
+            else if (!objectForm && assignment.Condition is null && missingMember is { } missing)
                 context.RecordMissingBindingMember?.Invoke(diagnostic, assignment, missing.SegmentIndex, missing.Name);
             return true;
         }
         if (context.RecordRefresh is { } recordRefresh && requiresNotifications && steps.Count > 0 &&
             steps[steps.Count - 1].Property is { } leaf)
             recordRefresh(assignment, leaf);
-        if (context.NativePathQuery?.RecordPathProperty is { } recordPathProperty &&
+        if (argumentPath is { } argumentSpan && context.NativePathQuery?.RecordExpressionProperty is { } recordArgument)
+        {
+            for (var index = 0; index < steps.Count; index++)
+                if (steps[index].Property is { } property)
+                    recordArgument(assignment, ArgumentSegment(argumentSpan, index), property);
+        }
+        else if (argumentPath is null && context.NativePathQuery?.RecordPathProperty is { } recordPathProperty &&
             !explicitSource && !ambientDependencyPath && !objectForm && !attached &&
             assignment.Condition is null && (generatedControlTarget || assignment.XmlNamespace.Length == 0) &&
             indexedAccess is null && steps.Count == memberNames.Length)
@@ -893,6 +917,18 @@ internal static class WpfCompiledBinding
         var parameters = pathParameters.Count == 0 ? "(object[])null" : string.Join(", ", pathParameters);
         expression = EmitBinding(pathFormat, parameters);
         return true;
+
+        TextSpan ArgumentSegment(TextSpan span, int segment)
+        {
+            // Positional Loc arguments have already passed TryParsePath, with no indexers or quotes.
+            var start = span.Start;
+            for (var i = 0; i < segment; i++) start = assignment.Value.IndexOf('.', start) + 1;
+            var end = assignment.Value.IndexOf('.', start, span.End - start);
+            if (end < 0) end = span.End;
+            while (start < end && char.IsWhiteSpace(assignment.Value[start])) start++;
+            while (end > start && char.IsWhiteSpace(assignment.Value[end - 1])) end--;
+            return TextSpan.FromBounds(start, end);
+        }
 
         void AddUpdateSourceTrigger(string value)
         {

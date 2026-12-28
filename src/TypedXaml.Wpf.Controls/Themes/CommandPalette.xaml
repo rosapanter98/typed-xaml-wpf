@@ -7,6 +7,7 @@
         <Setter Property="IsTextSearchEnabled" Value="False"/>
         <Setter Property="KeyboardNavigation.TabNavigation" Value="Cycle"/>
         <Setter Property="AutomationProperties.Name" Value="Commands"/>
+        <Setter Property="AutomationProperties.AcceleratorKey" Value="{Binding OpenGestureText, RelativeSource={RelativeSource Self}}"/>
         <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
         <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
@@ -67,7 +68,7 @@
     <Style TargetType="{x:Type ui:PaletteCommand}">
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="AutomationProperties.Name" Value="{Binding Title, RelativeSource={RelativeSource Self}}"/>
-        <Setter Property="AutomationProperties.AcceleratorKey" Value="{Binding Shortcut, RelativeSource={RelativeSource Self}}"/>
+        <Setter Property="AutomationProperties.AcceleratorKey" Value="{Binding DisplayShortcut, RelativeSource={RelativeSource Self}}"/>
         <Setter Property="Padding" Value="{DynamicResource {ui:ThemeKey Padding}}"/>
         <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
         <Setter Property="Background" Value="Transparent"/>
@@ -77,7 +78,7 @@
                     <Border x:Name="Frame" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
                             CornerRadius="{DynamicResource {ui:ThemeKey Radius}}">
                         <DockPanel>
-                            <TextBlock Text="{TemplateBinding Shortcut}" DockPanel.Dock="Right" Margin="10,0,0,0"
+                            <TextBlock Text="{TemplateBinding DisplayShortcut}" DockPanel.Dock="Right" Margin="10,0,0,0"
                                        MaxWidth="100" TextWrapping="Wrap" VerticalAlignment="Center"/>
                             <TextBlock Text="{TemplateBinding Title}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                         </DockPanel>

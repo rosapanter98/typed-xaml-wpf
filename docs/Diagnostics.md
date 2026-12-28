@@ -196,9 +196,19 @@ Use `Editor` for a custom editing template.
 
 For [column summaries](GridEditing.md#summarize-the-filtered-rows), use
 `Sum` or `Avg` on a number and `Min` or `Max` on a comparable value.
-Remove any conflicting `HeaderTemplate`. For `Searchable`, bind a direct
-string property and supply `Search` on the grid. For
-[`tx:Form.IsDirty`](Forms.md#track-unsaved-input), use a typed two-way binding
+Remove any conflicting `HeaderTemplate`. Calculated summaries accept numeric
+row expressions. Keep nullable operands nullable or supply a default with
+`??` before conversion.
+
+For `Searchable`, supply `Search` on the grid and bind a string property
+such as `Address.City`. A key-backed lookup needs a bound list and a string
+`DisplayMemberPath` to search the displayed labels.
+
+For [`ui:Form.GuardSelection`](Forms.md#protect-a-draft-when-switching-rows),
+use a read-only, single-selection grid with full rows and
+`IsSynchronizedWithCurrentItem="False"`. Bind `SelectedItem` with
+`Mode=TwoWay, UpdateSourceTrigger=Explicit`.
+For [`tx:Form.IsDirty`](Forms.md#track-unsaved-input), use a typed two-way binding
 to a writable, non-nullable Boolean property on the view model.
 
 Use exactly one Boolean dependency property per
@@ -513,26 +523,37 @@ localization declaration or lookup failed validation. Check that:
 - `tx:LocSource` appears once as an attribute on the root element and resolves
   to an accessible, non-generic type exposing a `public static ResourceManager`
   property (for example, a generated `.resx` class such as `local:Strings`).
-- Every `{tx:Loc Key}` or `{Loc Key}` uses one non-empty literal key (positionally
-  or as `Key=...`) directly on a property attribute—not nested inside another
-  markup extension, conditional, or written as an object element `<tx:Loc>`.
+- Use `{tx:Loc Key}` or `{Loc Key}` directly on a property attribute. A plain
+  lookup also accepts `Key=...`. Nested markup extensions, conditionals and
+  `<tx:Loc>` object elements are unsupported.
+- In 3.7, write a formatted lookup as `{Loc LoansDue, Count, NextLoan.Due}`.
+  Supply the literal key first and a property path after each comma.
+  For an unknown property, see [TX0215](#tx0215).
 - The key matches a `public static string` property on the `tx:LocSource` type.
   When one close match exists, the error suggests the intended property name.
 
 ### TX0244
 
 The [optional translation check](SimpleXaml.md#check-satellite-translations-at-build-time)
-found a missing string key in a satellite `.resx` file. The warning names the
-culture, key and neutral file. Add the key to the indicated satellite using the
-same spelling and case as the neutral key. If the message says the file could
-not be checked, correct the reported XML or file access problem first.
+found a problem in a `.resx` file.
+
+- For a missing translation, add the key to the indicated satellite using
+  the same spelling and case as the neutral key.
+- For a formatted lookup in 3.7, check that the neutral `.resx` still has
+  the referenced string, even if the property exists on the resource class.
+  Check the placeholders in the indicated neutral or translated string.
+  For example, `{Loc LoansDue, Count, Due}`
+  requires both `{0}` and `{1}`. You can reorder or repeat them, including
+  formats such as `{1:d}`. Remove extra indices and double literal braces.
+- If the file could not be checked, correct the reported XML or file access
+  problem first.
 
 `TypedXamlCheckTranslations` defaults to `false`. With it enabled, each
 existing satellite is checked independently, even when a parent culture
 supplies a fallback. TX0243 still checks the keys used by `{Loc Key}` against
 the resource class regardless of this setting.
 
-To fail the build on missing translations, add `TX0244` to `WarningsAsErrors`.
+To fail the build on these warnings, add `TX0244` to `WarningsAsErrors`.
 With `TreatWarningsAsErrors` enabled, add `TX0244` to `WarningsNotAsErrors` to
 keep it as a warning. Add it to `NoWarn` to suppress it.
 

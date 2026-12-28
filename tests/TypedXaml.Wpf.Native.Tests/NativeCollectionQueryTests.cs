@@ -19,7 +19,7 @@ using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
 
-public sealed class NativeCollectionQueryTests
+public sealed partial class NativeCollectionQueryTests
 {
     private const string Model = """
         namespace NativePrepareFixture
@@ -302,10 +302,17 @@ public sealed class NativeCollectionQueryTests
         {
             public enum TicketStatus { Open, InProgress, Closed }
             public enum PriorityLevel { Low, High }
-            public sealed class DeptItem
+            public sealed class DeptItem : INotifyPropertyChanged
             {
-                public int Id { get; set; }
-                public string Name { get; set; } = "";
+                private int id;
+                private string name = "";
+                private DeptItem? parent;
+                public event PropertyChangedEventHandler? PropertyChanged;
+                private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+                public int Id { get => id; set { id = value; Raise(nameof(Id)); } }
+                public string Name { get => name; set { name = value; Raise(nameof(Name)); } }
+                public DeptItem? Parent { get => parent; set { parent = value; Raise(nameof(Parent)); } }
+                public string @class => Name;
             }
             public sealed class RegionItem
             {
@@ -334,7 +341,8 @@ public sealed class NativeCollectionQueryTests
                 public string? RegionCode { get => regionCode; set { regionCode = value; Raise(nameof(RegionCode)); } }
                 public Guid TenantId { get => tenantId; set { tenantId = value; Raise(nameof(TenantId)); } }
                 public int Count { get => count; set { count = value; Raise(nameof(Count)); } }
-                public DeptItem? Department { get; set; }
+                private DeptItem? department;
+                public DeptItem? Department { get => department; set { department = value; Raise(nameof(Department)); } }
             }
             public sealed class TicketsVm : INotifyPropertyChanged
             {
@@ -355,11 +363,12 @@ public sealed class NativeCollectionQueryTests
                 private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
                 public ObservableCollection<TicketRow> Rows { get; } = new ObservableCollection<TicketRow>();
                 public string[] Titles { get; } = new[] { "Repair camera", "Return camera", "Clean lens" };
-                public ObservableCollection<DeptItem> Departments { get; } = new ObservableCollection<DeptItem>
+                private ObservableCollection<DeptItem> departments = new ObservableCollection<DeptItem>
                 {
                     new DeptItem { Id = 1, Name = "Engineering" },
                     new DeptItem { Id = 2, Name = "Sales" }
                 };
+                public ObservableCollection<DeptItem> Departments { get => departments; set { departments = value; Raise(nameof(Departments)); } }
                 public ObservableCollection<RegionItem> Regions { get; } = new ObservableCollection<RegionItem>
                 {
                     new RegionItem { Code = "US", Label = "United States" },
@@ -398,6 +407,7 @@ public sealed class NativeCollectionQueryTests
     [InlineData("Status", "SelectedStatus", "RequiredStatus", "SelectedStatus")]
     [InlineData("SecondaryStatus", "Filters.RequiredStatus", "RequiredStatus", "SelectedStatus")]
     [InlineData("Count", "SelectedDepartmentId", "RequiredDepartmentId", "SelectedDepartmentId")]
+    [InlineData("Department.Parent.Id", "SelectedDepartmentId", "RequiredDepartmentId", "SelectedDepartmentId")]
     [InlineData("IsApproved", "RequiredUrgent", "RequiredUrgent", "SelectedApproved", "SelectedUrgent")]
     [InlineData("TenantId", "SelectedTenantId", "SelectedTenantId")]
     [InlineData("Title", "TitleFilter", "Query", "SelectedRegionCode", "TitleFilter")]
@@ -743,8 +753,11 @@ public sealed class NativeCollectionQueryTests
     [InlineData("Bind='IsUrgent'", false, true)]
     [InlineData("Bind='IsApproved'", false, true)]
     [InlineData("Bind='TenantId'", false, true)]
-    [InlineData("Bind='DepartmentId' Lookup='{Bind Departments}' SelectedValuePath='Id' DisplayMemberPath='Name'", false, true)]
-    [InlineData("Bind='RegionCode' Lookup='{Bind Regions}' SelectedValuePath='Code' DisplayMemberPath='Label'", false, true)]
+    [InlineData("Bind='DepartmentId' Lookup='{Bind Departments}' SelectedValuePath='Id' DisplayMemberPath='Name'", true, true)]
+    [InlineData("Bind='RegionCode' Lookup='{Bind Regions}' SelectedValuePath='Code' DisplayMemberPath='Label'", true, true)]
+    [InlineData("Bind='DepartmentId' Lookup='{Bind Departments}' SelectedValuePath='Id' DisplayMemberPath='Id'", false, true)]
+    [InlineData("Bind='Department.Parent.Name'", true, true)]
+    [InlineData("Bind='Department.Parent.Id'", false, true)]
     [InlineData("Bind='Department' Lookup='{Bind Departments}' DisplayMemberPath='Name'", false, false)]
     [InlineData("Bind='Status' Filter='{Bind SelectedStatus}'", false, false)]
     public void Typed_column_completion_offers_filter_on_enum_bool_scalar_and_key_lookup_only(string attrs, bool searchable, bool filter)

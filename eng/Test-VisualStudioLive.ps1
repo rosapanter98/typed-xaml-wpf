@@ -12,6 +12,7 @@ param(
     [switch]$IncludeCompact,
     [switch]$IncludeBindingReports,
     [switch]$IncludeNavigation,
+    [switch]$IncludeTypeViewPreview,
     [switch]$IncludeOrdinaryBindingQuickAction,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
     [switch]$RequireVisualStudioFloor
@@ -21,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The live Visual Studio smoke requires Windows.' }
 if ($IncludeCompact -or $IncludeBindingReports) { $IncludeMemberCompletion = $true }
 if ($MeasureEditorOnly -and ($IncludeDesigner -or $IncludeCompletion -or $IncludeMemberCompletion -or
-    $IncludeNavigation -or $IncludeOrdinaryBindingQuickAction)) {
+    $IncludeNavigation -or $IncludeTypeViewPreview -or $IncludeOrdinaryBindingQuickAction)) {
     throw 'Run MeasureEditorOnly separately from the functional checks.'
 }
 if ($RequireVisualStudioFloor) {
@@ -336,6 +337,7 @@ $escapedFeed = [Security.SecurityElement]::Escape($feed)
 </configuration>
 "@ | Set-Content -LiteralPath (Join-Path $fixture 'NuGet.Config')
 
+$checkTypeView = $IncludeTypeViewPreview -or ($IncludeNavigation -and [version]$vsix.VsixVersion -ge [version]'3.7')
 $environment = @{
     DOTNET_CLI_HOME = (Join-Path $OutputRoot 'dotnet-home')
     DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
@@ -359,6 +361,7 @@ $environment = @{
     TYPED_XAML_LIVE_BINDING_REPORTS = $(if ($IncludeBindingReports) { '1' } else { '0' })
     TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_NAVIGATION = $(if ($IncludeNavigation) { '1' } else { '0' })
+    TYPED_XAML_LIVE_TYPE_VIEW = $(if ($checkTypeView) { '1' } else { '0' })
     TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
     TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
@@ -506,6 +509,23 @@ try {
         $result | Add-Member -NotePropertyName NavigationPassed -NotePropertyValue $navigationPassed
         if (!$navigationPassed) {
             $qualificationFailures.Add("The live XAML navigation checks did not pass. See $navigationReport.")
+        }
+    }
+    if ($checkTypeView) {
+        $previewReport = Join-Path $ideOutput 'diagnostics.log'
+        $previewPassed = (Test-Path -LiteralPath $previewReport -PathType Leaf) -and
+            (Select-String -LiteralPath $previewReport -SimpleMatch 'Navigation.TypeViewPreview=True; RuntimeType=True; Untouched=True; DiskIntact=True' -CaseSensitive -Quiet)
+        $result | Add-Member -NotePropertyName TypeViewPreviewPassed -NotePropertyValue $previewPassed
+        if (!$previewPassed) {
+            $qualificationFailures.Add("The Type this view preview did not pass. See $previewReport.")
+        }
+        if ($IncludeNavigation) {
+            $applyPassed = $previewPassed -and
+                (Select-String -LiteralPath $previewReport -SimpleMatch 'Navigation.TypeViewApplied=True; CancelUnchanged=True; Confirmed=True; OneUndo=True; DiskIntact=True' -CaseSensitive -Quiet)
+            $result | Add-Member -NotePropertyName TypeViewApplyPassed -NotePropertyValue $applyPassed
+            if (!$applyPassed) {
+                $qualificationFailures.Add("The Type this view Cancel, Apply and Undo checks did not pass. See $previewReport.")
+            }
         }
     }
     if ($IncludeOrdinaryBindingQuickAction) {

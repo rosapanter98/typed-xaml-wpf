@@ -58,7 +58,58 @@ For a quick editor, replace the section and its fields with `AutoGenerate="True"
 
 Removing a Field from the form also stops tracking it. Its earlier edits no longer count toward `IsDirty`, and `Cancel()` does not restore them. Hide a Field with `Visibility` to keep it tracked. Fields in a `PropertyGrid` stay tracked when it switches categories.
 
-`ConfirmDiscard` guards the owner window's close and the form's discard action. It does not intercept arbitrary view-model assignments. Before changing selection, call `TryDiscard()` and restore the selected row on refusal. [Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml.cs) uses a one-way selection binding for that reason. Supply `DiscardPrompt` for a custom decision or a headless host.
+`ConfirmDiscard` guards the owner window's close and the form's discard action. Supply `DiscardPrompt` for a custom decision or a headless host.
+
+## Protect a draft when switching rows
+
+In 3.7, use `ui:Form.GuardSelection` when a read-only grid selects a record for a separate editor. The view model creates the next draft when its `Selection` setter runs.
+
+```xml
+<Grid Rows="*,Auto">
+    <DataGrid ItemsSource="{Bind Checkouts}" IsReadOnly="True"
+              SelectionMode="Single" IsSynchronizedWithCurrentItem="False"
+              SelectedItem="{Bind Selection, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
+              ui:Form.GuardSelection="{Binding ElementName=LoanForm}"/>
+    <ui:Form x:Name="LoanForm" Row="1" Edit="{Bind Draft}" ConfirmDiscard="True"
+             SaveCommand="{Bind SaveCommand}">
+        <ui:Field Bind="Borrower"/>
+        <ui:Field Bind="Quantity"/>
+        <ui:ChangeSummary/>
+        <ui:FormActions/>
+    </ui:Form>
+</Grid>
+```
+
+Keep the explicit two-way `SelectedItem` binding. Both `{Bind}` and ordinary
+`{Binding}` work with these settings. Even with direct bindings enabled, WPF
+keeps the pending selection until the guard allows the source update. An
+immediate two-way binding can replace the draft before a prompt can run.
+Use single, full-row selection and disable current-item synchronization.
+The compiler reports `TX0218` for incompatible literal settings. If you
+supply them through a style or a dynamic binding, use the same settings.
+
+With a clean draft the selection changes immediately. With edits, **Keep editing** restores the selected row and preserves pending text, including invalid input. **Discard** reverts the draft and publishes the new selection once. An edited draft stays in place if `ConfirmDiscard` is off. The guard never saves. Disable the form during a write to prevent another selection from interrupting it.
+
+If a row can become unavailable, use a proposed-value `ValidationRule` on
+`SelectedItem`. The guard checks those rules before the prompt and again
+after confirmation. A newer edit or a different selection during the prompt
+cancels the original request.
+
+Keep the selection setter and converter simple. If the setter throws or
+`ConvertBack` returns `Binding.DoNothing` after you confirm **Discard**, the
+grid restores the source selection. It cannot recover the discarded edits.
+
+Changes initiated by the view model still belong to the application. Check `TryDiscard()` before replacing the draft or removing the selected record. [Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml) disables search while editing so filtering cannot hide the active row. For an editable or multi-select grid, keep your own selection handler and restore the selection on refusal.
+
+### Review changed fields
+
+`ui:ChangeSummary` lists the labels of changed fields, including editors with pending input. A repeated field appears once. If you entered invalid text in one of its editors, the link takes you to that editor. A blank label stays blank on the form. The link and validation message use the field name. Activate a link with the keyboard or mouse to return to its editor, including one in another tab. The summary hides when the form is clean. It displays no old or new field values.
+
+Inside a form the summary finds its owner automatically. To put it in a footer, set `Target` explicitly.
+
+```xml
+<ui:ChangeSummary Target="{Binding ElementName=LoanForm}" Header="Unsaved changes"/>
+```
 
 ## Validate before saving
 

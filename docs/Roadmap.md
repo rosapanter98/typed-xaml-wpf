@@ -1,8 +1,31 @@
 # Typed XAML for WPF roadmap
 
-Read the [3.6 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
+Read the [3.7 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
+
+## 3.7.0 · Checkout workflows and editor assistance
+
+The [upgrade guide](Upgrade3.md#whats-new-in-37) covers the following four waves.
+
+1. In the [Checkout grid](../samples/EquipmentCheckout/Verification/Grid37Probe.xaml),
+   search a supplier label or nested customer name, filter by the stored key
+   and total a charge calculated from the quantity and daily rate.
+2. [Protect unsaved edits](Forms.md#protect-a-draft-when-switching-rows) when
+   selecting a different record. Navigate to changed fields and
+   [register shortcuts](Controls.md#navigation-and-commands) in a named scope.
+3. [Format translated messages](SimpleXaml.md#format-localized-labels)
+   with typed arguments. Use [Type this view…](Migration.md#type-this-view-in-visual-studio-37)
+   to review an entire view's compatible binding changes in Visual Studio.
+4. Update cached summaries for tail additions and removals. The
+   [250,000-row comparison](BindingComparison.md#visible-direct-grids-in-37)
+   measures append time, worker allocations and input delay. The shared
+   dispatcher queue remains experimental.
+
+Before release, verify an upgrade from 3.6.0 and rollback with no clean in
+between, test both supported Visual Studio generations and run the
+[parallel release rehearsal](NativeDevelopment.md#release-a-version) with
+publishing disabled.
 
 ## 3.6.0 · Typed templates, resources and tooling
 

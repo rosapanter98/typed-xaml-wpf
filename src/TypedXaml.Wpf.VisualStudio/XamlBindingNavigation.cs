@@ -55,7 +55,8 @@ internal static class XamlBindingNavigation
     // Keep only one page per live compilation. Read fresh options before each lookup since
     // project default configuration can change independently of the Roslyn snapshot.
     internal sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
-        bool deferredImages, bool editor36, bool directBindings, bool report, bool twoWay, ImmutableArray<WpfBindingPropertyReference> references,
+        bool deferredImages, bool editor36, bool grid37, bool editor37, bool directBindings, bool report, bool twoWay,
+        ImmutableArray<WpfBindingPropertyReference> references,
         ImmutableArray<WpfBindingExplanation> explanations, ImmutableArray<WpfLocalizationReference> localizations)
     {
         internal XamlFileInput Input { get; } = input;
@@ -64,6 +65,8 @@ internal static class XamlBindingNavigation
         internal bool ImplicitProperties { get; } = implicitProperties;
         internal bool DeferredImages { get; } = deferredImages;
         internal bool Editor36 { get; } = editor36;
+        internal bool Grid37 { get; } = grid37;
+        internal bool Editor37 { get; } = editor37;
         internal bool DirectBindings { get; } = directBindings;
         internal bool Report { get; } = report;
         internal bool TwoWay { get; } = twoWay;
@@ -86,6 +89,8 @@ internal static class XamlBindingNavigation
         var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
         var deferredImages = XamlFormProperties.Supports(project, "Image.Phase");
         var editor36 = XamlBindingQuickFixProvider.SupportsEditor36(project);
+        var grid37 = XamlFormProperties.SupportsGrid37(project);
+        var editor37 = XamlBindingQuickFixProvider.SupportsEditor37(project);
         var global = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
         var directBindings = includeExplanations && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindings");
         var report = directBindings && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindingsReport");
@@ -94,7 +99,8 @@ internal static class XamlBindingNavigation
         var page = Volatile.Read(ref slot.Value);
         if (page is not null && page.Input == input && page.Options == options &&
             page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties &&
-            page.DeferredImages == deferredImages && page.Editor36 == editor36 &&
+            page.DeferredImages == deferredImages && page.Editor36 == editor36 && page.Grid37 == grid37 &&
+            page.Editor37 == editor37 &&
             (!includeExplanations || (page.DirectBindings == directBindings && page.Report == report && page.TwoWay == twoWay)))
             return page;
 
@@ -103,9 +109,9 @@ internal static class XamlBindingNavigation
         var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token,
             directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties,
             includeDeferredImages: deferredImages, explanations: explanations, directTwoWayBindings: twoWay,
-            localizations: localizations, supportsEditor36: editor36);
+            localizations: localizations, supportsEditor36: editor36, supportsGrid37: grid37, supportsEditor37: editor37);
         token.ThrowIfCancellationRequested();
-        var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, editor36, directBindings,
+        var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, editor36, grid37, editor37, directBindings,
             report, twoWay, references, explanations?.ToImmutable() ?? ImmutableArray<WpfBindingExplanation>.Empty,
             localizations?.ToImmutable() ?? ImmutableArray<WpfLocalizationReference>.Empty);
         Interlocked.CompareExchange(ref slot.Value, current, page);

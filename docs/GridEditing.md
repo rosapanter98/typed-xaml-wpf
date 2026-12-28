@@ -85,19 +85,40 @@ set `ClipboardContentBinding` explicitly.
 
 ## Search and sort
 
-Bind `ItemsSource` to a typed collection. Set
-`Searchable="True"` on direct string columns to match any of them. Each
-`Filter` adds a separate required match on its column. String columns use
-case-insensitive trimmed substring matching, key-backed string lookups use
-exact matching, and enum, Boolean, or scalar columns (including key-backed
-lookups) match exact values when the filter is non-null (`null` shows all
-rows). Use `LiveFiltering="True"` for changes to notifying rows. The grid
-applies pending search and filter changes after commit or cancellation. Other
-controls keep their view of the collection.
+Bind `ItemsSource` to a typed collection. In 3.7, a single search box can
+match a nested customer name or a supplier label, even when a loan stores
+only the supplier ID. [See the working example](../samples/EquipmentCheckout/Verification/Grid37Probe.xaml).
+
+~~~xml
+<DataGrid ItemsSource="{Bind Loans}" Search="{Bind Search}" LiveFiltering="True">
+    <Column Bind="Customer.Name" Searchable="True" />
+    <Column Bind="Customer.Address.City" Filter="{Bind CityFilter}" />
+    <Column Bind="SupplierId" Lookup="{Bind Suppliers}" SelectedValuePath="Id"
+            DisplayMemberPath="Name" Searchable="True" Filter="{Bind SupplierFilter}" />
+</DataGrid>
+~~~
+
+Search matches any searchable string column. Each `Filter` adds a required
+match. Text matching ignores case and trims the search term. A missing
+customer or address cannot match an active condition on that path.
+Use `LiveFiltering="True"` and raise `PropertyChanged` on the row and nested
+objects so changes can bring hidden rows back into view.
+
+For a key-backed lookup, search requires a bound list and a string
+`DisplayMemberPath`. It follows changes to the list and its notifying
+labels. The column's `Filter` and sort still use the stored key. String keys
+match exactly, including case. Enum, Boolean and other scalar filters also
+match exactly. Clear a filter with `null`. An empty or whitespace-only
+string also clears the filter, including a filter on a string key.
+
+The grid applies pending search and filter changes after commit or
+cancellation. Other controls keep their view of the collection.
 Use either column `Searchable` or grid `SearchMembers`. Set `Sort` to
 `Ascending` or `Descending` on one or more columns, in priority order,
 or declare `SortBy` on the grid.
-[See the search boxes and two filters](../samples/EquipmentCheckout/Verification/GridQuery34.xaml).
+
+For 3.5 and 3.6, use direct row properties for column filters and direct
+string properties for search. [See the search box and two text filters](../samples/EquipmentCheckout/Verification/GridQuery34.xaml).
 
 ## Summarize the filtered rows
 
@@ -118,8 +139,42 @@ path. Use `LiveFiltering` if changes should also move rows into or out of the vi
 `Average`) require numbers. `Min` and `Max` require comparable values.
 These four operations skip null values and use the column's display format.
 With no values, the sum is zero and the average and extrema are blank.
+
+If all summary columns use `Count`, the grid updates the count from rows
+that enter or leave the view. Editing a value without changing membership
+does no counting work. Each occurrence of a matching row counts, even if
+two entries refer to the same object. Null rows and the new-item placeholder
+are excluded. A view reset, such as applying a new filter, rebuilds the count.
+
 A summary supplies its own header template, so omit `HeaderTemplate`.
+If you move a column in code to another grid with the same row type,
+its summary follows the destination view. In a grid that did not declare
+summaries, tracking starts when the column header loads.
 [See the Checkout example](../samples/EquipmentCheckout/Verification/Grid35Probe.xaml).
+
+In 3.7 a read-only column can summarize a calculation directly. These headers
+show the total charge and the average fee for the filtered rows. Both work
+with WPF and direct display bindings.
+
+```xml
+<Column Header="Charge" Bind="{= Quantity * UnitPrice}" Format="N2" Summary="Sum" />
+<Column Header="Mean fee" Bind="{= Quantity * Extra?.Fee}" Format="N2" Summary="Avg" />
+```
+
+`Sum`, `Avg`, `Min` and `Max` work on numeric expressions over row properties.
+They aggregate the original numbers before applying `Format`. A missing
+`Extra`, a null fee or a failed decimal division leaves the row out of that
+calculation. To include a missing fee as zero, use
+`{= Quantity * (Extra?.Fee ?? 0m)}`. Keep nullable values in the expression
+or use `??` before converting to a non-nullable type. Reading `Nullable.Value`
+or casting a nullable number directly to a non-nullable type produces `TX0218`.
+Raise `PropertyChanged` on the row when replacing `Extra` and on the nested
+object when changing `Fee`.
+
+`Count` counts matching rows even when the expression produces no value.
+For expressions that depend on a named control, a WPF-only change event or
+a converter, expose a numeric row property instead. The compiler reports
+`TX0218` when it cannot track a requested calculation.
 
 ## Remember the layout
 

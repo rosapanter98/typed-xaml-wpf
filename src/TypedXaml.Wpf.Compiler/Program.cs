@@ -804,6 +804,9 @@ internal static class Program
                 new XAttribute("NamespaceOnly", namespaceOnly ? "true" : "false"),
                 new XAttribute("SourceMap", result.SourceMap),
                 new XAttribute("CSharpEventProof", eventProof));
+            foreach (var format in result.LocalizedFormats)
+                entry.Add(new XElement("LocFormat", new XAttribute("BaseName", format.BaseName),
+                    new XAttribute("Key", format.Key), new XAttribute("Arguments", format.Arguments)));
             output.Add(entry);
             if (bindingContext is not null)
             {

@@ -59,6 +59,7 @@ public sealed partial class Form : FrameworkElement
 
     private void EditChanged(object? previous, object? current)
     {
+        editRevision++;
         resetting = true;
         try
         {
@@ -129,6 +130,7 @@ public sealed partial class Form : FrameworkElement
         int first = next.Min(order.IndexOf);
         order.RemoveAll(next.Contains);
         order.InsertRange(Math.Min(first, order.Count), next);
+        NotifyChanges();
     }
 
     // Editors inside a template or directly in the form. A Field reports the editor that it created.
@@ -210,21 +212,33 @@ public sealed partial class Form : FrameworkElement
             Edited();
     }
 
+    // An edit can supersede a discard prompt while its dialog pumps the dispatcher.
+    private int editRevision;
+
     internal void Edited()
     {
         if (resetting) return;
+        editRevision++;
         InvalidateValidation();
         RefreshDirty();
     }
 
+    private static FrameworkElement? PendingEditor(Field field)
+    {
+        if (field.EditBinding?.IsDirty == true || field.Editor is IPendingInputEditor { HasPendingInput: true })
+            return field.Editor;
+        if (field is { EditorTemplate: not null, Editor: { } custom })
+            foreach (var error in TemplateErrors(custom))
+                if (error.BindingInError is BindingExpressionBase { IsDirty: true } binding)
+                    return binding.Target as FrameworkElement ?? custom;
+        return null;
+    }
+
     private void RefreshDirty()
     {
-        IsDirty = fields.Any(pair => pair.Value != null && (pair.Value.Changed ||
-            pair.Key.EditBinding?.IsDirty == true ||
-            pair.Key is { EditorTemplate: not null, Editor: { } custom } &&
-                TemplateErrors(custom).Any(e => e.BindingInError is BindingExpressionBase { IsDirty: true }) ||
-            pair.Key.Editor is IPendingInputEditor { HasPendingInput: true })) ||
+        IsDirty = fields.Any(pair => pair.Value != null && (pair.Value.Changed || PendingEditor(pair.Key) != null)) ||
             CustomEditors.Any(editor => editor.HasPendingInput);
+        NotifyChanges();
         RefreshActions();
     }
 
@@ -281,11 +295,14 @@ public sealed partial class Form : FrameworkElement
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
-    public bool TryDiscard()
+    public bool TryDiscard() => TryDiscard(null);
+
+    private bool TryDiscard(Func<bool>? stillCurrent)
     {
         VerifyAccess();
         if (!IsDirty) return true;
         if (ConfirmDiscard && !ConfirmDiscardChanges()) return false;
+        if (stillCurrent != null && !stillCurrent()) return false;
         Cancel();
         return !IsDirty;
     }

@@ -30,8 +30,10 @@ internal sealed class WpfBindingMigrationEdits
     private readonly List<int> lineStarts = new() { 0 };
     private readonly Dictionary<(int, int), XAttribute> attributes;
     private readonly string freshTypedPrefix;
+    private ImmutableHashSet<XElement>? nestedScopes;
+    private Dictionary<(int, int), XElement>? bindingElements;
 
-    internal WpfBindingMigrationEdits(string source, XElement root)
+    internal WpfBindingMigrationEdits(string source, XElement root, IReadOnlyDictionary<string, string>? parserNamespaces = null)
     {
         this.source = source;
         Root = root;
@@ -52,6 +54,9 @@ internal sealed class WpfBindingMigrationEdits
             .Where(attribute => attribute.IsNamespaceDeclaration)
             .Select(attribute => attribute.Name.LocalName)
             .ToImmutableHashSet(StringComparer.Ordinal);
+        if (parserNamespaces is not null)
+            declaredPrefixes = declaredPrefixes.Union(parserNamespaces.Where(entry => entry.Value != TypedXaml.NamespaceName)
+                .Select(entry => entry.Key));
         freshTypedPrefix = FindAvailablePrefix("tx", declaredPrefixes);
     }
 
@@ -80,7 +85,7 @@ internal sealed class WpfBindingMigrationEdits
                 XmlResolver = null
             }, context);
             var document = XDocument.Load(xml, LoadOptions.SetLineInfo);
-            return document.Root is { } root ? new WpfBindingMigrationEdits(source, root) : null;
+            return document.Root is { } root ? new WpfBindingMigrationEdits(source, root, parserNamespaces) : null;
         }
         catch (XmlException)
         {
@@ -91,7 +96,7 @@ internal sealed class WpfBindingMigrationEdits
     }
 
     internal static WpfBindingMigrationQuickFix? TypedImport(string source, TextSpan selection,
-        IReadOnlyDictionary<string, string> prefixes, bool supportsEditor36)
+        IReadOnlyDictionary<string, string> prefixes, bool supportsEditor36, bool supportsEditor37 = true)
     {
         if (prefixes.ContainsKey("tx") || source.IndexOf("tx:", StringComparison.Ordinal) < 0)
             return null;
@@ -123,6 +128,13 @@ internal sealed class WpfBindingMigrationEdits
                 if (kind is not ("Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or
                     "Error" or "Async" or "TemplateBind" or "Control") && !(kind == "Loc" && supportsEditor36))
                     return null;
+                if (kind == "Loc" && !supportsEditor37 && value.IndexOf(',') >= 0)
+                {
+                    // Splitting the entire extension would hide the separators inside its braces.
+                    var arguments = value.Substring("{tx:Loc".Length).TrimEnd().TrimEnd('}');
+                    if (MarkupExtensionTextParser.SplitTopLevelSegments(arguments, ',', trimTokens: true).Length > 1)
+                        return null;
+                }
             }
             var insertion = xml.NameEnd(xml.Root);
             if (insertion < 0) return null;
@@ -146,40 +158,13 @@ internal sealed class WpfBindingMigrationEdits
                 element.Name.LocalName is "DataTemplate" or "HierarchicalDataTemplate")) return null;
 
         var bindingPrefix = FindPrefix(target, TypedXaml, "tx");
-        var needsNamespace = !implicitBind && bindingPrefix is null;
-        WpfBindingMigrationEdit? scopeEdit = null;
-        if (designDataContext is not null)
-        {
-            if (designTypeToken is null || designDataContext.Parent is not { } owner ||
-                !target.AncestorsAndSelf().Contains(owner) || HasTypeScope(owner) ||
-                target.AncestorsAndSelf().TakeWhile(element => element != owner).Any(HasTypeScope) ||
-                !TryGetValueSpan(designDataContext, out _, out var designValueEnd)) return null;
-            var typeSeparator = designTypeToken.IndexOf(':');
-            if (typeSeparator >= 0 && (typeSeparator == 0 ||
-                owner.GetNamespaceOfPrefix(designTypeToken.Substring(0, typeSeparator)) is null)) return null;
-
-            // The owner, rather than an individual binding target, determines this
-            // prefix so every binding in the same design scope proposes one edit.
-            var scopePrefix = FindPrefix(owner, TypedXaml, "tx");
-            needsNamespace |= scopePrefix is null;
-            scopeEdit = new WpfBindingMigrationEdit(designValueEnd + 1, "",
-                " " + (scopePrefix ?? freshTypedPrefix) + ":Scope.DataType=\"" + SecurityElement.Escape(designTypeToken) + "\"");
-        }
-
         var edits = ImmutableArray.CreateBuilder<WpfBindingMigrationEdit>(3);
-        if (needsNamespace)
-        {
-            var rootNameEnd = NameEnd(Root);
-            if (rootNameEnd < 0) return null;
-            edits.Add(new WpfBindingMigrationEdit(rootNameEnd, "", DeclareNamespace(freshTypedPrefix, TypedXaml)));
-        }
-
-        if (scopeEdit is not null) edits.Add(scopeEdit);
+        if (!AddDeclarations(edits, target, !implicitBind && bindingPrefix is null, designDataContext, designTypeToken))
+            return null;
 
         if (mode is null && Root.Attribute(WpfNativeTypeScopeEnricher.DefaultBindModeAttribute) is not null)
             mode = "Default";
-        if (mode != "OneWay" && updateSourceTrigger is null &&
-            Root.Attribute(WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerAttribute) is not null)
+        if (mode != "OneWay" && updateSourceTrigger is null && HasTypedUpdateDefault(target))
             updateSourceTrigger = "Default";
         var modeOption = mode is null ? "" : ", Mode=" + mode;
         var triggerOption = updateSourceTrigger is null ? "" : ", UpdateSourceTrigger=" + updateSourceTrigger;
@@ -187,6 +172,110 @@ internal sealed class WpfBindingMigrationEdits
             "{" + (implicitBind ? "Bind " : (bindingPrefix ?? freshTypedPrefix) + ":Bind ") + path + modeOption + triggerOption + "}"));
         var attributeStart = lineStarts[line - 1] + column - 1;
         return new EditPlan(TextSpan.FromBounds(attributeStart, valueEnd + 1), edits.ToImmutable());
+    }
+
+    // Ordinary TextBox bindings keep WPF's default even inside a live-editing scope.
+    // The nearest Grid can also turn off a page-wide default.
+    private bool HasTypedUpdateDefault(XElement target)
+    {
+        foreach (var owner in target.AncestorsAndSelf())
+        {
+            var editing = owner.Attribute(TypedXaml + "Grid.LiveEditing") ??
+                (owner == Root ? owner.Attribute(TypedXaml + "Scope.LiveEditing") : null) ??
+                (owner.Name.NamespaceName == WpfXmlNamespaces.Presentation &&
+                    owner.Name.LocalName is "Window" or "UserControl" or "Grid" ? owner.Attribute("LiveEditing") : null);
+            if (editing is not null && bool.TryParse(editing.Value, out var enabled)) return enabled;
+        }
+        return Root.Attribute(WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerAttribute) is not null;
+    }
+
+    internal bool AddRootScope(ImmutableArray<WpfBindingMigrationEdit>.Builder edits, XAttribute design, string type) =>
+        design.Parent == Root && AddDeclarations(edits, Root, false, design, type);
+
+    private bool AddDeclarations(ImmutableArray<WpfBindingMigrationEdit>.Builder edits, XElement target,
+        bool needsNamespace, XAttribute? designDataContext, string? designTypeToken)
+    {
+        WpfBindingMigrationEdit? scopeEdit = null;
+        if (designDataContext is not null)
+        {
+            if (designTypeToken is null || designDataContext.Parent is not { } owner ||
+                !target.AncestorsAndSelf().Contains(owner) || HasTypeScope(owner) ||
+                target.AncestorsAndSelf().TakeWhile(element => element != owner).Any(HasTypeScope) ||
+                !TryGetValueSpan(designDataContext, out _, out var designValueEnd)) return false;
+            var typeSeparator = designTypeToken.IndexOf(':');
+            if (typeSeparator >= 0 && (typeSeparator == 0 ||
+                owner.GetNamespaceOfPrefix(designTypeToken.Substring(0, typeSeparator)) is null)) return false;
+
+            // All bindings in a design scope must propose the same declaration.
+            var scopePrefix = FindPrefix(owner, TypedXaml, "tx");
+            needsNamespace |= scopePrefix is null;
+            scopeEdit = new WpfBindingMigrationEdit(designValueEnd + 1, "",
+                " " + (scopePrefix ?? freshTypedPrefix) + ":Scope.DataType=\"" + SecurityElement.Escape(designTypeToken) + "\"");
+        }
+        if (needsNamespace)
+        {
+            var rootNameEnd = NameEnd(Root);
+            if (rootNameEnd < 0) return false;
+            edits.Add(new WpfBindingMigrationEdit(rootNameEnd, "", DeclareNamespace(freshTypedPrefix, TypedXaml)));
+        }
+        if (scopeEdit is not null) edits.Add(scopeEdit);
+        return true;
+    }
+
+    // InheritDataContext binds PlacementTarget.DataContext. An explicitly redirected
+    // menu can therefore see a different model from the element that owns it.
+    internal bool UsesOwnerPlacementTarget(XamlPropertyAssignment inheritance)
+    {
+        if (!attributes.TryGetValue((inheritance.Line, inheritance.Column), out var attribute) ||
+            attribute.Parent is not { } menu || menu.Parent is not { } property ||
+            !property.Name.LocalName.EndsWith(".ContextMenu", StringComparison.Ordinal) ||
+            property.Parent is not { } owner) return false;
+        return !Redirects(menu, isMenu: true) && !Redirects(owner, isMenu: false);
+
+        static bool Redirects(XElement element, bool isMenu)
+        {
+            bool Matches(string member) => member == "ContextMenuService.PlacementTarget" ||
+                isMenu && member is "PlacementTarget" or "ContextMenu.PlacementTarget";
+
+            bool SetterMayRedirect(XElement setter)
+            {
+                if (setter.Name.LocalName != "Setter") return false;
+                var propertyElement = setter.Elements().FirstOrDefault(item => item.Name.LocalName == "Setter.Property");
+                var member = (setter.Attribute("Property")?.Value ?? propertyElement?.Value)?.Trim();
+                // An object or markup extension can resolve to any dependency property.
+                if (propertyElement?.HasElements == true || member is null or "" || member[0] == '{') return true;
+                return Matches(member.Substring(member.IndexOf(':') + 1));
+            }
+
+            return element.Attributes().Any(item => Matches(item.Name.LocalName)) ||
+                element.Elements().Any(child => Matches(child.Name.LocalName) ||
+                    child.Name.LocalName.EndsWith(".Style", StringComparison.Ordinal) &&
+                    child.Descendants().Any(SetterMayRedirect));
+        }
+    }
+
+    // The user confirms the view's model only. A nested contract remains independent
+    // even when it names the same CLR type as the view.
+    internal bool InRootScope(int line, int column)
+    {
+        var target = attributes.TryGetValue((line, column), out var attribute) ? attribute.Parent : null;
+        if (target is null)
+        {
+            // Object bindings can report a Binding.Path property element or the Binding itself.
+            bindingElements ??= Root.Descendants().Where(element => element.Name.LocalName is "Binding" or "Binding.Path")
+                .ToDictionary(element => Position(element));
+            if (!bindingElements.TryGetValue((line, column), out target)) return false;
+        }
+        // Index once so sibling bindings don't each scan every child for a DataContext property element.
+        nestedScopes ??= Root.Descendants().Where(element =>
+            HasTypeScope(element) || element.Name.LocalName is "DataTemplate" or "HierarchicalDataTemplate" or
+                "ControlTemplate" or "Style" or "ResourceDictionary" ||
+            element.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal) ||
+            element.Attributes().Any(item => item.Name.LocalName == "DataContext" ||
+                item.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)) ||
+            element.Elements().Any(child => child.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)))
+            .ToImmutableHashSet();
+        return !target.AncestorsAndSelf().Any(nestedScopes.Contains);
     }
 
     private static bool IsColumnPath(XAttribute attribute) =>
@@ -269,11 +358,12 @@ internal sealed class WpfBindingMigrationEdits
             !string.Equals(attribute.Value, assignment.Value, StringComparison.Ordinal) ||
             !TryGetValueSpan(attribute, out var valueStart, out var valueEnd)) return null;
 
-        // The caller proved this is the only argument. Anchor it against the
-        // closing brace so the match cannot select a name or earlier text.
+        // Loc's literal key precedes any positional format arguments. Never
+        // match a later property with the same spelling as the resource key.
         var value = assignment.Value.TrimEnd();
         if (!value.EndsWith("}", StringComparison.Ordinal)) return null;
-        var beforeClose = value.Substring(0, value.Length - 1).TrimEnd();
+        var comma = trimKey ? value.IndexOf(',') : -1;
+        var beforeClose = value.Substring(0, comma >= 0 ? comma : value.Length - 1).TrimEnd();
         if (!beforeClose.EndsWith(token, StringComparison.Ordinal)) return null;
         var quoteWidth = XamlQuotedValueSemantics.IsWrapped(token) ? 1 : 0;
         var start = beforeClose.Length - token.Length + quoteWidth;

@@ -11,19 +11,19 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-### Check the 3.5 binding modes
+### Check the 3.7 binding modes
 
 The [loan filter](Verification/LoanFilterProbe.xaml) and [its component](Verification/LoanFilterProbe.xaml.cs) exercise collection replacement, computed text, command availability and explicit checkbox updates. Run the workflow from this directory in a fresh output folder.
 
 ```powershell
-dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.5.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
+dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.7.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
 ```
 
 Checkout opts into experimental two-way direct bindings when `TypedXamlDirectBindings=true`. In a regular app [enable both switches](../../docs/Upgrade3.md#1-opt-in-direct-bindings) for direct edits. Use `-p:TypedXamlDirectBindings=false` and a second output folder to check the default WPF path. Use `--verify` for the extended suite.
 
 ### Compare reactive models with MVVM Toolkit
 
-Build the verification configuration below with the 3.5.0 packages. Run
+Build the verification configuration below with the 3.7.0 packages. Run
 `dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-reactive`
 in a fresh process. The [benchmark](Verification/ReactiveBenchmark.cs) alternates
 the order across ten measured rounds after warmup. It checks notifications,
@@ -207,10 +207,10 @@ The byte counts cover allocations on the UI thread.
 
 ### Stress the editor on a private desktop
 
-From this folder, use PowerShell 7 on Windows with the 3.5.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
+From this folder, use PowerShell 7 on Windows with the 3.7.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
 
 ```powershell
-dotnet build -c Release -p:CheckoutPackageVersion=3.5.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
+dotnet build -c Release -p:CheckoutPackageVersion=3.7.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
 ./eng/Test-CheckoutPopups.ps1 -AppDll ./bin/Release/net11.0-windows/EquipmentCheckout.dll -Probe Stress -OutputDirectory ./artifacts/stress
 ```
 
@@ -283,7 +283,12 @@ uses the original supplier resource from the controls example. Keep the same
 binding flags in both builds. Point `$before` and `$after` to the respective
 `EquipmentCheckout.dll` files. The script checks which columns actually ran.
 
-With a 3.5 package, the workflow also runs the [grid and form probe](Verification/Grid35Probe.xaml).
+With 3.7 or later, the [calculated grid](Verification/Grid37Probe.xaml) starts
+with a search for North Marine. Changing the camera quantity from two to three
+changes the filtered daily total from 85.00 to 110.50. The probe then replaces
+the customer and changes the supplier directory while the filter is active.
+
+With 3.5 or later, the workflow also runs the [grid and form probe](Verification/Grid35Probe.xaml).
 It edits the original number behind a formatted label and checks the displayed
 and copied values. It also verifies filtered totals after edits and model
 changes, the header's accessible name and the form's save and revert cycle.
@@ -332,6 +337,47 @@ and 37% less for supplier cells. Entering a supplier edit took 0.15 ms longer,
 while a full edit took 0.44 ms less. Differences use unrounded medians.
 The probe sets the selection programmatically. Timings include layout and
 dispatcher work and exclude opening the popup and GPU presentation.
+
+### Compare a visible grid with four direct columns
+
+Build the same Checkout source twice in Release with verification enabled
+and `TypedXamlDirectBindings=true`. Use `CheckoutPackageVersion=3.6.0`
+and `3.7.0` for the summary comparison. To isolate scheduling, use
+`3.7.0` twice and set `TypedXamlSharedDispatcherQueue=true` on the second
+build only. Point `$before` and `$after` at separate output DLLs.
+
+```powershell
+$env:CHECKOUT_GRID_ROWS = '250000'
+$env:CHECKOUT_GRID_STEPS = '64'
+$env:CHECKOUT_STRESS_SEED = '72931'
+$env:CHECKOUT_GRID_WORKER = '1'
+./eng/Compare-CheckoutGrid.ps1 -BeforeDll $before -AfterDll $after -Variant live-columns -Pairs 8 -OutputDirectory ./artifacts/columns-backlog
+$env:CHECKOUT_GRID_WORKER = 'live'
+./eng/Compare-CheckoutGrid.ps1 -BeforeDll $before -AfterDll $after -Variant live-columns -Pairs 8 -OutputDirectory ./artifacts/columns-live
+$env:CHECKOUT_GRID_WORKER = $null
+```
+
+The [four-column grid](Verification/GridStressLiveColumns.xaml) includes two
+strings, a calculated label and a quantity total. `Add1Ms` and `Add64Ms`
+include individual collection notifications, layout and a dispatcher drain
+after each batch. They exclude row construction. The probe checks the
+displayed and accessible total, then races worker writes against row reuse
+outside the timings. `InputP95Ms` measures the wait for an input-priority
+callback between two bursts of property changes. `WorkerPosts` always uses
+a separate burst with the UI thread blocked, even in the live run.
+For the longer [edit comparison](../../docs/BindingComparison.md#visible-direct-grids-in-37),
+use `CHECKOUT_GRID_STEPS=256`, `CHECKOUT_GRID_WORKER=live`, eight pairs and
+a fresh output folder. The replay edits every fourth step.
+
+Use `EditMs` and `EditP95Ms` for the entire edit. The `live-columns` comparison
+also reports the edit count and the median and 95th percentile for each phase.
+`BeginCallMs` and `CommitCallMs` time the synchronous WPF calls. `EditInputMs`
+includes finding the editor and changing its text. `BeginPumpMs` and
+`CommitPumpMs` include the wait for the dispatcher to reach `ContextIdle`.
+The latter includes the final `UpdateLayout()` as well. These are elapsed
+times, so a slow dispatcher turn can affect an edit even when the call
+returns quickly. Each median comes from its own samples and the phase
+medians need not add up to `EditMs`.
 
 ### Measure updates from a worker
 
@@ -401,8 +447,8 @@ Each step scrolls and changes two properties on 16 visible and 16 offscreen rows
 
 The sample pins [TypedXaml.Wpf 3.0.0](https://www.nuget.org/packages/TypedXaml.Wpf/3.0.0)
 so plain builds also work before a new release reaches NuGet. Use
-`-p:CheckoutPackageVersion=3.5.0` for the current checks,
-`-p:CheckoutPackageVersion=3.3.0` for the previous grid comparison or
+`-p:CheckoutPackageVersion=3.7.0` for the current checks,
+`-p:CheckoutPackageVersion=3.6.0` for the previous grid comparison or
 `-p:CheckoutPackageVersion=2.10.2` to compare with the last 2.x release.
 Versions 0.10 through 2.2 use the [previous editor](Compatibility/CompiledEditor21.xaml).
 Earlier versions use the [original view](Compatibility/CompiledEditor.xaml).
@@ -434,15 +480,21 @@ and exercises loading and empty messages.
 
 ## Try the optional controls workspace
 
-Run this command from the sample directory to use both 2.8 packages from NuGet.
+Run this command from the sample directory. For a local candidate, add
+`-p:CheckoutLocalFeed=<absolute-feed-path>` before `--` and include both packages in the feed.
 
 ```powershell
-dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.8.0 -- --controls
+dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.7.0 -- --controls
 ```
 
 Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. The default sample and stock comparison do not reference the optional package.
 
 In [LoanWorkspace](Views/LoanWorkspace.xaml), press Ctrl+F to find a loan. Escape clears the search. Ctrl+K opens Commands. Type `copy` and press Enter, or use Ctrl+Shift+C to copy the saved loan ID. A message beside Copy ID confirms success or asks you to retry if the clipboard is busy. New drafts have no ID. Save and Discard use the same validation and confirmation as the form buttons.
+
+With Controls 3.7 the palette owns these two gestures inside the workspace.
+Change the borrower or quantity and use the links in **Unsaved changes** to
+return to the edited fields. Select another loan to keep editing or discard
+the draft. Older packages use the [previous workspace](Compatibility/LoanWorkspace27.xaml).
 
 To try the draft guard, edit the borrower and select another row. Choose **Keep editing**, then press Escape to discard. Ctrl+S validates the draft before saving. If someone changed the saved loan, **Reload** offers to replace your draft. The [grid probe](Verification/LoanColumns26.xaml) exercises supplier and quantity editors during verification.
 

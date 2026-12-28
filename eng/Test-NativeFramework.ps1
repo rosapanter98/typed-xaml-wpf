@@ -34,6 +34,8 @@ New-Item -ItemType Directory -Path $packages,$temp,$source | Out-Null
 $fixtureFiles = @('NativeFrameworkSmoke.csproj','Program.cs','Editor.xaml')
 $checkNumbers = [version]($version.Split('-')[0]) -ge [version]'3.5.0'
 if ($checkNumbers) { $fixtureFiles += 'NumberEditor.xaml','NumberEditor.xaml.cs' }
+$checkMessages = [version]($version.Split('-')[0]) -ge [version]'3.7.0'
+if ($checkMessages) { $fixtureFiles += 'LocalizedLabel.xaml','LocalizedLabel.xaml.cs' }
 foreach ($file in $fixtureFiles) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../tests/NativeFrameworkSmoke/$file") -Destination $source
 }
@@ -110,6 +112,7 @@ try {
     if ($dlls.Count) { throw "Unexpected runtime DLLs in the net481 application: $($dlls.Name -join ', ')" }
     $runtime = @(& (Join-Path $bin 'NativeFrameworkSmoke.exe'))
     $expected = 'Detached net481 binding and guarded async save passed.'
+    if ($checkMessages) { $expected = "Formatted net481 localized messages passed.`n$expected" }
     if ($checkNumbers) { $expected = "Formatted net481 numeric edits passed.`n$expected" }
     if ($LASTEXITCODE -or ($runtime -join "`n") -cne $expected) {
         throw 'The net481 runtime checks failed or returned incomplete results.'
@@ -120,6 +123,7 @@ try {
         DesktopDesignTime = $editor
         SdkVersion = $sdk; TargetFramework = 'net481'; RuntimeDlls = $dlls.Count; Runtime = $runtime[-1]
         FormattedNumericEditing = $checkNumbers
+        FormattedMessages = $checkMessages
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'result.json')
     Write-Host $runtime
 } finally {

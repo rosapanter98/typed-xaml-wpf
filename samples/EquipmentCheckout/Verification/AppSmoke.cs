@@ -101,6 +101,9 @@ internal static class AppSmoke
 #if CHECKOUT_VERIFY_GRID35
         Grid35Probe.Verify();
 #endif
+#if CHECKOUT_VERIFY_GRID37
+        Grid37Probe.Verify(output);
+#endif
 #if CHECKOUT_VERIFY_REACTIVE
         await ReactiveReturnProbe.VerifyAsync();
 #endif

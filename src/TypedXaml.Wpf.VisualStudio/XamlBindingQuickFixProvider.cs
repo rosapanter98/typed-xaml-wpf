@@ -132,7 +132,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         if (selected is not { } scope) return null;
         var (input, compilation, generatorOptions, dictionary) = scope;
         var editor36 = SupportsEditor36(project);
-        if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions, editor36) is { } import)
+        var editor37 = SupportsEditor37(project);
+        if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions, editor36, editor37) is { } import)
             return import;
         if (XamlTemplatePartEditor.Find(project, input, compilation, generatorOptions, selection, token)?.Fix(text) is { } part)
             return part;
@@ -153,7 +154,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         if (editor36)
         {
             fix ??= WpfBindingMigrationService.FindLocalizationKeyFix(input, compilation, selection, generatorOptions,
-                namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token);
+                namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token,
+                supportsEditor37: editor37);
             fix ??= FindThemeParityFix(project, input, compilation, generatorOptions, selection, token);
         }
         if (fix is not null || dictionary ||
@@ -166,6 +168,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     internal static bool SupportsEditor36(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
             "_TypedXamlSupportsEditor36");
+
+    internal static bool SupportsEditor37(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "_TypedXamlSupportsEditor37");
 
     internal static bool SupportsSelectionShorthand(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
@@ -388,6 +394,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                     await GetProposalAsync(range, token).ConfigureAwait(false) is { } proposal)
                 {
                     var fixes = new List<ISuggestedAction> { new MigrationAction(this, proposal) };
+                    if (await GetTypeViewActionAsync(proposal.Selection, token).ConfigureAwait(false) is { } typeView)
+                        fixes.Add(typeView);
                     if (await GetProjectActionAsync(proposal.Selection, token).ConfigureAwait(false) is { } settings)
                         fixes.Add(settings);
                     return !IsCurrent(range.Snapshot) ? null : new SuggestedActionSet(Category, fixes, title: null,
@@ -410,6 +418,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                             ownership.Owners, selection, token).ConfigureAwait(false) is { } preview)
                         actions = new[] { preview };
                 }
+                if (await GetTypeViewActionAsync(selection, token).ConfigureAwait(false) is { } migration)
+                    actions = (actions ?? Enumerable.Empty<ISuggestedAction>()).Append(migration);
                 if (await GetProjectActionAsync(selection, token).ConfigureAwait(false) is { } project)
                     actions = (actions ?? Enumerable.Empty<ISuggestedAction>()).Append(project);
                 return actions is null || !IsCurrent(range.Snapshot) ? null :
@@ -422,6 +432,64 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                 token.ThrowIfCancellationRequested();
                 Trace.TraceWarning("Typed XAML navigation could not analyze the active view: {0}", error.Message);
                 return null;
+            }
+        }
+
+        private async Task<XamlTypeViewAction?> GetTypeViewActionAsync(SnapshotSpan selection, CancellationToken token)
+        {
+            if (buffer.ContentType.IsOfType("CSharp") ||
+                !XamlTypeViewAction.IsCandidate(selection.Start.GetContainingLine().GetText())) return null;
+
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+            var snapshot = selection.Snapshot;
+            if (GetOwnership(snapshot) is not { } owner) return null;
+            var solution = provider.workspace.CurrentSolution;
+            var owners = owner.Owners.ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var proposed = await FindAsync(token).ConfigureAwait(false);
+                return IsCurrent(snapshot) && provider.workspace.CurrentSolution == solution ? proposed : null;
+            }
+            catch (Exception error) when (XamlEditorDiagnostics.IsRecoverable(error))
+            {
+                token.ThrowIfCancellationRequested();
+                Trace.TraceWarning("Typed XAML could not preview view migration: {0}", error.Message);
+                return null;
+            }
+
+            Task<XamlTypeViewAction?> FindAsync(CancellationToken ct) =>
+                Task.Run(() => XamlTypeViewAction.FindAsync(XamlProjectOwnership.Contexts(solution, owners, ct),
+                    owners, owner.Path, snapshot.GetText(), new TextSpan(selection.Start.Position, selection.Length),
+                    ConfirmAndApplyAsync, ct), ct);
+
+            bool CanEdit()
+            {
+                ThreadHelper.ThrowIfNotOnUIThread();
+                return provider.workspace.CurrentSolution == solution && GetOwnership(snapshot) is { } current &&
+                    XamlEditorDiagnostics.PathsEqual(current.Path, owner.Path) && owners.SetEquals(current.Owners) &&
+                    buffer.CheckEditAccess() && !buffer.EditInProgress;
+            }
+
+            async Task ConfirmAndApplyAsync(XamlTypeViewAction offered, CancellationToken ct)
+            {
+                try
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+                    if (!CanEdit() || !offered.Confirm(owner.Path) || !CanEdit()) return;
+                    // Confirmation applies only to the displayed type, edits and list of skipped bindings.
+                    var confirmed = await FindAsync(ct).ConfigureAwait(false);
+                    if (confirmed is null || !confirmed.AgreesWith(offered)) return;
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+                    if (!CanEdit() ||
+                        provider.undoManagers.GetTextBufferUndoManager(buffer)?.TextBufferUndoHistory is not { } history)
+                        return;
+                    ApplyEdits(buffer, snapshot, history, confirmed.Fix, ct, "Type this view");
+                }
+                catch (Exception error) when (XamlEditorDiagnostics.IsRecoverable(error))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    Trace.TraceWarning("Typed XAML could not convert the active view: {0}", error.Message);
+                }
             }
         }
 
@@ -586,14 +654,14 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     }
 
     internal static bool ApplyEdits(ITextBuffer buffer, ITextSnapshot snapshot, ITextUndoHistory history,
-        WpfBindingMigrationQuickFix fix, CancellationToken token)
+        WpfBindingMigrationQuickFix fix, CancellationToken token, string? label = null)
     {
         token.ThrowIfCancellationRequested();
         if (!ReferenceEquals(snapshot, buffer.CurrentSnapshot) ||
             !string.Equals(snapshot.GetText(), fix.SourceSnapshot, StringComparison.Ordinal))
             return false;
 
-        using var transaction = history.CreateTransaction(GetActionLabel(fix));
+        using var transaction = history.CreateTransaction(label ?? GetActionLabel(fix));
         using var edit = buffer.CreateEdit();
         if (!ReferenceEquals(edit.Snapshot, snapshot)) return false;
         foreach (var replacement in fix.Edits.OrderBy(replacement => replacement.Start))

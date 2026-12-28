@@ -93,6 +93,13 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
+## What's new in 3.7.0
+
+- [Filter and total a grid](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md). Search `Customer.Name` or the label of a bound lookup. Total a calculated column with `<Column Bind="{= Quantity * DailyRate}" Format="N2" Summary="Sum" />`.
+- [Protect an unsaved draft](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md#protect-a-draft-when-switching-rows) with the optional Controls package. Link changed fields to their editors and keep palette shortcuts scoped to the active workspace.
+- [Format a translated message](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md#format-localized-labels) with `{Loc LoansDue, Count, NextLoan.Due}`. Values follow the current language and the bound properties.
+- [Type this view…](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md#type-this-view-in-visual-studio-37) in Visual Studio previews which bindings can change together. Confirm the view model and undo the entire edit in one step.
+
 ## What's new in 3.6.0
 
 - **[Direct cells and triggers](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36)** support nested paths, read-only expressions such as `<Column Bind="{= Price * Quantity}" Format="N2" />`, inline style triggers and named targets in `DataTemplate.Triggers`. Enable `TypedXamlDirectBindings` to try the generated accessors. WPF handles setter precedence.

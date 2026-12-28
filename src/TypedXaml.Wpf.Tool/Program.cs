@@ -382,16 +382,8 @@ internal static partial class Program
             File.Copy(Path.Combine(AppContext.BaseDirectory, "Analyze.targets"), targets);
             File.WriteAllText(Path.Combine(workspace, "scan-input.txt"), "");
 
-            var start = CreateSdkStart(project);
-            // WPF temporary compiles can share one intermediate assembly across
-            // target frameworks even when the final assemblies use distinct paths.
-            foreach (var argument in new[]
-            {
-                "build", project, "--artifacts-path", Path.Combine(workspace, "build"),
-                "--disable-build-servers", "--verbosity", "quiet", "-m:1", "-nr:false",
-                $"-p:CustomAfterMicrosoftCommonTargets={targets}"
-            })
-                start.ArgumentList.Add(argument);
+            var start = CreateBuildStart(project, Path.Combine(workspace, "build"),
+                [$"-p:CustomAfterMicrosoftCommonTargets={targets}"]);
             if (verifyOptOut is not null)
             {
                 start.Environment["_TypedXamlVerifyOptOutProject"] = project;
@@ -435,6 +427,22 @@ internal static partial class Program
                     throw new IOException($"Could not safely remove the temporary analysis folder {workspace}.");
             directory.Delete(recursive: true);
         }
+    }
+
+    private static ProcessStartInfo CreateBuildStart(string project, string artifacts, IReadOnlyList<string> options)
+    {
+        var start = CreateSdkStart(project);
+        // WPF temporary compiles can share one intermediate assembly across
+        // target frameworks even when the final assemblies use distinct paths.
+        foreach (var argument in new[]
+        {
+            "build", project, "--artifacts-path", artifacts,
+            "--disable-build-servers", "--verbosity", "quiet", "-m:1", "-nr:false"
+        })
+            start.ArgumentList.Add(argument);
+        foreach (var option in options)
+            start.ArgumentList.Add(option);
+        return start;
     }
 
     private static ProcessStartInfo CreateSdkStart(string project)

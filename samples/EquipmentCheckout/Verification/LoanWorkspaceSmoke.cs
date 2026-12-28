@@ -92,8 +92,22 @@ internal static class LoanWorkspaceSmoke
         AppSmoke.SetText(filter, "copy");
         HeadlessWindow.Pump();
         if (!palette.HasMatches || palette.SelectedItem is not PaletteCommand copy ||
-            copy.Command != view.CopyId.Command || view.InputBindings[0].Command != copy.Command || !copy.IsEnabled)
+            copy.Command != view.CopyId.Command || !copy.IsEnabled)
             throw new InvalidOperationException("Copy shortcut, button and palette must agree.");
+#if CHECKOUT_CONTROLS_37
+        if (palette.GestureScope != view.Workspace || view.InputBindings.Count != 0)
+            throw new InvalidOperationException($"Unexpected palette scope {palette.GestureScope?.Name}, input bindings {view.InputBindings.Count}.");
+        if (palette.OpenGesture is not { Key: System.Windows.Input.Key.K, Modifiers: System.Windows.Input.ModifierKeys.Control } ||
+            copy.Gesture is not { Key: System.Windows.Input.Key.C,
+                Modifiers: System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift })
+            throw new InvalidOperationException("Workspace shortcuts must come from the palette.");
+        if (!Equals(view.CopyId.ToolTip, copy.DisplayShortcut) || string.IsNullOrEmpty(palette.OpenGestureText) ||
+            !Equals(view.Commands.ToolTip, palette.OpenGestureText))
+            throw new InvalidOperationException($"Expected keyboard hints, got '{view.CopyId.ToolTip}' and '{view.Commands.ToolTip}'.");
+#else
+        if (view.InputBindings[0].Command != copy.Command)
+            throw new InvalidOperationException("The workspace binding must use the palette command.");
+#endif
         model.CopyText = _ => throw new System.Runtime.InteropServices.ExternalException();
         palette.Close();
         copy.Command.Execute(null);
@@ -122,6 +136,10 @@ internal static class LoanWorkspaceSmoke
         LoanColumns26.Verify();
         var form = view.LoanForm;
         var original = model.Selection!;
+#if CHECKOUT_CONTROLS_37
+        if (Form.GetGuardSelection(view.Loans) != form || view.Unsaved.Target != form || view.Unsaved.HasItems)
+            throw new InvalidOperationException("The clean draft must own the selection guard and an empty change summary.");
+#endif
         var input = (TextBox)number.Template.FindName("PART_Input", number);
         AppSmoke.SetText(input, "bad");
         if (await form.TrySaveAsync()) throw new InvalidOperationException("An invalid quantity reached Save.");
@@ -129,6 +147,29 @@ internal static class LoanWorkspaceSmoke
         AppSmoke.Capture(view, Path.Combine(output, "workspace-invalid.png"), 1080, 540);
         if (!ShowsUnsaved() || view.Reload.IsVisible || !form.IsDirty || !form.HasErrors)
             throw new InvalidOperationException("Rejected input should show a dirty draft without offering database reload.");
+#if CHECKOUT_CONTROLS_37
+        if (view.Unsaved.Items.Count != 1)
+            throw new InvalidOperationException("A rejected quantity must appear in the change summary.");
+        form.DiscardPrompt = () => false;
+        view.Loans.SelectedIndex = 1;
+        HeadlessWindow.Pump();
+        if (input.Text != "bad" || !ReferenceEquals(view.Loans.SelectedItem, original) || model.Selection != original ||
+            !form.HasErrors || !form.IsDirty || view.Unsaved.Items.Count != 1)
+            throw new InvalidOperationException("Keeping a rejected quantity must restore the selection and pending input.");
+        form.DiscardPrompt = () => true;
+        view.Loans.SelectedIndex = 1;
+        HeadlessWindow.Pump();
+        if (model.Selection == original || !ReferenceEquals(model.Selection, view.Loans.SelectedItem) ||
+            form.IsDirty || form.HasErrors || view.Unsaved.HasItems)
+            throw new InvalidOperationException("Discarding a rejected quantity must load the selected record cleanly.");
+        view.Loans.SelectedIndex = 0;
+        HeadlessWindow.Pump();
+        if (model.Selection != original || form.IsDirty)
+            throw new InvalidOperationException("Returning to the saved checkout should not start a new draft.");
+        // The form rebuilds its inferred editors when the selected draft changes.
+        text = (TextBox)view.Borrower.Editor!;
+        number = (NumberBox)view.Quantity.Editor!;
+#endif
         form.Cancel();
         HeadlessWindow.Pump();
         AppSmoke.SetText(text, "Keep this draft");
@@ -151,6 +192,10 @@ internal static class LoanWorkspaceSmoke
         if (model.Draft.Borrower != "Casey Berg" || model.Draft.Quantity != 8 ||
             !model.IsDirty || view.Query.IsEnabled || !ShowsUnsaved())
             throw new InvalidOperationException("Live draft and condition mismatch.");
+#if CHECKOUT_CONTROLS_37
+        if (view.Unsaved.Items.Count != 2)
+            throw new InvalidOperationException("Borrower and quantity must both be reviewable before saving.");
+#endif
         AppSmoke.Capture(view, Path.Combine(output, "workspace-edit.png"), 1080, 540);
 #if CHECKOUT_FORMS_26
         if (view.Save.Command != form.SubmitCommand || !view.Save.IsEnabled || model.Selection is not { } selected)

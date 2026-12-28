@@ -2,10 +2,13 @@ using System;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Emission;
+using TypedXaml.Wpf.Core.Framework;
 
 namespace TypedXaml.Wpf.Core.Native;
 
@@ -13,6 +16,91 @@ internal sealed partial class WpfNativeMarkupRewriter
 {
     internal static bool OwnsSummaryItems(string property) => property.Substring(property.LastIndexOf('.') + 1) is
         "Items" or "ItemsSource" or "ItemTemplate" or "ItemTemplateSelector" or "DisplayMemberPath" or "ItemStringFormat";
+
+    internal void ValidateGuardSelection(XamlObjectNode node, INamedTypeSymbol grid, BindingContext context)
+    {
+        const string controls = WpfNativeImplicitProperties.ControlsNamespace;
+        var guard = node.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "Form.GuardSelection", XmlNamespace: controls });
+        if (guard == null)
+        {
+            if (!node.PropertyElements.Any(p => p is { PropertyName: "Form.GuardSelection", XmlNamespace: controls } &&
+                p.ObjectValues.Any(v => v is not { XmlNamespace: WpfXmlNamespaces.Xaml, XmlTypeName: "Null" }))) return;
+        }
+        else if (parser.TryParseMarkupExtension(guard.Value.Trim(), out var marker) &&
+            WpfMarkupExtensionSemantics.Classify(marker.Name, context) == XamlMarkupExtensionKind.Null) return;
+
+        // A style or a binding can supply these values at run time. Only reject explicit
+        // contradictions on a stock DataGrid. The Controls package checks the live state.
+        const string message = "Form.GuardSelection needs a SelectedItem binding with Mode=TwoWay and UpdateSourceTrigger=Explicit so the draft is protected before selection changes.";
+        bool IsSelectorMember(string name, string ns, string member) => IsCanonicalProperty(name, ns, node.XmlNamespace, grid, context,
+            "System.Windows.Controls.Primitives", "Selector", member, respectExplicitOwner: true);
+        static bool Matches(string? value, string expected)
+        {
+            if (value == null) return false;
+            var token = XamlQuotedValueSemantics.TrimAndUnquote(value).Trim();
+            return token.StartsWith("{", StringComparison.Ordinal) || token.Equals(expected, StringComparison.OrdinalIgnoreCase);
+        }
+        void CheckOption(string name, string ns, string value, int line, int column)
+        {
+            var member = name.Substring(name.LastIndexOf('.') + 1);
+            var required = member switch
+            {
+                "IsReadOnly" => "True",
+                "SelectionMode" => "Single",
+                "SelectionUnit" => "FullRow",
+                "IsSynchronizedWithCurrentItem" => "False",
+                _ => null
+            };
+            if (required == null || Matches(value, required)) return;
+            if (member == "IsSynchronizedWithCurrentItem" ? IsSelectorMember(name, ns, member) :
+                WpfDataGridRowType.IsGridMember(name, ns, node.XmlNamespace, grid, member, context))
+                Report(context, line, column, $"Form.GuardSelection needs {member}=\"{required}\".");
+        }
+        foreach (var option in node.PropertyAssignments)
+        {
+            var value = option.Value.Trim();
+            if (IsSelectorMember(option.PropertyName, option.XmlNamespace, "SelectedItem"))
+            {
+                // Typed explicit selection also lowers to a WPF Binding. Its source is
+                // updated by the guard, never by the direct SelectionChanged handler.
+                if (!parser.TryParseMarkupExtension(value, out var binding) ||
+                    WpfMarkupExtensionSemantics.Classify(binding.Name, context) != XamlMarkupExtensionKind.Binding &&
+                    !WpfCompiledBinding.IsDirectMarker(value, context)) continue;
+                binding.NamedArguments.TryGetValue("Mode", out var mode);
+                binding.NamedArguments.TryGetValue("UpdateSourceTrigger", out var trigger);
+                if (Matches(mode, "TwoWay") && Matches(trigger, "Explicit")) continue;
+                Report(context, option.Line, option.Column, message);
+                continue;
+            }
+            CheckOption(option.PropertyName, option.XmlNamespace, value, option.Line, option.Column);
+        }
+        foreach (var property in node.PropertyElements)
+        {
+            if (property.ObjectValues.Length == 0 && property.TextContent is { } literal)
+                CheckOption(property.PropertyName, property.XmlNamespace, literal, property.Line, property.Column);
+            if (!IsSelectorMember(property.PropertyName, property.XmlNamespace, "SelectedItem") || property.ObjectValues.Length != 1) continue;
+            var binding = property.ObjectValues[0];
+            var type = TypeResolver.ResolveTypeSymbol(binding.XmlNamespace, binding.XmlTypeName, binding.TypeArguments,
+                context.WithXmlNamespaces(binding.XmlNamespaces));
+            if (type?.Name is not ("Binding" or "MultiBinding" or "PriorityBinding") ||
+                !WpfKnownTypeResolver.TryResolve("System.Windows.Data", type.Name, context.Compilation, out var stock) ||
+                !SymbolEqualityComparer.Default.Equals(type, stock)) continue;
+            if (type.Name == "Binding")
+            {
+                bool Has(string name, string expected)
+                {
+                    var attribute = binding.PropertyAssignments.FirstOrDefault(a => a.XmlNamespace.Length == 0 && a.PropertyName == name);
+                    if (attribute != null) return Matches(attribute.Value, expected);
+                    var element = binding.PropertyElements.FirstOrDefault(p =>
+                        IsCanonicalProperty(p.PropertyName, p.XmlNamespace, binding.XmlNamespace, type,
+                            context.WithXmlNamespaces(p.XmlNamespaces), "System.Windows.Data", "Binding", name, respectExplicitOwner: true));
+                    return element is { ObjectValues.Length: > 0 } || Matches(element?.TextContent, expected);
+                }
+                if (Has("Mode", "TwoWay") && Has("UpdateSourceTrigger", "Explicit")) continue;
+            }
+            Report(context, binding.Line, binding.Column, message);
+        }
+    }
 
     private void RewriteFormNavigation(XamlObjectNode node, XamlPropertyAssignment assignment, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)

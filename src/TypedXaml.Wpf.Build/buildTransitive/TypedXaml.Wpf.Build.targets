@@ -183,6 +183,7 @@
                      '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and
                      '$(IsCrossTargetingBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and '@(EmbeddedResource)' != ''">
     <TypedXaml.Wpf.Build.Tasks.WxsgCheckTranslations
+        LocalizedFormats="@(_WxsgNativeLocalizedFormats)"
         Resources="@(EmbeddedResource)" NoWarn="$(NoWarn)" TreatWarningsAsErrors="$(TreatWarningsAsErrors)"
         WarningsAsErrors="$(WarningsAsErrors)" WarningsNotAsErrors="$(WarningsNotAsErrors)" />
   </Target>

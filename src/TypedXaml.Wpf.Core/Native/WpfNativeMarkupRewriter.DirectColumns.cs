@@ -28,6 +28,18 @@ internal sealed partial class WpfNativeMarkupRewriter
         bool IsNullableValue,
         bool RequireNonNull);
 
+    // A summary evaluates the same row expression as a display cell, including
+    // when WPF owns the display binding or the row is outside the viewport.
+    private sealed record ColumnExpression(
+        string Code,
+        ITypeSymbol ResultType,
+        ImmutableArray<ImmutableArray<WpfNativeDirectBindingPlanner.DirectStep>> Paths,
+        ImmutableArray<ObservedPrefix> Prefixes,
+        int OwnerCount,
+        bool UsesCulture,
+        bool HasValidation,
+        bool CanSummarize);
+
     private sealed record DirectColumn(
         int Slot,
         int BindLine,
@@ -40,12 +52,9 @@ internal sealed partial class WpfNativeMarkupRewriter
         bool CultureSensitive,
         bool UseEnumName,
         string? CachedNumberType,
-        string? ExpressionCode = null,
-        ImmutableArray<ImmutableArray<WpfNativeDirectBindingPlanner.DirectStep>> ExpressionPaths = default,
-        ImmutableArray<ObservedPrefix> ExpressionPrefixes = default,
-        int ExpressionOwnerCount = 0)
+        ColumnExpression? Expression = null)
     {
-        internal bool IsExpression => ExpressionCode is not null;
+        internal bool IsExpression => Expression is not null;
     }
 
     private XName? directColumnOwner;
@@ -183,15 +192,14 @@ internal sealed partial class WpfNativeMarkupRewriter
         return true;
     }
 
-    private bool TryPrepareDirectExpressionColumn(
-        XElement element,
+    private static bool TryPlanColumnExpression(
         XamlPropertyAssignment bind,
         XamlPropertyAssignment exprAssignment,
         INamedTypeSymbol rowType,
-        string? format,
-        BindingContext context)
+        BindingContext context,
+        out ColumnExpression? plan)
     {
-        if (!DirectBindings || IsDesignerPreview) return false;
+        plan = null;
         if (context.Compilation.Language != LanguageNames.CSharp) return false;
 
         string code;
@@ -251,10 +259,21 @@ internal sealed partial class WpfNativeMarkupRewriter
             rawResultType.TypeKind is TypeKind.Error or TypeKind.Dynamic or TypeKind.TypeParameter or TypeKind.Pointer or TypeKind.FunctionPointer)
             return false;
 
+        var canSummarize = IsNumericSummaryType(rawResultType);
         foreach (var node in resultSyntax.DescendantNodesAndSelf())
         {
             if (node is InvocationExpressionSyntax)
                 return false;
+            // Both Nullable.Value and an explicit unwrap throw InvalidOperationException
+            // on null. A summary cannot distinguish that from a failing model getter.
+            if (canSummarize && (node is InterpolatedStringExpressionSyntax ||
+                node is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Value" } member &&
+                semanticModel.GetSymbolInfo(member).Symbol is IPropertySymbol
+                    { ContainingType.OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } ||
+                node is CastExpressionSyntax cast &&
+                semanticModel.GetTypeInfo(cast.Expression).Type?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
+                semanticModel.GetTypeInfo(cast).Type is { IsValueType: true, OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T }))
+                canSummarize = false;
         }
 
         if (!WpfExpressionPaths.TryCollect(resultSyntax, semanticModel, static (_, _) => false, out var observedPaths, out _) ||
@@ -262,6 +281,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             return false;
 
         var errors = context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyDataErrorInfo");
+        var hasValidation = false;
         var authored = new WpfAuthoredLocation(context.Document.FilePath, bind.Line, bind.Column);
         var resolvedPaths = ImmutableArray.CreateBuilder<ImmutableArray<WpfNativeDirectBindingPlanner.DirectStep>>(observedPaths.Count);
         var seenPaths = new HashSet<string>(StringComparer.Ordinal);
@@ -280,7 +300,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (errors is not null &&
                 (SymbolEqualityComparer.Default.Equals(leafOwner, errors) ||
                  leafOwner.AllInterfaces.Contains(errors, SymbolEqualityComparer.Default)))
-                return false;
+                hasValidation = true;
             resolvedPaths.Add(steps);
         }
         if (resolvedPaths.Count == 0)
@@ -297,33 +317,6 @@ internal sealed partial class WpfNativeMarkupRewriter
         var directExpression = (ExpressionSyntax)interpolationRewriter.Visit(coreExpression)!;
         if (interpolationRewriter.HasDynamicHole)
             return false;
-
-        var unwrapped = WpfExpressionPaths.UnwrapNullable(resultType);
-        bool cultureSensitive;
-        if (format is null)
-        {
-            if (unwrapped.SpecialType is SpecialType.System_String or SpecialType.System_Boolean)
-                cultureSensitive = interpolationRewriter.UsesCulture;
-            else if (unwrapped.TypeKind == TypeKind.Enum)
-            {
-                if (HasCustomTypeConverter(unwrapped)) return false;
-                cultureSensitive = interpolationRewriter.UsesCulture;
-            }
-            else if (unwrapped.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double)
-                cultureSensitive = interpolationRewriter.UsesCulture ||
-                    unwrapped.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64
-                        or SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single;
-            else
-                return false;
-        }
-        else
-        {
-            if (format.Length == 0 || format.IndexOf('{') >= 0 || format.IndexOf('}') >= 0 || format.IndexOf('\\') >= 0)
-                return false;
-            if (!IsDirectColumnFormattable(unwrapped))
-                return false;
-            cultureSensitive = true;
-        }
 
         var expressionPaths = resolvedPaths.ToImmutable();
         var prefixBuilder = ImmutableArray.CreateBuilder<ObservedPrefix>();
@@ -364,6 +357,42 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
         }
 
+        plan = new ColumnExpression(directExpression.ToString(), resultType, expressionPaths,
+            prefixBuilder.ToImmutable(), nextOwnerSlot, interpolationRewriter.UsesCulture, hasValidation, canSummarize);
+        return true;
+    }
+
+    private bool TryPrepareDirectExpressionColumn(XElement element, XamlPropertyAssignment bind, INamedTypeSymbol rowType,
+        string? format, BindingContext context, ColumnExpression plan)
+    {
+        if (!DirectBindings || IsDesignerPreview || plan.HasValidation) return false;
+        var unwrapped = WpfExpressionPaths.UnwrapNullable(plan.ResultType);
+        bool cultureSensitive;
+        if (format is null)
+        {
+            if (unwrapped.SpecialType is SpecialType.System_String or SpecialType.System_Boolean)
+                cultureSensitive = plan.UsesCulture;
+            else if (unwrapped.TypeKind == TypeKind.Enum)
+            {
+                if (HasCustomTypeConverter(unwrapped)) return false;
+                cultureSensitive = plan.UsesCulture;
+            }
+            else if (unwrapped.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double)
+                cultureSensitive = plan.UsesCulture ||
+                    unwrapped.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64
+                        or SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single;
+            else
+                return false;
+        }
+        else
+        {
+            if (format.Length == 0 || format.IndexOf('{') >= 0 || format.IndexOf('}') >= 0 || format.IndexOf('\\') >= 0)
+                return false;
+            if (!IsDirectColumnFormattable(unwrapped))
+                return false;
+            cultureSensitive = true;
+        }
+
         var cacheNumber = unwrapped.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double &&
             (format is not null || unwrapped.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single) &&
             (supportsNumberCache ??= CanCompareNumberBits(context.Compilation));
@@ -374,18 +403,15 @@ internal sealed partial class WpfNativeMarkupRewriter
             directColumns.Count,
             bind.Line,
             bind.Column,
-            modelName,
+            rowType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             bind.Value.Trim(),
             ImmutableArray<WpfNativeDirectBindingPlanner.DirectStep>.Empty,
-            resultType,
+            plan.ResultType,
             format,
             cultureSensitive,
             unwrapped.TypeKind == TypeKind.Enum && CanReadEnumName(unwrapped),
             cacheNumber ? unwrapped.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : null,
-            directExpression.ToString(),
-            expressionPaths,
-            prefixBuilder.ToImmutable(),
-            nextOwnerSlot));
+            plan));
         return true;
     }
 
@@ -514,12 +540,12 @@ internal sealed partial class WpfNativeMarkupRewriter
         return true;
     }
 
-    private string EmitDirectColumns()
+    private string EmitDirectColumns(string? cellQueue)
     {
         var owner = directColumnOwner!.LocalName;
         var ordered = directColumns!.Values.OrderBy(c => c.Slot).ToArray();
         var hasExpressions = ordered.Any(c => c.IsExpression);
-        var hasExpressionOwners = ordered.Any(c => c.IsExpression && c.ExpressionOwnerCount > 0);
+        var hasExpressionOwners = ordered.Any(c => c.Expression is { OwnerCount: > 0 });
         var readCases = new StringBuilder();
         var matchCases = new StringBuilder();
         var depthCases = new StringBuilder();
@@ -529,7 +555,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         foreach (var col in ordered)
         {
             var slot = col.Slot.ToString(CultureInfo.InvariantCulture);
-            var depth = col.IsExpression ? col.ExpressionOwnerCount : col.Steps.Length - 1;
+            var depth = col.Expression?.OwnerCount ?? col.Steps.Length - 1;
             if (depth > 0)
                 depthCases.Append("                    case ").Append(slot).Append(": return ")
                     .Append(depth.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
@@ -777,6 +803,40 @@ internal sealed partial class WpfNativeMarkupRewriter
                     }
             """;
 
+        var queueGuard = "#if " + WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol + " && !" + WpfNativeDirectBindingEmitter.TemporarySymbol;
+        var cellDispatch = cellQueue is null ? "" : $$"""
+            {{queueGuard}}
+                    private CellDispatch dispatch;
+
+                    private sealed class CellDispatch : {{cellQueue}}.CellTarget
+                    {
+                        private readonly global::System.WeakReference<CellText> weak;
+                        internal CellDispatch(CellText cell) : base(cell.Dispatcher) => weak = cell.weakSelf;
+
+                        internal override void Complete(int token, bool deliver)
+                        {
+                            if (weak.TryGetTarget(out var cell) &&
+                                global::System.Threading.Interlocked.CompareExchange(ref cell.pending, 0, token) == token && deliver)
+                                cell.Refresh();
+                        }
+                    }
+            #endif
+            """;
+        var queuePost = cellQueue is null ? "" : $$"""
+            {{queueGuard}}
+                        try
+                        {
+                            if (dispatch == null) dispatch = new CellDispatch(this);
+                            dispatch.Post(Dispatcher, token);
+                        }
+                        catch
+                        {
+                            global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
+                            throw;
+                        }
+            #else
+            """;
+
         return $$"""
             public sealed class {{owner}} : global::System.Windows.Controls.DataGridTextColumn
             {
@@ -952,6 +1012,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     private bool dirty;
                     private int pending;
                     private int pendingId;
+            {{cellDispatch}}
 
                     static CellText()
                     {
@@ -1125,6 +1186,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         var token = global::System.Threading.Interlocked.Increment(ref pendingId);
                         if (token == 0) token = global::System.Threading.Interlocked.Increment(ref pendingId);
                         if (global::System.Threading.Interlocked.CompareExchange(ref pending, token, 0) != 0) return;
+            {{queuePost}}
                         global::System.Action cb = () =>
                         {
                             if (global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token) == token) Refresh();
@@ -1142,6 +1204,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         op.Aborted += (_, __) => global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
                         if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
                             global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
+            {{(cellQueue is null ? "" : "#endif")}}
                     }
 
                     private void Refresh(int firstChange = 0)
@@ -1195,11 +1258,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             """;
     }
 
-    private static void EmitExpressionColumnCase(StringBuilder readCases, StringBuilder matchCases, DirectColumn col)
+    private static Dictionary<string, int> EmitExpressionOwners(StringBuilder readCases,
+        ImmutableArray<ObservedPrefix> prefixes, bool summary)
     {
-        readCases.Append("                        if (!(item is ").Append(col.RowType).AppendLine(" __context)) return string.Empty;");
-
-        var prefixes = col.ExpressionPrefixes;
         var needed = new bool[prefixes.Length];
         for (var i = prefixes.Length - 1; i >= 0; i--)
         {
@@ -1237,7 +1298,12 @@ internal sealed partial class WpfNativeMarkupRewriter
             else
                 readCases.Append(readExpr).AppendLine(";");
 
-            if (prefix.OwnerSlot >= 0)
+            if (prefix.OwnerSlot >= 0 && summary)
+            {
+                readCases.Append("                        if (!(").Append(local).Append(" is null)) block.Watch(")
+                    .Append(local).AppendLine(", nested: true);");
+            }
+            else if (prefix.OwnerSlot >= 0)
             {
                 readCases.Append("                        if (cell != null && !cell.ObserveSlot(")
                     .Append(prefix.OwnerSlot.ToString(CultureInfo.InvariantCulture)).Append(", ")
@@ -1257,13 +1323,21 @@ internal sealed partial class WpfNativeMarkupRewriter
         {
             if (prefixes[i].RequireNonNull)
                 readCases.Append("                        if (__o").Append(i.ToString(CultureInfo.InvariantCulture))
-                    .AppendLine(" is null) return string.Empty;");
+                    .AppendLine(summary ? " is null) continue;" : " is null) return string.Empty;");
         }
+        return prefixIndexByKey;
+    }
 
-        readCases.Append("                        var v = (").Append(col.ExpressionCode).AppendLine(");");
+    private static void EmitExpressionColumnCase(StringBuilder readCases, StringBuilder matchCases, DirectColumn col)
+    {
+        readCases.Append("                        if (!(item is ").Append(col.RowType).AppendLine(" __context)) return string.Empty;");
+        var expression = col.Expression!;
+        var prefixes = expression.Prefixes;
+        var prefixIndexByKey = EmitExpressionOwners(readCases, prefixes, summary: false);
+        readCases.Append("                        var v = (").Append(expression.Code).AppendLine(");");
 
         var emittedMatches = new HashSet<(string Owner, string Property)>();
-        foreach (var steps in col.ExpressionPaths)
+        foreach (var steps in expression.Paths)
         {
             var keyBuilder = new StringBuilder();
             for (var i = 0; i < steps.Length; i++)

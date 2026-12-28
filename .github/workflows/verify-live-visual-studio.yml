@@ -99,6 +99,7 @@ jobs:
               IncludeCompletion = $true
               IncludeMemberCompletion = $true
               IncludeNavigation = $env:VERIFY_RELEASE_ACTIONS -eq 'true'
+              IncludeTypeViewPreview = [version]$vsix.VsixVersion -ge [version]'3.7'
               IncludeOrdinaryBindingQuickAction = $env:VERIFY_RELEASE_ACTIONS -eq 'true'
               IncludeDesigner = $true
               RequireVisualStudioFloor = $requireFloor
@@ -114,6 +115,8 @@ jobs:
               $result.FixtureSdk -cne $env:FIXTURE_SDK_VERSION -or
               $result.CompletionPassed -ne $true -or $result.MemberCompletionPassed -ne $true -or
               ($parameters.IncludeNavigation -and $result.NavigationPassed -ne $true) -or
+              ($parameters.IncludeTypeViewPreview -and $result.TypeViewPreviewPassed -ne $true) -or
+              ($parameters.IncludeTypeViewPreview -and $parameters.IncludeNavigation -and $result.TypeViewApplyPassed -ne $true) -or
               ($parameters.IncludeOrdinaryBindingQuickAction -and $result.OrdinaryBindingQuickActionPassed -ne $true) -or
               !(Test-Path -LiteralPath $result.CompletionReport -PathType Leaf) -or
               $designer.Passed -ne $true -or $designer.VisualStudio -cne $env:VISUAL_STUDIO -or

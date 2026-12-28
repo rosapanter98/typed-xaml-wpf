@@ -1,4 +1,4 @@
-# Upgrading to TypedXaml.Wpf 3.6
+# Upgrading to TypedXaml.Wpf 3.7
 
 WPF bindings remain the default. Keep your view models, `DataType` declarations
 and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
@@ -12,21 +12,49 @@ The optional Controls package adds one assembly.
 | 3.0 RC1 | Review [direct edits](#1-opt-in-direct-bindings), [component data contexts](#2-reactive-component-authoring) and [Controls](#4-control-defaults). |
 | 3.0.0 through 3.3.0 | Check grid alignment, formatted edits and [direct interpolation culture](#direct-formatting-in-35). |
 | 3.5.0 | Review the new [3.6 capabilities](#whats-new-in-36) and optional direct-binding coverage below. |
+| 3.6.0 | Check [the new grid, Controls, localization and editor features](#whats-new-in-37). |
 
-Version 3.6.0 builds on the 3.5 grid and direct-binding engine. Update the
+Version 3.7.0 builds on the 3.6 grid and localization features. Update the
 packages together. Worker text batching and the shared dispatcher queue
 remain opt-in.
 
-## Install 3.6.0
+## Install 3.7.0
 
 Update the package references your WPF project already uses. If you use a local
 build, add its package folder to your NuGet sources first.
 
 ```powershell
-dotnet add package TypedXaml.Wpf --version 3.6.0
+dotnet add package TypedXaml.Wpf --version 3.7.0
 # Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.6.0
+dotnet add package TypedXaml.Wpf.Controls --version 3.7.0
 ```
+
+## What's new in 3.7
+
+Existing views need no new project switches. Build them first. Then try
+one change at a time using the [Checkout grid](../samples/EquipmentCheckout/Verification/Grid37Probe.xaml).
+
+- Search [nested paths and lookup labels](GridEditing.md#search-and-sort).
+  A key-backed lookup still filters by the stored key. Test a missing customer,
+  a renamed supplier and a pending edit. Numeric expression summaries use
+  unrounded values, including rows outside the viewport.
+- For a read-only grid with one selected row, [guard a draft](Forms.md#protect-a-draft-when-switching-rows)
+  with an explicit two-way selection binding and link changed fields to their
+  editors. [Scope palette gestures](Controls.md#navigation-and-commands) to
+  an ancestor. Remove duplicate host input bindings for those gestures.
+- Pass typed arguments to [localized labels](SimpleXaml.md#format-localized-labels).
+  When translation checking is enabled, keep the same placeholder indices
+  across cultures. Translators can reorder them.
+- Pair the 3.7 VSIX with the 3.7 compiler for
+  [Type this view…](Migration.md#type-this-view-in-visual-studio-37).
+  The preview describes changes to the current buffer. Check the runtime
+  type and the bindings kept in WPF before applying it.
+
+To roll back a version-only upgrade, restore the previous package references
+and rebuild. Before returning to 3.6, undo any 3.7-only syntax. In particular,
+remove the guard and restore your original selection update trigger together,
+restore host keyboard bindings and move calculated summaries to row properties.
+Keep any supported migration edits you have verified against the old compiler.
 
 ## What's new in 3.6
 
@@ -206,14 +234,21 @@ other dispatcher callbacks matters.
 
 While a drain is queued on a dispatcher, worker notifications across views
 and templates share that drain and coalesce repeated updates per property
-on each listener. UI-thread notifications still run synchronously, and
-custom `PropertyChangedEventArgs` subclasses keep their own deliveries.
+on each listener. For view and template listeners, custom
+`PropertyChangedEventArgs` subclasses keep their own deliveries.
+UI-thread notifications still run synchronously.
 For a coalesced property the first pending notification supplies the logical
 execution context, and the getter reads the current value on the dispatcher.
 The dispatcher keeps its own culture and synchronization context. A producer
 that suppresses execution context flow uses the dispatcher's context.
 The shared queue takes precedence over `TypedXamlBatchWorkerText`. Turn off
-both options and rebuild to restore one dispatcher callback per matching event.
+both options and rebuild to restore one dispatcher callback per matching
+event on those listeners.
+
+Direct grid cells already combine repeated worker updates into one pending
+read per cell. In 3.7 the shared queue also lets different cells share a
+dispatcher callback. Recycled cells discard stale work. The option remains
+off by default.
 
 ### Direct DataGrid cells and DataTriggers in 3.6
 
@@ -377,7 +412,7 @@ can use direct updates. WPF handles other `ElementName` paths.
 
 ## 2. Reactive component authoring
 
-Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.6.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
+Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.7.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
 
 **`QuickFilterBar.xaml`**
 ```xml
@@ -630,7 +665,7 @@ the repository.
 
 ```powershell
 dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.6.0
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.7.0
 ```
 
 If the manifest already lists the tool, use `dotnet tool update` in place of

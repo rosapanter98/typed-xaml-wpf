@@ -34,7 +34,7 @@
         </ResourceDictionary>
     </UserControl.Resources>
     <AdornerDecorator>
-        <Grid>
+        <Grid x:Name="Workspace">
             <Grid Margin="28" Rows="Auto,*,Auto,Auto" Spacing="18" Loading="{Bind IsBusy}"
                   LoadingText="{Bind Status}">
                 <Grid Columns="Auto,*,Auto,Auto" Spacing="14">
@@ -42,13 +42,16 @@
                     <ui:SearchBox x:Name="Query" Column="1" HorizontalAlignment="Right" Width="290"
                              AutomationProperties.Name="Find a loan" ToolTip="Find a loan (Ctrl+F)" tx:TextBox.Placeholder="Search equipment or borrower"
                              IsEnabled="{tx:Not Element.IsDirty, ElementName=LoanForm}" Text="{Bind LoanSearch, UpdateSourceTrigger=PropertyChanged}"/>
-                    <Button x:Name="Commands" Column="2" Variant="Secondary" Content="Commands" ToolTip="Commands (Ctrl+K)" Click="OpenCommands"/>
+                    <Button x:Name="Commands" Column="2" Variant="Secondary" Content="Commands"
+                            ToolTip="{Binding OpenGestureText, ElementName=Palette}" Click="OpenCommands"/>
                     <ui:ConfirmButton Column="3" Title="Discard changes?" Message="Start a new checkout and discard this draft?"
                                       ConfirmText="Discard" ConfirmWhen="{Binding IsDirty, ElementName=LoanForm}"
                                       ui:ButtonStyle.Icon="Add" Command="{Bind NewCheckoutCommand}" Padding="16,6" Content="New checkout"/>
                 </Grid>
                 <Grid Row="1" Columns="2*,*" Spacing="24">
-                    <DataGrid x:Name="Loans" ItemsSource="{Bind Checkouts}" SelectedItem="{Binding Selection, Mode=OneWay}"
+                    <DataGrid x:Name="Loans" ItemsSource="{Bind Checkouts}"
+                              SelectedItem="{Bind Selection, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
+                              ui:Form.GuardSelection="{Binding ElementName=LoanForm}"
                               Search="{Bind LoanSearch}" SearchMembers="Equipment, Borrower" EmptyText="No matching loans"
                               Background="{DynamicResource Tx.Surface}" Foreground="{DynamicResource Tx.Text}"
                               RowBackground="{DynamicResource Tx.Surface}" AlternatingRowBackground="{DynamicResource Tx.Background}"
@@ -89,13 +92,12 @@
                     <Grid VerticalAlignment="Center" HideBelow="440">
                         <TextBlock x:Name="Hint" Text="{Bind EditorHint}"
                                    Visibility="{Visible !Element.IsDirty, ElementName=LoanForm}"/>
-                        <TextBlock x:Name="Unsaved" Text="Unsaved changes" FontWeight="SemiBold" Foreground="#885000"
-                                   Visibility="{Visible Element.IsDirty, ElementName=LoanForm}"/>
+                        <ui:ChangeSummary x:Name="Unsaved" Target="{Binding ElementName=LoanForm}"/>
                     </Grid>
                     <StackPanel Column="1" Orientation="Horizontal" Spacing="10">
                         <TextBlock x:Name="CopyFeedback" Text="{Bind CopyMessage}" VerticalAlignment="Center"
                                    AutomationProperties.LiveSetting="Polite"/>
-                        <Button x:Name="CopyId" Variant="Ghost" Content="Copy ID" ToolTip="Copy saved checkout ID (Ctrl+Shift+C)"
+                        <Button x:Name="CopyId" Variant="Ghost" Content="Copy ID" ToolTip="{Binding DisplayShortcut, ElementName=CopyAction}"
                                 Command="{Bind CopyLoanIdCommand}"/>
                         <ui:ConfirmButton x:Name="Reload" Content="Reload" Style="{DynamicResource Tx.Button}"
                                           Visibility="{Visible LoanChanged}"
@@ -109,10 +111,10 @@
                     </StackPanel>
                 </Grid>
             </Grid>
-            <ui:CommandPalette x:Name="Palette">
+            <ui:CommandPalette x:Name="Palette" GestureScope="{Binding ElementName=Workspace}" OpenGesture="Ctrl+K">
                 <ui:PaletteCommand Title="Save checkout" Command="{Binding SubmitCommand, ElementName=LoanForm}"/>
                 <ui:PaletteCommand Title="Discard changes" Command="{Binding DiscardCommand, ElementName=LoanForm}"/>
-                <ui:PaletteCommand Title="Copy checkout ID" Shortcut="Ctrl+Shift+C" Command="{Bind CopyLoanIdCommand}"/>
+                <ui:PaletteCommand x:Name="CopyAction" Title="Copy checkout ID" Gesture="Ctrl+Shift+C" Command="{Bind CopyLoanIdCommand}"/>
             </ui:CommandPalette>
         </Grid>
     </AdornerDecorator>

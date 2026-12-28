@@ -5,7 +5,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf 3.6 reference
+        # TypedXaml.Wpf 3.7 reference
 
         This WPF project uses `TypedXaml.Wpf` for compile-time checked XAML. Declare `xmlns:tx="urn:typed-xaml"` on the root for the qualified forms below.
 
@@ -21,6 +21,7 @@ internal static class AiRules
         - `Background="{tx:Resource AccentBrush}"` checks a literal key at build time (`TX0227`). Keep the `tx:` prefix even in compact XAML.
         - Put the same `tx:ThemeGroup="AppTheme"` on each theme's root `ResourceDictionary`. Check `TX0242` for missing or incompatible resources, including implicit `Style.TargetType` and `DataTemplate.DataType` keys.
         - Set `tx:LocSource="res:Strings"` on the view root and `Text="{tx:Loc WelcomeTitle}"` directly on a control. Map `res:` to the resource class namespace. `TX0243` checks the key. Changing `Language` refreshes the text.
+        - Use `Text="{Loc LoansDue, Count, NextLoan.Due}"` for a resource like `{0} loans due by {1:d}`. Use typed paths for the arguments. Enable `TypedXamlCheckTranslations` to check that translated strings preserve the placeholder indices.
         - Enable `<TypedXamlCheckTranslations>true</TypedXamlCheckTranslations>` to warn when a culture-specific `.resx` file lacks a neutral string key (`TX0244`).
 
         ## Direct bindings and performance
@@ -46,13 +47,23 @@ internal static class AiRules
             <Column Bind="Equipment" Searchable="True" Sort="Ascending" />
             <Column Bind="Due" Editable="True" Format="yyyy-MM-dd" />
             <Column Bind="Quantity" Editable="True" Format="N0" Filter="{Bind QuantityFilter}" Summary="Sum" />
-            <Column Bind="SupplierId" Lookup="{Bind Suppliers}" SelectedValuePath="Id" DisplayMemberPath="Name" />
         </DataGrid>
         ```
 
-        - `Bind` names a row property. `Search`, `QuantityFilter` and `Suppliers` come from the grid view model. With shorthand disabled, use `tx:DataGrid.RememberLayout`, `tx:DataGrid.ShowValidation`, `tx:Items.Search`, `tx:Items.Virtualize`, `<tx:Column>` and `{tx:Bind ...}`.
+        In 3.7, search the supplier label and sum the unrounded daily charges.
+
+        ```xml
+        <DataGrid ItemsSource="{Bind Loans}" Search="{Bind Search}" LiveFiltering="True" CanUserAddRows="False">
+            <Column Bind="Customer.Name" Searchable="True" />
+            <Column Bind="SupplierId" Lookup="{Bind Suppliers}" SelectedValuePath="Id" DisplayMemberPath="Name" Searchable="True" />
+            <Column Header="Daily total" Bind="{= Quantity * DailyRate}" Format="N2" Summary="Sum" />
+        </DataGrid>
+        ```
+
+        - `Bind` names a row property path or a read-only expression. `Search`, `QuantityFilter` and `Suppliers` come from the grid view model. With shorthand disabled, use `tx:DataGrid.RememberLayout`, `tx:DataGrid.ShowValidation`, `tx:Items.Search`, `tx:Items.Virtualize`, `<tx:Column>` and `{tx:Bind ...}`.
         - With direct bindings enabled, eligible display columns such as `<Column Bind="Address.City" />` follow replacements and nulls along a dotted path. Raise `PropertyChanged` when either `Address` or `City` changes. Lookups and custom editors keep their WPF behavior.
-        - Use `Searchable="True"` on direct string properties. Use `Editable="True"` on writable values, including enums, dates, times and nested paths such as `Address.City`. On editable numbers, dates and times, `Format` controls display and copy. The editor starts with the unformatted value. Generated single-line text is vertically centered. Use `Editor="{StaticResource MyEditor}"` for a custom editing template.
+        - Use `Searchable="True"` on string paths such as `Customer.Name` and on bound lookups with a string display path. Lookup search matches the label. Its filter matches the stored key. Use `LiveFiltering="True"` on the grid and raise `PropertyChanged` on the changed object to update membership after edits.
+        - Use `Editable="True"` on writable values, including enums, dates, times and nested paths such as `Address.City`. On editable numbers, dates and times, `Format` controls display and copy. The editor starts with the unformatted value. Generated single-line text is vertically centered. Use `Editor="{StaticResource MyEditor}"` for a custom editing template.
         - `Summary="Count"` counts filtered rows and ignores `Format`. Use `Sum`, `Avg` or `Average` for numbers and `Min` or `Max` for comparable values. These summaries skip nulls and use the column format. Omit `HeaderTemplate` when using a summary.
         - `Filter="{Bind ...}"` uses a case-insensitive trimmed substring for string columns. Key-backed lookups, enums, Booleans and other scalars use exact matches. A `null` filter shows all rows.
         - Use `Lookup="{Bind Suppliers}"` or `Lookup="{StaticResource ...}"`. Omit `SelectedValuePath` to bind whole items.

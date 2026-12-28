@@ -126,7 +126,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             """);
     }
 
-    internal string EmitColumnEditors(string classNamespace)
+    internal string EmitColumnEditors(string classNamespace, string? cellQueue)
     {
         if (IsDesignerPreview || columnEditorOwner is null && lookupColumns is null && columnSummaries is null && directColumns is null) return string.Empty;
         var source = new StringBuilder("#nullable disable\n");
@@ -142,7 +142,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (lookupColumns is not null) source.AppendLine(EmitLookupColumn(label));
         }
         if (columnSummaries is not null) source.AppendLine(EmitColumnSummaries());
-        if (directColumns is not null) source.AppendLine(EmitDirectColumns());
+        if (directColumns is not null) source.AppendLine(EmitDirectColumns(cellQueue));
         if (classNamespace.Length != 0) source.AppendLine("}");
         return source.ToString();
     }

@@ -5,6 +5,9 @@ using System.Reflection;
 using System.Windows.Data;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
+using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Native;
 using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
@@ -149,6 +152,35 @@ public sealed class NativeDefaultBindModeTests
             """, dataType: "local:EditableModel", declarations: view, implicitProperties: true, extraSource: Model);
         Assert.Equal(expected, ReadBinding(fixture).UpdateSourceTrigger);
         Assert.DoesNotContain("LiveEditing", fixture.Result.PreparedXaml);
+    }
+
+    [Theory]
+    [InlineData("LiveEditing='True'", "", "", UpdateSourceTrigger.Default)]
+    [InlineData("wx:Scope.LiveEditing='True'", "", "", UpdateSourceTrigger.Default)]
+    [InlineData("", "LiveEditing='True'", "", UpdateSourceTrigger.Default)]
+    [InlineData("", "wx:Grid.LiveEditing='True'", "", UpdateSourceTrigger.Default)]
+    [InlineData("LiveEditing='True'", "LiveEditing='False'", "", UpdateSourceTrigger.Default)]
+    [InlineData("", "LiveEditing='True'", ", UpdateSourceTrigger=Explicit", UpdateSourceTrigger.Explicit)]
+    public void Single_and_whole_view_migration_preserve_text_commit_timing_under_live_editing(
+        string view, string grid, string options, UpdateSourceTrigger expected)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <Grid {{grid}}><StackPanel><TextBox Text="{Binding Editable{{options}}}"/></StackPanel></Grid>
+            """, dataType: "local:EditableModel", declarations: view, implicitProperties: true, extraSource: Model);
+        var token = TestContext.Current.CancellationToken;
+        var text = fixture.Input.Text;
+        var single = WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation,
+            new TextSpan(text.IndexOf("{Binding", StringComparison.Ordinal), 0), fixture.Options, token);
+        var whole = WpfViewMigration.Create(fixture.Input, fixture.Compilation, new TextSpan(1, 0),
+            fixture.Options, true, false, token);
+        Assert.NotNull(single);
+        Assert.NotNull(whole);
+        Assert.True(single.TryApply(text, out var migrated));
+        Assert.True(whole.Fix.TryApply(text, out var updated));
+        Assert.Equal(migrated, updated);
+        var compiled = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: true)
+            .Prepare(fixture.Input with { Text = updated }, fixture.Compilation, fixture.Options, token);
+        Assert.Equal(expected, ReadBinding(fixture with { Result = compiled }).UpdateSourceTrigger);
     }
 
     private static NativeFixture Prepare(string? pageMode, string body)

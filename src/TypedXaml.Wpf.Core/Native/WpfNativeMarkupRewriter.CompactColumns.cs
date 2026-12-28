@@ -110,7 +110,10 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (!Has(name) && name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
                     members.Add(name);
             }
-            if (!HasHeaderTemplate(column)) Offer("Summary");
+            if (!HasHeaderTemplate(column) && (query.SupportsGrid37 ||
+                !column.PropertyAssignments.Any(p => p is { XmlNamespace.Length: 0, PropertyName: "Bind" } &&
+                    TryExtractColumnExpression(p, context.WithXmlNamespaces(column.XmlNamespaces), out _))))
+                Offer("Summary");
             // Column queries require a private view of the original typed source.
             // Only direct string members participate in the text predicates.
             if (grid.PropertyAssignments.Any(p => p is { XmlNamespace.Length: 0, PropertyName: "ItemsSource" } &&
@@ -205,14 +208,9 @@ internal sealed partial class WpfNativeMarkupRewriter
         var columnContext = context.WithXmlNamespaces(column.XmlNamespaces);
         if (isReadOnly && !lookup && !editor && TryExtractColumnExpression(bind, columnContext, out var exprAssignment))
         {
-            if (summaryKind is not null)
-            {
-                ReportColumnOption(context, summaryAssignment!, "cannot be used with an expression in Bind.");
-                return;
-            }
-            if (context.NativePathQuery is { ProbeMember: { } summaryMarker, Members: not null } &&
-                summaryAssignment?.Value.Trim() == summaryMarker)
-                return;
+            var offerSummary = context.NativePathQuery is { ProbeMember: { } summaryMarker, Members: not null } &&
+                summaryAssignment?.Value.Trim() == summaryMarker;
+            if (offerSummary && !context.NativePathQuery!.SupportsGrid37) return;
             try
             {
                 var rowContext = columnContext.WithDataType(rowType);
@@ -240,12 +238,25 @@ internal sealed partial class WpfNativeMarkupRewriter
                     }
                     return;
                 }
+                ColumnExpression? plan = null;
+                if (offerSummary || summaryKind is not (null or ColumnSummaryKind.Count) ||
+                    DirectBindings && !IsDesignerPreview)
+                    TryPlanColumnExpression(bind, exprAssignment, rowType, rowContext, out plan);
+                if (offerSummary)
+                {
+                    if (plan is { CanSummarize: true }) OfferSummaryValues(context.NativePathQuery!, plan.ResultType);
+                    else OfferColumnValues(context.NativePathQuery!, "Count");
+                    return;
+                }
+                if (summaryKind is { } resolvedSummary &&
+                    !TryPrepareExpressionSummary(element, rowType, plan, resolvedSummary, summaryAssignment!, format, context))
+                    return;
                 if (!TryBindCompactColumnClipboard(column, element, rowType, context, bindings, Fail, out _, out var isCompiledClipboard))
                     return;
                 if (format is not null && !IsDesignerPreview)
                     expression = ApplyExpressionColumnFormat(expression, format);
-                if (!IsDesignerPreview)
-                    TryPrepareDirectExpressionColumn(element, bind, exprAssignment, rowType, format, rowContext);
+                if (plan is not null)
+                    TryPrepareDirectExpressionColumn(element, bind, rowType, format, rowContext, plan);
                 var target = new XAttribute("Binding", "");
                 RegisterExpressionColumn(bind, expression, target, bindings);
                 (compactColumns ??= new()).Add((element, matches[0], target, true,

@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Emission;
 
 namespace TypedXaml.Wpf.Core.Native;
 
@@ -19,10 +20,13 @@ internal enum WpfNativeColumnFilterKind
     ValueExact
 }
 
-internal sealed record WpfNativeColumnFilter(string Member, WpfNativeColumnFilterKind Kind,
+internal sealed record WpfNativeColumnFilter(string Member, string Read, WpfNativeColumnFilterKind Kind,
     string ValueType, bool RowIsNullable);
 
-internal sealed record WpfNativeCollectionPlan(int Id, string RowType, IReadOnlyList<string> SearchMembers,
+internal sealed record WpfNativeSearchMember(string Member, string Read, int LookupId = -1,
+    string? LookupType = null, string? KeyType = null);
+
+internal sealed record WpfNativeCollectionPlan(int Id, string RowType, IReadOnlyList<WpfNativeSearchMember> SearchMembers,
     IReadOnlyList<WpfNativeColumnFilter> ColumnFilters,
     string? Filter, IReadOnlyList<(string Name, bool Descending)> SortBy, IReadOnlyList<string> GroupBy,
     bool LiveSorting, bool LiveGrouping, bool LiveFiltering);
@@ -91,7 +95,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
 
         var names = new HashSet<string>(StringComparer.Ordinal);
-        var members = new List<string>();
+        var members = new List<WpfNativeSearchMember>();
         string? filter = null;
         var sort = new List<(string Name, bool Descending)>();
         var group = new List<string>();
@@ -136,7 +140,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         }
                         if (option.PropertyName == "Items.SortBy") sort.Add((name, descending));
                         else if (option.PropertyName == "Items.GroupBy") group.Add(name);
-                        else members.Add(name);
+                        else members.Add(new(name, "row." + CodeGenUtilities.EscapeIdentifier(name)));
                         offset += part.Length + 1;
                     }
                     break;

@@ -168,11 +168,12 @@ public sealed class WpfNativeBindingCompiler
     }
 
     internal static ImmutableArray<WpfNativeLocalizationCorrection> FindLocalizationCorrections(XamlFileInput input, Compilation compilation,
-        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions, bool implicitProperties)
+        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions, bool implicitProperties,
+        bool supportsEditor37 = true)
     {
         var corrections = ImmutableArray.CreateBuilder<WpfNativeLocalizationCorrection>();
         CollectPathMembers(input, compilation, options, namespaceOnly,
-            new WpfNativePathQuery { LocalizationCorrections = corrections },
+            new WpfNativePathQuery { LocalizationCorrections = corrections, SupportsEditor37 = supportsEditor37 },
             cancellationToken, implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
         return corrections.ToImmutable();
     }
@@ -701,6 +702,8 @@ public sealed class WpfNativeBindingCompiler
         (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>, Compilation)? preparedScopeTypes =
             boundScopeTypes.Count == 0 ? null : (boundScopeTypes.ToImmutable(), compilation);
         var sharedSupport = sharedDescriptors is null ? WpfNativeBindingSupport.None : support | sharedDescriptors.Usage;
+        var localizedFormats = localization is not null && CompactPreviewLine is null
+            ? localization.GetFormatContracts() : ImmutableArray<(string, string, int)>.Empty;
         if (namespaceOnly)
         {
             if (adapters.Length == 0 && CompactPreviewLine is null)
@@ -716,6 +719,7 @@ public sealed class WpfNativeBindingCompiler
                 dictionarySource, dictionaryHint, ordered.Length + (CompactPreviewLine is null ? localization?.Count ?? 0 : 0), diagnostics.ToImmutable())
             {
                 SourceMap = sourceMap,
+                LocalizedFormats = localizedFormats,
                 BindingSupport = sharedSupport,
                 ValidationDocument = CaptureValidationDocument ? parsed.Document : null,
                 BoundScopeTypes = preparedScopeTypes
@@ -739,6 +743,10 @@ public sealed class WpfNativeBindingCompiler
             xml.Root.DescendantsAndSelf().Where(IsDesignElement).Remove();
 
         var directGenerated = string.Empty;
+        var queueCells = directPlanner is not null && nativeMarkup.DirectColumnCount > 0 &&
+            parseOptions?.PreprocessorSymbolNames.Contains(WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol) == true;
+        var cellQueue = !queueCells ? null : sharedDescriptors is null
+            ? "__TxObservation_" + identity : sharedDescriptors.Owner + ".DirectSession.__TxObservation";
         if (directPlanner is { HasEntries: true })
         {
             var directPrefix = prefix;
@@ -750,7 +758,10 @@ public sealed class WpfNativeBindingCompiler
             directPlanner.Apply(xml.Root, directPrefix,
                 WpfNativeDirectBindingEmitter.RootClassName(identity),
                 idx => WpfNativeDirectBindingEmitter.TemplateClassName(identity, idx));
-            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner, sharedDescriptors?.Owner, out var directSupport);
+        }
+        if (directPlanner is not null && (directPlanner.HasEntries || queueCells))
+        {
+            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner, sharedDescriptors?.Owner, queueCells, out var directSupport);
             sharedSupport |= directSupport;
         }
         if (directDataTriggers is { HasEntries: true })
@@ -801,7 +812,7 @@ public sealed class WpfNativeBindingCompiler
             eventCalls.Emit(document) + (focus?.Emit() ?? string.Empty) + (flow?.Emit(document, CompactPreviewLine is not null) ?? string.Empty) +
             (localization?.Emit(CompactPreviewLine is not null) ?? string.Empty) +
             nativeMarkup.EmitControlBehaviors(document.ClassNamespace) +
-            nativeMarkup.EmitColumnEditors(document.ClassNamespace) +
+            nativeMarkup.EmitColumnEditors(document.ClassNamespace, cellQueue) +
             directGenerated + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
@@ -813,6 +824,7 @@ public sealed class WpfNativeBindingCompiler
         {
             BindingExplanations = explanations,
             SourceMap = preparedSourceMap,
+            LocalizedFormats = localizedFormats,
             PreparedClassName = (string?)xml.Root.Attribute(XamlNamespace + "Class") ?? string.Empty,
             EventReceivers = survivingEvents,
             RequiresEventProof = requiresEventProof,
@@ -1380,6 +1392,9 @@ public sealed class WpfNativeBindingCompiler
                 scope.Type?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
             var propertyGrid = optionalControl && node.XmlTypeName == "PropertyGrid";
             var editForm = optionalControl && node.XmlTypeName == "Form";
+            if (node is { XmlNamespace: WpfXmlNamespaces.Presentation, XmlTypeName: "DataGrid" } &&
+                scope.Type is { ContainingAssembly.Name: "PresentationFramework" } gridType)
+                nativeMarkup.ValidateGuardSelection(node, gridType, context);
             List<XamlPropertyAssignment>? rowBehaviors = null, collectionQuery = null;
             // Decide ItemsSource ownership before planning direct selection, regardless of XAML order.
             var assignments = node.PropertyAssignments;
@@ -1543,8 +1558,19 @@ public sealed class WpfNativeBindingCompiler
                     if (resourceValue is not null) nativeValues.Add((assignment.Line, assignment.Column), resourceValue);
                     continue;
                 }
-                if (localization is not null && localization.TryRewrite(assignment, valueContext))
-                    continue;
+                if (localization is not null)
+                {
+                    try
+                    {
+                        if (localization.TryRewrite(assignment, valueContext, bindings)) continue;
+                    }
+                    catch (WpfPendingBindingValidationException pending) when (
+                        ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+                    {
+                        attributesEvaluated = false;
+                        continue;
+                    }
+                }
                 var count = bindings.Count;
                 Action<WpfCompiledBinding.BoundValueType>? captureValueType =
                     itemsSourceCapture is not null && ReferenceEquals(assignment, itemsSourceCapture.Assignment)
@@ -2328,6 +2354,8 @@ public sealed record WpfNativeBindingCompilation(bool Success, string PreparedXa
     string HintName, int BindingCount, ImmutableArray<DiagnosticInfo> Diagnostics)
 {
     internal WpfNativeBindingSupport BindingSupport { get; init; }
+    internal ImmutableArray<(string BaseName, string Key, int Arguments)> LocalizedFormats { get; init; } =
+        ImmutableArray<(string, string, int)>.Empty;
     internal ImmutableArray<WpfBindingExplanation> BindingExplanations { get; init; } = ImmutableArray<WpfBindingExplanation>.Empty;
 
     // Event proofs need the final x:Class attribute, not an inferred model name.

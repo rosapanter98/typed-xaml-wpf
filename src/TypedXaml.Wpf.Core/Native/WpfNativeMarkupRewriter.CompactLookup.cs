@@ -19,6 +19,10 @@ internal sealed partial class WpfNativeMarkupRewriter
 {
     private sealed record LookupColumn(XName Name, XAttribute Choices, int Id, string? ReadKey, string? ReadLabel, string? SortPath);
     private Dictionary<XElement, LookupColumn>? lookupColumns;
+    // A grid's query is lowered before its child columns. Reserve the same identity for
+    // each searched lookup so the runtime does not depend on display index or header text.
+    private Dictionary<(int Line, int Column), int>? lookupSearchIds;
+    private int nextLookupId;
     private string? formatConverterName;
 
     private string EnsureFormatConverter(BindingContext context)
@@ -94,6 +98,13 @@ internal sealed partial class WpfNativeMarkupRewriter
         ITypeSymbol? displayType = null;
         string? readLabel = null;
         if (display is not null && !ReadPath(display, out displayType, out readLabel)) return false;
+        var lookupId = -1;
+        if (lookupSearchIds != null && lookupSearchIds.TryGetValue((lookup.Line, lookup.Column), out var searchId))
+        {
+            if (displayType?.SpecialType != SpecialType.System_String)
+                return Error(Option("Searchable")!, "requires DisplayMemberPath to name a string property on the lookup item.");
+            lookupId = searchId;
+        }
         ITypeSymbol? selected = item;
         string? readKey = null;
         if (key is not null && !ReadPath(key, out selected, out readKey)) return false;
@@ -120,7 +131,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         var name = XName.Get("__WXSG_Lookup_" + WpfNativeBindingCompiler.Identity(context.Document),
             "clr-namespace:" + context.Document.ClassNamespace);
         lookupColumns ??= new();
-        lookupColumns.Add(element, new LookupColumn(name, choices, lookupColumns.Values.Count(c => c.Id >= 0), readKey, readLabel,
+        lookupColumns.Add(element, new LookupColumn(name, choices, lookupId >= 0 ? lookupId : nextLookupId++, readKey, readLabel,
             AcceptsSort(sortType) ? sortPath : null));
         if (!IsDesignerPreview) RegisterColumn(lookup, expression, choices, bindings);
         return true;

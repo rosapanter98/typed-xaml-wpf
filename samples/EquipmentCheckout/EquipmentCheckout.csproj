@@ -99,6 +99,22 @@
     <Page Remove="Verification\Grid35Probe.xaml" />
     <Compile Remove="Verification\Grid35Probe.xaml.cs" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyGrid35)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.6.0'))">
+    <CheckoutVerifyGrid36>true</CheckoutVerifyGrid36>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_GRID36</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyGrid36)' != 'true'">
+    <Page Remove="Verification\GridStressLiveColumns.xaml" />
+    <Compile Remove="Verification\GridStressLiveColumns.xaml.cs" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyGrid36)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.7.0'))">
+    <CheckoutVerifyGrid37>true</CheckoutVerifyGrid37>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_GRID37</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyGrid37)' != 'true'">
+    <Page Remove="Verification\Grid37Probe.xaml" />
+    <Compile Remove="Verification\Grid37Probe.xaml.cs" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true'">
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPONENTS</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>
@@ -189,8 +205,13 @@
     <CheckoutControls27>true</CheckoutControls27>
     <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_27</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutControls27)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.7.0'))">
+    <CheckoutControls37>true</CheckoutControls37>
+    <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_37</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
-    <Page Remove="Views\LoanWorkspace.xaml" Condition="'$(CheckoutControls27)' != 'true'" />
+    <Page Remove="Views\LoanWorkspace.xaml" Condition="'$(CheckoutControls37)' != 'true'" />
+    <Page Remove="Compatibility\LoanWorkspace27.xaml" Condition="'$(CheckoutControls27)' != 'true' or '$(CheckoutControls37)' == 'true'" />
     <Page Remove="Compatibility\LoanWorkspace26.xaml" Condition="'$(CheckoutForms26)' != 'true' or '$(CheckoutControls27)' == 'true'" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutForms26)' != 'true'">

@@ -50,6 +50,8 @@ public sealed partial class Field : Control
         "Owner", typeof(object), typeof(Field), new PropertyMetadata(null, Rebuild));
 
     private PropertyInfo? source;
+    private string? generatedName;
+    internal string MessageCaption { get; private set; } = "";
 
     private Annotations? annotations;
 
@@ -66,7 +68,19 @@ public sealed partial class Field : Control
 
     private static void Rebuild(DependencyObject sender, DependencyPropertyChangedEventArgs args) => ((Field)sender).Build();
 
-    private static void Refresh(DependencyObject sender, DependencyPropertyChangedEventArgs args) => ((Field)sender).UpdatePresentation();
+    private static void Refresh(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        var field = (Field)sender;
+        field.UpdatePresentation();
+        if (args.Property != LabelProperty) return;
+        // Reformat only our own annotation error, leaving application errors and the draft alone.
+        if (field.EditBinding is { IsDirty: true, ValidationError.RuleInError: Annotations } invalid)
+            invalid.ValidateWithoutUpdate();
+        field.RefreshPendingError();
+        if (Form.Owner(field) is not { } owner) return;
+        if (owner.HasErrors) owner.QueueErrorRefresh();
+        owner.NotifyChanges();
+    }
 
     [GeneratedRegex("(?<=[a-z0-9])(?=[A-Z])")]
     private static partial Regex CamelBoundary();
@@ -82,10 +96,20 @@ public sealed partial class Field : Control
     {
         if (Editor is not { } editor || source is not { } property) return;
         string caption = Label ?? DisplayName(property);
-        if (annotations != null) annotations.Caption = caption;
+        // An intentionally hidden label must still name the editor, errors and summary links.
+        string name = string.IsNullOrWhiteSpace(caption) ? DisplayName(property) : caption;
+        if (string.IsNullOrWhiteSpace(name)) name = Bind;
+        if (annotations != null) annotations.Caption = name;
         bool required = property.IsDefined(typeof(RequiredAttribute));
         Caption = required ? caption + " *" : caption;
-        AutomationProperties.SetName(editor, caption);
+        MessageCaption = string.IsNullOrWhiteSpace(caption) ? name : Caption;
+        var current = AutomationProperties.GetName(editor);
+        if (!BindingOperations.IsDataBound(editor, AutomationProperties.NameProperty) &&
+            (string.IsNullOrEmpty(current) || current == generatedName))
+        {
+            AutomationProperties.SetName(editor, name);
+            generatedName = name;
+        }
         AutomationProperties.SetIsRequiredForForm(editor, required);
         if (editor is NumberBox number)
         {
@@ -118,6 +142,8 @@ public sealed partial class Field : Control
             if (previous is IPendingInputEditor oldPending) oldPending.PendingChanged -= OnEdited;
         }
         source = null;
+        generatedName = null;
+        MessageCaption = Bind;
         annotations = null;
         ClearValue(EditorPropertyKey);
         ClearValue(CaptionPropertyKey);
@@ -171,11 +197,16 @@ public sealed partial class Field : Control
 
     private void OnEdited(object? sender, EventArgs args)
     {
+        RefreshPendingError();
+        Form.Owner(this)?.Edited();
+    }
+
+    private void RefreshPendingError()
+    {
         if (Editor is IPendingInputEditor pending)
             ErrorMessage = pending.InvalidInput
-                ? $"{Caption} needs {pending.InvalidMessage}."
+                ? $"{MessageCaption} needs {pending.InvalidMessage}."
                 : Validation.GetErrors(Editor).FirstOrDefault()?.ErrorContent?.ToString();
-        Form.Owner(this)?.Edited();
     }
 
     internal static PropertyInfo? ResolveProperty(Type type, string name)

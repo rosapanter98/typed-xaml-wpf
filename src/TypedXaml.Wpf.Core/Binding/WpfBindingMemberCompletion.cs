@@ -23,7 +23,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     // Import edits and replacement spans always belong to the current snapshot.
     private sealed record Probe(XamlFileInput Input, int Start, GeneratorOptions Options, bool Dictionary,
         bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, bool SupportsGrid35, bool SupportsEditor36,
-        WpfBindingMigrationEdit? Import);
+        bool SupportsGrid37, bool SupportsEditor37, WpfBindingMigrationEdit? Import);
     private sealed record Candidates(Probe Probe, string Prefix, ImmutableArray<string> Members);
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Candidates?>> LastProbe = new();
 
@@ -59,7 +59,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     // The VSIX can serve older packages. Include the project capability in each cached probe.
     internal static WpfBindingMemberCompletion? Find(XamlFileInput input, Compilation compilation, GeneratorOptions options,
         bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
-        bool implicitExtensions, bool supportsGrid35, bool supportsEditor36 = true)
+        bool implicitExtensions, bool supportsGrid35, bool supportsEditor36 = true,
+        bool supportsGrid37 = true, bool supportsEditor37 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || caret < 0 || caret > input.Text.Length ||
@@ -82,9 +83,11 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         if (prefix.IndexOf('&') >= 0) prefix = System.Net.WebUtility.HtmlDecode(prefix);
         // Resolve the receiver through the same Roslyn lookup as a typed binding, even when the
         // authored word is empty or already names a property. The editor buffer is never modified.
-        var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span, options, supportsEditor36);
+        var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span,
+            options, supportsEditor36, supportsEditor37);
         var key = new Probe(input with { Text = input.Text.Remove(start, span.Length) }, start, options,
-            namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, supportsEditor36, import?.Edits[0]);
+            namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, supportsEditor36,
+            supportsGrid37, supportsEditor37, import?.Edits[0]);
         var slot = LastProbe.GetOrCreateValue(compilation);
         var candidates = Volatile.Read(ref slot.Value);
         if (candidates?.Probe != key || !prefix.StartsWith(candidates.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -105,7 +108,9 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             var query = new WpfNativePathQuery
             {
                 ProbeMember = marker, Prefix = prefix, Members = members, SupportsGrid35 = supportsGrid35,
-                SupportsEditor36 = supportsEditor36
+                SupportsEditor36 = supportsEditor36,
+                SupportsGrid37 = supportsGrid35 && supportsGrid37,
+                SupportsEditor37 = supportsEditor36 && supportsEditor37
             };
             WpfNativeBindingCompiler.CollectPathMembers(input with { Text = text }, compilation, options, namespaceOnly,
                 query, cancellationToken, implicitProperties, implicitExtensions);

@@ -56,6 +56,8 @@ public sealed class NativeEditor36Tests
     [InlineData("""<TextBlock Text="{wx:Loc Key='Sav|}" />""", false, new[] { "SaveButton" }, new[] { "CancelButton" })]
     [InlineData("""<TextBlock Text='{wx:Loc "Sav|"' />""", false, new[] { "SaveButton" }, new[] { "CancelButton" })]
     [InlineData("""<TextBlock Text="{wx:Loc &quot;Sav|&quot;}" />""", false, new[] { "SaveButton" }, new[] { "CancelButton" })]
+    [InlineData("""<TextBlock Text="{wx:Loc &quot;Sa|" />""", false, new[] { "SaveButton" }, new[] { "CancelButton" })]
+    [InlineData("""<TextBlock Text='{wx:Loc &apos;Sa|' />""", false, new[] { "SaveButton" }, new[] { "CancelButton" })]
     [InlineData("""<TextBlock Text="{wx:Loc Sav|" />""", false, new[] { "SaveButton" }, new[] { "CancelButton" })]
     [InlineData("""<TextBlock Text="{Loc Can|}" />""", true, new[] { "CancelButton", "CancelToolTip" }, new[] { "SaveButton" })]
     [InlineData("""<TextBlock Text="{Loc Key=|}" />""", true, new[] { "CancelButton", "CancelToolTip", "Cast", "Cost", "SaveButton" }, new[] { "ResourceManager" })]
@@ -376,11 +378,14 @@ public sealed class NativeEditor36Tests
     [InlineData("""<tx:Match Value="{tx:Bind Selected}"><tx:|</tx:Match>""", new[] { "When", "Default" }, new[] { "Case", "Match" })]
     [InlineData("""<tx:Match Value="{tx:Bind Selected}"><tx:Default><TextBlock /></tx:Default><tx:|</tx:Match>""", new[] { "When" }, new[] { "Default" })]
     [InlineData("""<tx:Match Value="{tx:Bind Selected}"><tx:|<tx:Default><TextBlock /></tx:Default></tx:Match>""", new[] { "When" }, new[] { "Default" })]
+    [InlineData("""<tx:Match Value="{tx:Bind Selected}"><tx:|><tx:Default><TextBlock Text="x" /></tx:Default></tx:Match>""", new[] { "When" }, new[] { "Default" })]
+    [InlineData("""<tx:Match Value="{tx:Bind Selected}"><tx:|When Type="local:OrderItem"><tx:Default /></tx:When></tx:Match>""", new[] { "When", "Default" }, new[] { "Case" })]
     [InlineData("""<tx:Match><tx:|<tx:When><tx:Match><tx:Default /></tx:Match></tx:When></tx:Match>""", new[] { "When", "Default" }, new[] { "Case" })]
     [InlineData("""<tx:Match><tx:|<tx:Default xmlns:tx="urn:other" /></tx:Match>""", new[] { "When", "Default" }, new[] { "Case" })]
     [InlineData("""<tx:Match><tx:Def|ault><Grid /></tx:Default></tx:Match>""", new[] { "Default" }, new[] { "When" })]
     [InlineData("""<tx:Await><tx:|<!-- <tx:Error /> --><tx:Loaded><Grid /></tx:Loaded></tx:Await>""", new[] { "Loading", "Error" }, new[] { "Loaded" })]
     [InlineData("""<ContentControl><tx:Match.Cases><tx:|<tx:Case /></tx:Match.Cases></ContentControl>""", new[] { "Case" }, new[] { "Default" })]
+    [InlineData("""<ContentControl><tx:Match.Cases><tx:|><tx:Case When="True" Template="{StaticResource A}" /><tx:Default Template="{StaticResource B}" /></tx:Match.Cases></ContentControl>""", new[] { "Case" }, new[] { "Default" })]
     [InlineData("""<tx:Switch Value="{tx:Bind Status}"><tx:|</tx:Switch>""", new[] { "Case", "Default" }, new[] { "When", "Match" })]
     [InlineData("""<ContentControl><tx:Match.Cases><tx:|</tx:Match.Cases></ContentControl>""", new[] { "Case", "Default" }, new[] { "When" })]
     [InlineData("""<tx:Match |""", new[] { "Value" }, new[] { "Type", "Is" })]
@@ -450,6 +455,23 @@ public sealed class NativeEditor36Tests
         Assert.Equal("LocSource", Assert.Single(Complete("""
             <ResourceDictionary xmlns="urn:other" xmlns:t="urn:typed-xaml" xmlns:tx="urn:other" tx:LocSource="other" t:| />
             """, dictionary: true)!.Members));
+        Assert.Null(Complete("""
+            <tx:Match xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:tx="urn:typed-xaml">
+                <tx:De|><tx:Default><TextBlock Text="x" /></tx:Default>
+            </tx:Match>
+            """));
+        Assert.Null(Complete("""
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:tx="urn:typed-xaml">
+                <tx:Style TargetType="Slider"><tx:When | /></tx:Style>
+            </ResourceDictionary>
+            """, dictionary: true));
+        Assert.Null(Complete("""
+            <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:tx="urn:typed-xaml">
+                <UserControl.Resources>
+                    <tx:Style TargetType="Slider"><tx:When | /></tx:Style>
+                </UserControl.Resources>
+            </UserControl>
+            """));
     }
 
     [Fact]

@@ -148,6 +148,86 @@ public sealed class PerfAnalyzerTests
     }
 
     [Fact]
+    public async Task Perf001_ResolvesImplicitStyleTargetTypePropertyElement()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <Style>
+                        <Style.TargetType>
+                            <x:Type TypeName="ListBox" />
+                        </Style.TargetType>
+                        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="False" />
+                    </Style>
+                    <Style>
+                        <Style.TargetType>ListView</Style.TargetType>
+                        <Setter Property="ScrollViewer.CanContentScroll" Value="False" />
+                    </Style>
+                </Grid.Resources>
+                <ListBox />
+                <ListView />
+            </Grid>
+            """);
+
+        Assert.Equal([15, 16], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f =>
+        {
+            Assert.Equal("PERF001", f.GetProperty("ruleId").GetString());
+            Assert.Contains("style", f.GetProperty("message").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task Perf001_CustomNamespaceStylePropertyElementDoesNotSuppressImplicitStyle()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                  xmlns:vendor="urn:custom">
+                <Grid.Resources>
+                    <Style TargetType="ListBox">
+                        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="False" />
+                    </Style>
+                </Grid.Resources>
+                <ListBox>
+                    <vendor:ListBox.Style><x:Null /></vendor:ListBox.Style>
+                </ListBox>
+                <ListBox>
+                    <ListBox.Style><x:Null /></ListBox.Style>
+                </ListBox>
+            </Grid>
+            """);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal("PERF001", finding.GetProperty("ruleId").GetString());
+        Assert.Equal(9, finding.GetProperty("line").GetInt32());
+        Assert.Contains("style", finding.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Perf001_CustomNamespaceDataTemplateDoesNotSuppressDynamicItemsPanel()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                  xmlns:vendor="urn:custom">
+                <Grid.Resources>
+                    <ItemsPanelTemplate x:Key="Wrap"><WrapPanel /></ItemsPanelTemplate>
+                    <vendor:DataTemplate x:Key="Card">
+                        <ListBox ItemsPanel="{DynamicResource Wrap}" />
+                    </vendor:DataTemplate>
+                </Grid.Resources>
+            </Grid>
+            """);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal("PERF001", finding.GetProperty("ruleId").GetString());
+        Assert.Equal(7, finding.GetProperty("line").GetInt32());
+        Assert.Contains("<WrapPanel>", finding.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task PerfRules_UseXmlNamespacesForControlsPanelsAndNestedBindings()
     {
         var findings = await AnalyzeXamlAsync("""

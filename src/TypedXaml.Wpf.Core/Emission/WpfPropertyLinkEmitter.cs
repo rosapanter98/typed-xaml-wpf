@@ -17,6 +17,7 @@ internal static class WpfPropertyLinkEmitter
             private readonly global::System.ComponentModel.PropertyChangedEventHandler forward;
             private global::System.ComponentModel.INotifyPropertyChanged source;
             private int attachmentId;
+            private bool purged;
 
             internal PropertyLink(global::System.WeakReference<{{targetType}}> target)
             {
@@ -61,6 +62,9 @@ internal static class WpfPropertyLinkEmitter
             // even if their controls never loaded and their models stay silent.
             private sealed class Cleanup : global::System.Windows.WeakEventManager
             {
+                private global::System.Collections.Generic.List<PropertyLink> pendingRemovals;
+                private bool removalScheduled;
+
                 internal static Cleanup Current
                 {
                     get
@@ -91,10 +95,68 @@ internal static class WpfPropertyLinkEmitter
                     // thread after the owning dispatcher has stopped pumping.
                     // Never run application remove accessors on that thread.
                     if (purgeAll && Dispatcher?.CheckAccess() != true) return true;
-                    if (!purgeAll && link.target.TryGetTarget(out _)) return false;
-                    if (!purgeAll) Remove(link);
+                    if (purgeAll) ClearPendingRemovals();
+                    else if (link.purged || link.target.TryGetTarget(out _)) return false;
+                    link.purged = true;
+                    if (!purgeAll)
+                    {
+                        // WPF issue #6452: mutating WeakEventTable._dataTable inside Purge
+                        // throws InvalidOperationException when EnableWeakEventMemoryImprovements is enabled.
+                        if (global::System.AppContext.TryGetSwitch("Switch.MS.Internal.EnableWeakEventMemoryImprovements", out var enabled) && enabled)
+                            ScheduleRemove(link);
+                        else
+                            Remove(link);
+                    }
                     StopListening(link);
                     return true;
+                }
+
+                private void ScheduleRemove(PropertyLink link)
+                {
+                    var dispatcher = Dispatcher;
+                    if (dispatcher == null || dispatcher.HasShutdownStarted) return;
+                    if (pendingRemovals == null) pendingRemovals = new global::System.Collections.Generic.List<PropertyLink>();
+                    pendingRemovals.Add(link);
+                    if (removalScheduled) return;
+                    removalScheduled = true;
+                    global::System.Windows.Threading.DispatcherOperation op;
+                    try
+                    {
+                        op = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.ContextIdle,
+                            new global::System.Action(FlushRemovals));
+                    }
+                    catch
+                    {
+                        ClearPendingRemovals();
+                        throw;
+                    }
+                    op.Aborted += (_, __) => ClearPendingRemovals();
+                    if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                        ClearPendingRemovals();
+                }
+
+                private void ClearPendingRemovals()
+                {
+                    removalScheduled = false;
+                    pendingRemovals?.Clear();
+                }
+
+                private void FlushRemovals()
+                {
+                    removalScheduled = false;
+                    if (pendingRemovals == null || pendingRemovals.Count == 0) return;
+                    try
+                    {
+                        using (WriteLock)
+                        {
+                            for (var i = 0; i < pendingRemovals.Count; i++)
+                                Remove(pendingRemovals[i]);
+                        }
+                    }
+                    finally
+                    {
+                        pendingRemovals.Clear();
+                    }
                 }
 
                 internal void RequestSweep() => ScheduleCleanup();

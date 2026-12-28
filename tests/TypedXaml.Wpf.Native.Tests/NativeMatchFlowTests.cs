@@ -535,6 +535,79 @@ public sealed class NativeMatchFlowTests
         });
     }
 
+    [Fact]
+    public void Dynamic_match_value_compiles_without_TX0218_and_switches_at_runtime()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <tx:Match x:Name="Host" Value="{tx:Bind Item}">
+                <tx:When Type="local:OrdersVm">
+                    <TextBlock Text="{tx:Bind OrderTitle}" />
+                </tx:When>
+                <tx:When Type="local:SettingsVm">
+                    <TextBlock Text="{tx:Bind ThemeName}" />
+                </tx:When>
+                <tx:Default>
+                    <TextBlock Text="Empty" />
+                </tx:Default>
+            </tx:Match>
+            """, dataType: "local:DynamicVm", declarations: """xmlns:tx="urn:typed-xaml" """,
+            extraSource: HierarchySource + """
+                namespace NativePrepareFixture
+                {
+                    public sealed class DynamicVm : System.ComponentModel.INotifyPropertyChanged
+                    {
+                        private dynamic? item;
+
+                        public dynamic? Item
+                        {
+                            get => item;
+                            set
+                            {
+                                if (object.ReferenceEquals((object?)item, (object?)value)) return;
+                                item = value;
+                                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Item)));
+                            }
+                        }
+
+                        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                    }
+                }
+                """);
+        Assert.DoesNotContain(fixture.Result.Diagnostics, d => d.Id == "TX0218");
+        fixture.AssertSuccess(3);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Create(asm, "NativePrepareFixture.DynamicVm");
+            dynamic orders = Create(asm, "NativePrepareFixture.OrdersVm");
+            orders.OrderTitle = "Dynamic Order";
+            dynamic settings = Create(asm, "NativePrepareFixture.SettingsVm");
+            settings.ThemeName = "Dynamic Theme";
+            var host = (ContentControl)view.FindName("Host");
+
+            view.DataContext = vm;
+            FlushDispatcher();
+            Assert.Equal("Empty", Assert.IsType<TextBlock>(host.Content).Text);
+
+            vm.Item = orders;
+            FlushDispatcher();
+            var ordersText = Assert.IsType<TextBlock>(host.Content);
+            Assert.Same((object)orders, ordersText.DataContext);
+            Assert.Equal("Dynamic Order", ordersText.Text);
+
+            vm.Item = settings;
+            FlushDispatcher();
+            var settingsText = Assert.IsType<TextBlock>(host.Content);
+            Assert.Same((object)settings, settingsText.DataContext);
+            Assert.Equal("Dynamic Theme", settingsText.Text);
+
+            vm.Item = null;
+            FlushDispatcher();
+            Assert.Equal("Empty", Assert.IsType<TextBlock>(host.Content).Text);
+        });
+    }
+
     [Theory]
     [InlineData("sys:Void", "System.Void")]
     [InlineData("local:Open`1+Nested", "closed type")]

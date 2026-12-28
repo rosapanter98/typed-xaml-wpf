@@ -1277,4 +1277,352 @@ public sealed partial class DirectBindingTests
             Assert.Equal("Changed", signal.Text);
         });
     }
+
+    [Fact]
+    public void Direct_DataGrid_throwing_nested_add_accessor_clears_path_state_and_detaches_cleanly()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False">
+                <Column Bind="Customer.Name" />
+            </DataGrid>
+            """, dataType: "local:ThrowingAddVm", extraSource: """
+            using System;
+            using System.Collections.ObjectModel;
+            using System.ComponentModel;
+            namespace NativePrepareFixture;
+            public sealed class ThrowingCustomer : INotifyPropertyChanged
+            {
+                private string name;
+                private PropertyChangedEventHandler? changed;
+                public ThrowingCustomer(string name, bool throwOnAdd) { this.name = name; ThrowOnAdd = throwOnAdd; }
+                public bool ThrowOnAdd { get; set; }
+                public int RemoveCalls { get; private set; }
+                public int Subscribers => changed?.GetInvocationList().Length ?? 0;
+                public string Name { get => name; set { name = value; changed?.Invoke(this, new(nameof(Name))); } }
+                public event PropertyChangedEventHandler? PropertyChanged
+                {
+                    add
+                    {
+                        if (ThrowOnAdd) throw new InvalidOperationException("Add failed");
+                        changed += value;
+                    }
+                    remove
+                    {
+                        RemoveCalls++;
+                        changed -= value;
+                    }
+                }
+            }
+            public sealed class ThrowingOrder : INotifyPropertyChanged
+            {
+                private ThrowingCustomer? customer;
+                private PropertyChangedEventHandler? changed;
+                public ThrowingOrder(ThrowingCustomer? customer) => this.customer = customer;
+                public int Subscribers => changed?.GetInvocationList().Length ?? 0;
+                public ThrowingCustomer? Customer
+                {
+                    get => customer;
+                    set { customer = value; changed?.Invoke(this, new(nameof(Customer))); }
+                }
+                public void RaiseCustomer() => changed?.Invoke(this, new(nameof(Customer)));
+                public event PropertyChangedEventHandler? PropertyChanged
+                {
+                    add => changed += value;
+                    remove => changed -= value;
+                }
+            }
+            public sealed class ThrowingAddVm
+            {
+                public ThrowingCustomer FirstCustomer { get; } = new("Blocked", throwOnAdd: true);
+                public ThrowingCustomer SecondCustomer { get; } = new("Second", throwOnAdd: true);
+                public ObservableCollection<ThrowingOrder> Rows { get; }
+                public ThrowingAddVm() => Rows = [new ThrowingOrder(FirstCustomer)];
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(2);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.ThrowingAddVm", true)!)!;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            using var host = new HwndSource(new HwndSourceParameters("ThrowingAddGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            Assert.NotNull(row);
+            var text = Assert.IsAssignableFrom<TextBlock>(grid.Columns[0].GetCellContent(row));
+            Assert.False(BindingOperations.IsDataBound(text, TextBlock.TextProperty));
+
+            dynamic order = vm.Rows[0];
+            dynamic first = vm.FirstCustomer;
+            dynamic second = vm.SecondCustomer;
+
+            // Initial nested add failure must leave no stale owner or unattached link.
+            Assert.Equal("", text.Text);
+            Assert.Equal(1, (int)order.Subscribers);
+            Assert.Equal(0, (int)first.Subscribers);
+            Assert.Equal(0, (int)first.RemoveCalls);
+
+            // Detaching after a failed add must not crash or invoke remove on the failed hop.
+            text.DataContext = null;
+            Assert.Equal(0, (int)order.Subscribers);
+            Assert.Equal(0, (int)first.Subscribers);
+            Assert.Equal(0, (int)first.RemoveCalls);
+
+            // Reattaching and clearing the failure must subscribe because owners[0] was not left stale.
+            text.DataContext = order;
+            Assert.Equal("", text.Text);
+            Assert.Equal(1, (int)order.Subscribers);
+            Assert.Equal(0, (int)first.Subscribers);
+
+            first.ThrowOnAdd = false;
+            order.RaiseCustomer();
+            Assert.Equal("Blocked", text.Text);
+            Assert.Equal(1, (int)first.Subscribers);
+            first.Name = "Recovered";
+            Assert.Equal("Recovered", text.Text);
+
+            // Switching to another throwing hop detaches the previous hop and clears text cleanly.
+            order.Customer = second;
+            Assert.Equal("", text.Text);
+            Assert.Equal(0, (int)first.Subscribers);
+            Assert.Equal(1, (int)first.RemoveCalls);
+            Assert.Equal(0, (int)second.Subscribers);
+            Assert.Equal(0, (int)second.RemoveCalls);
+
+            first.Name = "Stale";
+            Assert.Equal("", text.Text);
+
+            text.DataContext = null;
+            Assert.Equal(0, (int)order.Subscribers);
+            Assert.Equal(0, (int)first.Subscribers);
+            Assert.Equal(0, (int)second.Subscribers);
+            Assert.Equal(0, (int)second.RemoveCalls);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_reentrant_add_accessor_swapping_context_does_not_double_subscribe_or_leak()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False">
+                <Column Bind="Child.Name" />
+            </DataGrid>
+            """, dataType: "local:ReentrantAddVm", extraSource: """
+            using System;
+            using System.Collections.ObjectModel;
+            using System.ComponentModel;
+            namespace NativePrepareFixture;
+            public sealed class ReentrantNode : INotifyPropertyChanged
+            {
+                private string name;
+                private PropertyChangedEventHandler? changed;
+                public ReentrantNode(string name) => this.name = name;
+                public Action? BeforeAdd { get; set; }
+                public Action? AfterAdd { get; set; }
+                public int Subscribers => changed?.GetInvocationList().Length ?? 0;
+                public ReentrantNode? Child { get; set; }
+                public string Name { get => name; set { name = value; changed?.Invoke(this, new(nameof(Name))); } }
+                public event PropertyChangedEventHandler? PropertyChanged
+                {
+                    add
+                    {
+                        BeforeAdd?.Invoke();
+                        changed += value;
+                        AfterAdd?.Invoke();
+                    }
+                    remove => changed -= value;
+                }
+            }
+            public sealed class ReentrantAddVm
+            {
+                public ReentrantNode RowA { get; }
+                public ReentrantNode RowB { get; }
+                public ObservableCollection<ReentrantNode> Rows { get; }
+                public ReentrantAddVm()
+                {
+                    RowA = new ReentrantNode("RowA") { Child = new ReentrantNode("ChildA") };
+                    RowB = new ReentrantNode("RowB") { Child = new ReentrantNode("ChildB") };
+                    Rows = [RowB];
+                }
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(2);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.ReentrantAddVm", true)!)!;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            using var host = new HwndSource(new HwndSourceParameters("ReentrantAddGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            Assert.NotNull(row);
+            var cell = Assert.IsAssignableFrom<TextBlock>(grid.Columns[0].GetCellContent(row));
+            Assert.False(BindingOperations.IsDataBound(cell, TextBlock.TextProperty));
+
+            dynamic rowA = vm.RowA, childA = rowA.Child;
+            dynamic rowB = vm.RowB, childB = rowB.Child;
+            Assert.Equal("ChildB", cell.Text);
+            Assert.Equal(1, (int)rowB.Subscribers);
+            Assert.Equal(1, (int)childB.Subscribers);
+
+            // Nested hop add accessor synchronously swaps DataContext back to RowB after subscribing.
+            childA.AfterAdd = (Action)(() =>
+            {
+                childA.AfterAdd = null;
+                cell.DataContext = rowB;
+            });
+            cell.DataContext = rowA;
+            Assert.Same((object)rowB, cell.DataContext);
+            Assert.Equal("ChildB", cell.Text);
+            Assert.Equal(0, (int)rowA.Subscribers);
+            Assert.Equal(0, (int)childA.Subscribers);
+            Assert.Equal(1, (int)rowB.Subscribers);
+            Assert.Equal(1, (int)childB.Subscribers);
+            childA.Name = "StaleA";
+            Assert.Equal("ChildB", cell.Text);
+            childB.Name = "LiveB";
+            Assert.Equal("LiveB", cell.Text);
+
+            // Nested hop add accessor swaps away and back before subscribing; must not double-subscribe.
+            childA.BeforeAdd = (Action)(() =>
+            {
+                childA.BeforeAdd = null;
+                cell.DataContext = rowB;
+                cell.DataContext = rowA;
+            });
+            cell.DataContext = rowA;
+            Assert.Same((object)rowA, cell.DataContext);
+            Assert.Equal("StaleA", cell.Text);
+            Assert.Equal(1, (int)rowA.Subscribers);
+            Assert.Equal(1, (int)childA.Subscribers);
+            Assert.Equal(0, (int)rowB.Subscribers);
+            Assert.Equal(0, (int)childB.Subscribers);
+
+            // Row add accessor swaps DataContext back to RowA right after subscribing.
+            rowB.AfterAdd = (Action)(() =>
+            {
+                rowB.AfterAdd = null;
+                cell.DataContext = rowA;
+            });
+            cell.DataContext = rowB;
+            Assert.Same((object)rowA, cell.DataContext);
+            Assert.Equal("StaleA", cell.Text);
+            Assert.Equal(1, (int)rowA.Subscribers);
+            Assert.Equal(1, (int)childA.Subscribers);
+            Assert.Equal(0, (int)rowB.Subscribers);
+            Assert.Equal(0, (int)childB.Subscribers);
+
+            cell.DataContext = null;
+            Assert.Equal(0, (int)rowA.Subscribers);
+            Assert.Equal(0, (int)childA.Subscribers);
+            Assert.Equal(0, (int)rowB.Subscribers);
+            Assert.Equal(0, (int)childB.Subscribers);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_worker_custom_PropertyChangedEventArgs_defers_PropertyName_and_updates_on_ui_thread()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False">
+                <Column Bind="Name" />
+                <Column Bind="Child.Name" />
+            </DataGrid>
+            """, dataType: "local:WorkerArgsVm", extraSource: """
+            using System;
+            using System.Collections.ObjectModel;
+            using System.ComponentModel;
+            using System.Threading;
+            using System.Windows.Threading;
+            namespace NativePrepareFixture;
+            public sealed class DispatcherCheckedEventArgs : PropertyChangedEventArgs
+            {
+                private readonly Dispatcher dispatcher;
+                public DispatcherCheckedEventArgs(Dispatcher dispatcher, string? propertyName) : base(propertyName) =>
+                    this.dispatcher = dispatcher;
+                public override string? PropertyName
+                {
+                    get
+                    {
+                        if (!dispatcher.CheckAccess())
+                            throw new InvalidOperationException("PropertyName accessed off the UI thread.");
+                        return base.PropertyName;
+                    }
+                }
+            }
+            public sealed class WorkerArgsChild : INotifyPropertyChanged
+            {
+                private string name = "InitialChild";
+                public string Name { get => Volatile.Read(ref name); set => Volatile.Write(ref name, value); }
+                public event PropertyChangedEventHandler? PropertyChanged;
+                public void Notify(PropertyChangedEventArgs args) => PropertyChanged?.Invoke(this, args);
+            }
+            public sealed class WorkerArgsRow : INotifyPropertyChanged
+            {
+                private string name = "InitialRow";
+                public string Name { get => Volatile.Read(ref name); set => Volatile.Write(ref name, value); }
+                public WorkerArgsChild Child { get; } = new();
+                public event PropertyChangedEventHandler? PropertyChanged;
+                public void Notify(PropertyChangedEventArgs args) => PropertyChanged?.Invoke(this, args);
+            }
+            public sealed class WorkerArgsVm
+            {
+                public ObservableCollection<WorkerArgsRow> Rows { get; } = [new WorkerArgsRow()];
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.WorkerArgsVm", true)!)!;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            var dispatcher = grid.Dispatcher;
+            using var host = new HwndSource(new HwndSourceParameters("WorkerArgsGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            Assert.NotNull(row);
+            var rowText = Assert.IsAssignableFrom<TextBlock>(grid.Columns[0].GetCellContent(row));
+            var childText = Assert.IsAssignableFrom<TextBlock>(grid.Columns[1].GetCellContent(row));
+            Assert.False(BindingOperations.IsDataBound(rowText, TextBlock.TextProperty));
+            Assert.False(BindingOperations.IsDataBound(childText, TextBlock.TextProperty));
+            Assert.Equal("InitialRow", rowText.Text);
+            Assert.Equal("InitialChild", childText.Text);
+
+            var argsType = asm.GetType("NativePrepareFixture.DispatcherCheckedEventArgs", true)!;
+            var rowArgs = (PropertyChangedEventArgs)Activator.CreateInstance(argsType, dispatcher, "Name")!;
+            var childArgs = (PropertyChangedEventArgs)Activator.CreateInstance(argsType, dispatcher, "Name")!;
+
+            Task.Run(() =>
+            {
+                vm.Rows[0].Name = "FromWorkerRow";
+                vm.Rows[0].Notify(rowArgs);
+                vm.Rows[0].Child.Name = "FromWorkerChild";
+                vm.Rows[0].Child.Notify(childArgs);
+            }).GetAwaiter().GetResult();
+
+            dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("FromWorkerRow", rowText.Text);
+            Assert.Equal("FromWorkerChild", childText.Text);
+
+            // UI-thread notifications with the same custom subclass still update synchronously.
+            vm.Rows[0].Child.Name = "FromUiChild";
+            vm.Rows[0].Child.Notify((PropertyChangedEventArgs)Activator.CreateInstance(argsType, dispatcher, "Name")!);
+            Assert.Equal("FromUiChild", childText.Text);
+        });
+    }
 }

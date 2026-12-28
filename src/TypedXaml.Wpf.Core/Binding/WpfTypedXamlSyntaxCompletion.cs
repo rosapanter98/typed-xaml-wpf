@@ -512,29 +512,9 @@ internal static class WpfTypedXamlSyntaxCompletion
             if (lt < 0 || selectedTag is null && lt > targetOffset)
                 break;
 
-            if (lt + 3 < len && text[lt + 1] == '!' && text[lt + 2] == '-' && text[lt + 3] == '-')
+            if (TrySkipMarkupTrivia(text, lt, out var afterTrivia))
             {
-                var closeComment = text.IndexOf("-->", lt + 4, StringComparison.Ordinal);
-                if (closeComment < 0) break;
-                i = closeComment + 3;
-                if (selectedTag is null && targetOffset < i) break;
-                continue;
-            }
-
-            if (lt + 1 < len && text[lt + 1] == '?')
-            {
-                var closePi = text.IndexOf("?>", lt + 2, StringComparison.Ordinal);
-                if (closePi < 0) break;
-                i = closePi + 2;
-                if (selectedTag is null && targetOffset < i) break;
-                continue;
-            }
-
-            if (lt + 8 < len && string.CompareOrdinal(text, lt, "<![CDATA[", 0, 9) == 0)
-            {
-                var closeCdata = text.IndexOf("]]>", lt + 9, StringComparison.Ordinal);
-                if (closeCdata < 0) break;
-                i = closeCdata + 3;
+                i = afterTrivia;
                 if (selectedTag is null && targetOffset < i) break;
                 continue;
             }
@@ -557,7 +537,8 @@ internal static class WpfTypedXamlSyntaxCompletion
                 // scope and read to the parent's closing tag to see later siblings too.
                 selectedTag = tag;
                 ancestors = new List<OpenElement>(stack);
-                if (endedAtNextTag) selfClosing = true;
+                if (endedAtNextTag || !selfClosing && !HasClosingTagBeforeParentClose(text, tagEnd + 1, tag, stack, cancellationToken))
+                    selfClosing = true;
             }
 
             if (tag.IsClosing)
@@ -589,6 +570,118 @@ internal static class WpfTypedXamlSyntaxCompletion
         }
 
         return (ancestors ?? stack, selectedTag);
+    }
+
+    private static bool TrySkipMarkupTrivia(string text, int lt, out int nextOffset)
+    {
+        var len = text.Length;
+        if (lt + 3 < len && text[lt + 1] == '!' && text[lt + 2] == '-' && text[lt + 3] == '-')
+        {
+            var closeComment = text.IndexOf("-->", lt + 4, StringComparison.Ordinal);
+            nextOffset = closeComment < 0 ? len : closeComment + 3;
+            return true;
+        }
+
+        if (lt + 1 < len && text[lt + 1] == '?')
+        {
+            var closePi = text.IndexOf("?>", lt + 2, StringComparison.Ordinal);
+            nextOffset = closePi < 0 ? len : closePi + 2;
+            return true;
+        }
+
+        if (lt + 8 < len && string.CompareOrdinal(text, lt, "<![CDATA[", 0, 9) == 0)
+        {
+            var closeCdata = text.IndexOf("]]>", lt + 9, StringComparison.Ordinal);
+            nextOffset = closeCdata < 0 ? len : closeCdata + 3;
+            return true;
+        }
+
+        nextOffset = lt;
+        return false;
+    }
+
+    private static bool HasClosingTagBeforeParentClose(
+        string text,
+        int startOffset,
+        TagInfo selectedTag,
+        List<OpenElement> ancestors,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(selectedTag.LocalName))
+            return false;
+
+        var parentIndex = ancestors.Count - 1;
+        var selectedIndex = ancestors.Count;
+        var parent = ancestors[parentIndex];
+        var sameAsParent =
+            string.Equals(selectedTag.LocalName, parent.LocalName, StringComparison.Ordinal) &&
+            string.Equals(selectedTag.Prefix, parent.Prefix, StringComparison.Ordinal);
+        var open = new List<(string? Prefix, string LocalName)>(ancestors.Count + 1);
+        for (var idx = 0; idx < ancestors.Count; idx++)
+            open.Add((ancestors[idx].Prefix, ancestors[idx].LocalName));
+        open.Add((selectedTag.Prefix, selectedTag.LocalName));
+
+        var selectedClosed = false;
+        var i = startOffset;
+        var len = text.Length;
+        while (i < len)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var lt = text.IndexOf('<', i);
+            if (lt < 0) break;
+
+            if (TrySkipMarkupTrivia(text, lt, out var afterTrivia))
+            {
+                i = afterTrivia;
+                continue;
+            }
+
+            var tag = ParseTag(text, lt, active: false, out var tagEnd, out var selfClosing);
+            if (tag is null)
+            {
+                i = lt + 1;
+                continue;
+            }
+
+            var endedAtNextTag = tagEnd < len && text[tagEnd] == '<';
+            if (tag.IsClosing)
+            {
+                for (var idx = open.Count - 1; idx >= 0; idx--)
+                {
+                    if (string.Equals(open[idx].LocalName, tag.LocalName, StringComparison.Ordinal) &&
+                        string.Equals(open[idx].Prefix, tag.Prefix, StringComparison.Ordinal))
+                    {
+                        open.RemoveRange(idx, open.Count - idx);
+                        if (!sameAsParent)
+                        {
+                            if (idx == selectedIndex) return true;
+                            if (idx <= parentIndex) return false;
+                        }
+                        else if (idx == selectedIndex)
+                        {
+                            selectedClosed = true;
+                        }
+                        else if (idx == parentIndex)
+                        {
+                            return selectedClosed;
+                        }
+                        else if (idx < parentIndex)
+                        {
+                            return false;
+                        }
+                        break;
+                    }
+                }
+            }
+            else if (!selfClosing && !endedAtNextTag && !string.IsNullOrEmpty(tag.LocalName))
+            {
+                open.Add((tag.Prefix, tag.LocalName));
+            }
+
+            i = tagEnd < len && text[tagEnd] == '>' ? tagEnd + 1 : Math.Max(lt + 1, tagEnd);
+        }
+
+        return false;
     }
 
     private static TagInfo? ParseTag(string text, int lt, bool active, out int endOffset, out bool selfClosing)

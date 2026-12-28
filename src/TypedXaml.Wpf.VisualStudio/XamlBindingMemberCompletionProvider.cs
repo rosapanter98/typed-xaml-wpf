@@ -53,11 +53,17 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     public ICompletionSource TryCreateCompletionSource(ITextBuffer textBuffer) => new Source(textBuffer);
 
     internal static async Task<WpfBindingMemberCompletion?> FindMembersAsync(IReadOnlyCollection<Project> contexts,
+        IReadOnlyCollection<string> owners, string path, string text, int caret, CancellationToken token, bool attributeName = false) =>
+        (await FindMembersCoreAsync(contexts, owners, path, text, caret, token, attributeName).ConfigureAwait(false)).Completion;
+
+    private static async Task<(WpfBindingMemberCompletion? Completion, bool IsSyntaxCompletion)> FindMembersCoreAsync(
+        IReadOnlyCollection<Project> contexts,
         IReadOnlyCollection<string> owners, string path, string text, int caret, CancellationToken token, bool attributeName = false)
     {
         var projects = contexts.Where(p => p.Language == LanguageNames.CSharp).ToArray();
-        if (!XamlBindingQuickFixProvider.HasCompleteFrameworkCoverage(projects, owners)) return null;
+        if (!XamlBindingQuickFixProvider.HasCompleteFrameworkCoverage(projects, owners)) return (null, false);
         WpfBindingMemberCompletion? common = null;
+        var allSyntax = projects.Length > 0;
         foreach (var project in projects)
         {
             token.ThrowIfCancellationRequested();
@@ -66,9 +72,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var editor36 = XamlBindingQuickFixProvider.SupportsEditor36(project);
             var typedSyntax = editor36 && attributeName && WpfTypedXamlSyntaxCompletion.MayBeSyntaxCompletion(text, caret);
             if (attributeName && !implicitProperties && !IsStyleTag(text, caret) && !inlineState &&
-                !typedSyntax && TagAt(text, caret) != "Column") return null;
+                !typedSyntax && TagAt(text, caret) != "Column") return (null, false);
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
-            if (scope is not { } s) return null;
+            if (scope is not { } s) return (null, false);
             if (!attributeName && !XamlFormProperties.Supports(project, "Items.LiveSorting") &&
                 caret > 0 && caret <= text.Length)
             {
@@ -76,15 +82,15 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 if (start >= 0)
                 {
                     var tag = text.Substring(start + 1, caret - start - 1);
-                    if (DetailTarget(tag)) return null;
+                    if (DetailTarget(tag)) return (null, false);
                     var opening = tag.LastIndexOf('{');
                     if (opening >= 0 && TagName(tag, 0, tag.Length) == "Image" &&
                         TagName(tag, opening + 1, tag.Length) == "Binding" &&
-                        !XamlFormProperties.Supports(project, "Image.Phase")) return null;
+                        !XamlFormProperties.Supports(project, "Image.Phase")) return (null, false);
                     var property = CollectionProperty(tag);
                     if (property is "SortBy" or "GroupBy" && tag.IndexOf(',', tag.LastIndexOf('=') + 1) >= 0 ||
                         property is not null && !XamlFormProperties.Supports(project, "Items.Search") ||
-                        !XamlFormProperties.Supports(project, "Form.ValidationSummary") && FormTarget(tag)) return null;
+                        !XamlFormProperties.Supports(project, "Form.ValidationSummary") && FormTarget(tag)) return (null, false);
                 }
             }
             // Lookup paths and column filter bindings became typed in 3.4. Older
@@ -102,36 +108,42 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                     {
                         var start = offset + tag.LastIndexOf(attr, quote, StringComparison.Ordinal);
                         if (XamlFormProperties.AttributeAt(s.Input, s.Compilation, s.Options, start)?.Name.NamespaceName == WpfXmlNamespaces.TypedXaml)
-                            return null;
+                            return (null, false);
                     }
                     // Let the compiler resolve the column in each project before intersecting candidates.
                     if (column && attr is "Summary" or "Sort" or "ClipboardContentBinding" &&
                         !XamlFormProperties.Supports(project, "Column." + attr))
-                        return null;
+                        return (null, false);
                     if (column && !XamlFormProperties.Supports(project, "Column.Sort"))
                     {
                         if (attr is "Filter" or "DisplayMemberPath" or "SelectedValuePath" ||
                             attr == "Lookup" && !tag.Substring(quote + 1).TrimStart().StartsWith("{StaticResource", StringComparison.Ordinal))
-                            return null;
+                            return (null, false);
                         if (attr == "Bind")
                         {
                             var attrs = ReadStartTagAttributes(text, offset - 1);
-                            if (attrs.ContainsKey("Format") && IsEditableColumn(attrs)) return null;
+                            if (attrs.ContainsKey("Format") && IsEditableColumn(attrs)) return (null, false);
                         }
                     }
                 }
             }
-            var current = attributeName || caret < 0 ? null :
+            var syntaxCompletion = typedSyntax && s.Compilation.Language == LanguageNames.CSharp &&
+                caret >= 0 && caret <= s.Input.Text.Length &&
+                s.Input.SourceItemGroup is "Page" or "ApplicationDefinition"
+                ? WpfTypedXamlSyntaxCompletion.TryComplete(s.Input, s.Compilation, s.Options, s.Dictionary, caret, token)
+                : null;
+            var isSyntax = syntaxCompletion is not null;
+            var current = syntaxCompletion ?? (attributeName || caret < 0 ? null :
                 XamlTemplatePartEditor.Find(project, s.Input, s.Compilation, s.Options,
                     new Microsoft.CodeAnalysis.Text.TextSpan(caret, 0), token)?.Complete(caret) ??
-                XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token, s.Dictionary);
+                XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token, s.Dictionary));
             var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
                 caret, token, implicitProperties, attributeName, implicitExtensions,
                 supportsGrid35: XamlFormProperties.SupportsGrid35(project), supportsEditor36: editor36);
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.
-            if (attributeName && !IsStyleTag(text, caret) && !inlineState && !typedSyntax)
+            if (attributeName && !IsStyleTag(text, caret) && !inlineState && !isSyntax)
             {
                 var start = caret > 0 ? text.LastIndexOf('<', caret - 1) : -1;
                 var control = start >= 0 ? TagName(text, start + 1, caret) : null;
@@ -190,19 +202,20 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                         }
                     }
                     current = current with { Members = available };
-                    if (current.Members.IsEmpty) return null;
+                    if (current.Members.IsEmpty) return (null, false);
                 }
             }
             if (current is null || common is not null &&
                     (common.Span != current.Span || common.Import?.Edits[0] != current.Import?.Edits[0]))
-                return null;
+                return (null, false);
             common = common is null ? current : common with
             {
                 Members = common.Members.Intersect(current.Members, StringComparer.Ordinal).ToImmutableArray()
             };
-            if (common.Members.IsEmpty) return null;
+            allSyntax &= isSyntax;
+            if (common.Members.IsEmpty) return (null, false);
         }
-        return common;
+        return (common, common is not null && allSyntax);
     }
 
     internal static bool CanTrigger(string head, bool typedCharacter, string? attribute = null)
@@ -629,15 +642,15 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 {
                     var contexts = XamlProjectOwnership.Contexts(solution, owners, token);
                     var text = snapshot.GetText();
-                    var members = await FindMembersAsync(contexts, owners, path, text, caret.Position, token, attributeName)
+                    var (members, isSyntax) = await FindMembersCoreAsync(contexts, owners, path, text, caret.Position, token, attributeName)
                         .ConfigureAwait(false);
                     Func<string, string?>? descriptions = null;
                     if (members is not null && attributeName)
                     {
-                        descriptions = TagAt(text, caret.Position) == "Column"
-                            ? XamlFormProperties.ColumnDescriptions(contexts)
-                            : WpfTypedXamlSyntaxCompletion.MayBeSyntaxCompletion(text, caret.Position)
-                                ? WpfTypedXamlSyntaxCompletion.DescribeMember
+                        descriptions = isSyntax
+                            ? WpfTypedXamlSyntaxCompletion.DescribeMember
+                            : TagAt(text, caret.Position) == "Column"
+                                ? XamlFormProperties.ColumnDescriptions(contexts)
                                 : null;
                     }
                     return (members, descriptions);

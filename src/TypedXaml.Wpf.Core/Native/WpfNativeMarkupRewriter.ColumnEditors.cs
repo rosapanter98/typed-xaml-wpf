@@ -276,9 +276,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 var checkRow = !global::System.Object.ReferenceEquals(display?.DataContext, row) ||
                     display is global::System.Windows.Controls.TextBlock text &&
                     !global::System.Windows.Data.BindingOperations.IsDataBound(text, global::System.Windows.Controls.TextBlock.TextProperty);
-                if (checkRow && args.Column is global::System.Windows.Controls.DataGridBoundColumn column &&
-                    column.Binding is global::System.Windows.Data.Binding binding &&
-                    MissingReceiver(binding, row) is bool missing)
+                if (checkRow && MissingColumnReceiver(args.Column, row) is bool missing)
                 {
                     if (missing) args.Cancel = true;
                     return;
@@ -286,19 +284,118 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (Unresolved(display)) args.Cancel = true;
             }
 
+            private static bool? MissingColumnReceiver(global::System.Windows.Controls.DataGridColumn column, object row)
+            {
+                if (column is global::System.Windows.Controls.DataGridBoundColumn bound)
+                    return bound.Binding is global::System.Windows.Data.Binding binding ? MissingReceiver(binding, row) : null;
+                if (column is global::System.Windows.Controls.DataGridComboBoxColumn combo)
+                {
+                    var selectedValue = combo.SelectedValueBinding is global::System.Windows.Data.Binding valueBinding
+                        ? MissingReceiver(valueBinding, row) : null;
+                    if (selectedValue == true) return true;
+                    var selectedItem = combo.SelectedItemBinding is global::System.Windows.Data.Binding itemBinding
+                        ? MissingReceiver(itemBinding, row) : null;
+                    if (selectedItem == true) return true;
+                    return selectedValue ?? selectedItem;
+                }
+                return null;
+            }
+
+            private static bool UsesDataContext(global::System.Windows.Data.Binding binding)
+            {
+                // Binding.Source returns null for both an explicit null and an unset source.
+                // Probe on a disconnected target so WPF resolves the difference without reading a row.
+                var disconnected = global::System.Windows.Data.BindingOperations.DisconnectedSource;
+                var probe = new global::System.Windows.FrameworkContentElement { DataContext = disconnected };
+                var tag = global::System.Windows.FrameworkContentElement.TagProperty;
+                var expression = probe.SetBinding(tag, binding) as global::System.Windows.Data.BindingExpression;
+                var usesContext = global::System.Object.ReferenceEquals(expression?.DataItem, disconnected);
+                global::System.Windows.Data.BindingOperations.ClearBinding(probe, tag);
+                return usesContext;
+            }
+
+            private static bool TryParseParameter(string segment, int count, out int index)
+            {
+                index = -1;
+                if (segment.Length < 3 || segment[0] != '(' || segment[segment.Length - 1] != ')') return false;
+                for (var i = 1; i < segment.Length - 1; i++)
+                    if (segment[i] < '0' || segment[i] > '9') return false;
+                return int.TryParse(segment.Substring(1, segment.Length - 2),
+                    global::System.Globalization.NumberStyles.None,
+                    global::System.Globalization.CultureInfo.InvariantCulture, out index) && index < count;
+            }
+
+            private static bool IsPropertyName(string segment)
+            {
+                if (segment.Length == 0) return false;
+                var first = segment[0];
+                if (!(char.IsLetter(first) || first == '_')) return false;
+                for (var i = 1; i < segment.Length; i++)
+                {
+                    var c = segment[i];
+                    if (!(char.IsLetterOrDigit(c) || c == '_')) return false;
+                }
+                return true;
+            }
+
             // Null means an application-supplied binding owns path resolution.
             // Stop before the leaf so beginning an edit never reads its value here.
             private static bool? MissingReceiver(global::System.Windows.Data.Binding binding, object receiver)
             {
-                var steps = binding.Path?.PathParameters;
+                var path = binding.Path;
+                var text = path?.Path;
                 if (binding.Source != null || binding.RelativeSource != null || binding.ElementName != null ||
-                    steps == null || steps.Count < 2) return null;
+                    binding.XPath != null || string.IsNullOrEmpty(text) || text.IndexOf('.') < 0) return null;
+                var parts = text.Split('.');
+                if (parts.Length < 2) return null;
+                var steps = path.PathParameters;
+                var stepCount = steps == null ? 0 : steps.Count;
+                for (var i = 0; i < parts.Length; i++)
+                {
+                    if (TryParseParameter(parts[i], stepCount, out var paramIndex))
+                    {
+                        if (i < parts.Length - 1)
+                        {
+                            var step = steps[paramIndex];
+                            if (!(step is global::System.ComponentModel.PropertyDescriptor ||
+                                step is global::System.Windows.DependencyProperty ||
+                                step is global::System.Reflection.PropertyInfo pi && pi.CanRead && pi.GetIndexParameters().Length == 0))
+                                return null;
+                        }
+                    }
+                    else if (!IsPropertyName(parts[i]))
+                        return null;
+                }
+                if (!UsesDataContext(binding)) return null;
+                if (receiver == null || global::System.Object.ReferenceEquals(receiver, global::System.Windows.Data.CollectionView.NewItemPlaceholder))
+                    return true;
                 try
                 {
-                    for (var i = 0; i < steps.Count - 1; i++)
+                    for (var i = 0; i < parts.Length - 1; i++)
                     {
-                        if (!(steps[i] is global::System.ComponentModel.PropertyDescriptor member)) return null;
-                        receiver = member.GetValue(receiver);
+                        if (TryParseParameter(parts[i], stepCount, out var paramIndex))
+                        {
+                            var step = steps[paramIndex];
+                            if (step is global::System.ComponentModel.PropertyDescriptor member)
+                                receiver = member.GetValue(receiver);
+                            else if (step is global::System.Windows.DependencyProperty dp)
+                            {
+                                if (!(receiver is global::System.Windows.DependencyObject target)) return true;
+                                receiver = target.GetValue(dp);
+                            }
+                            else if (step is global::System.Reflection.PropertyInfo property)
+                                receiver = property.GetValue(receiver, null);
+                            else
+                                return null;
+                        }
+                        else
+                        {
+                            var member = global::System.ComponentModel.TypeDescriptor.GetProperties(receiver).Find(parts[i], false);
+                            if (member == null && receiver is global::System.Windows.DependencyObject)
+                                member = global::System.ComponentModel.DependencyPropertyDescriptor.FromName(parts[i], receiver.GetType(), receiver.GetType());
+                            if (member == null) return null;
+                            receiver = member.GetValue(receiver);
+                        }
                         if (receiver == null || receiver == global::System.Windows.DependencyProperty.UnsetValue) return true;
                     }
                     return false;

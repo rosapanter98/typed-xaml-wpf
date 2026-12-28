@@ -260,6 +260,46 @@ public sealed class NativeParameterizedCallTests
     }
 
     [Fact]
+    public void Duplicate_non_params_named_arguments_are_rejected_at_compile_time()
+    {
+        const string model = """
+            namespace NativePrepareFixture
+            {
+                public enum ExportMode
+                {
+                    Standard,
+                    Fast
+                }
+
+                public sealed class ExportVm
+                {
+                    public void Export(ExportMode mode, int a, int b) { }
+                }
+            }
+            """;
+
+        var duplicateShortEnum = NativeTestSchema.Prepare("""
+            <Button Command="{Call Export(mode: Fast, a: 1, a: 2)}" />
+            """, dataType: "local:ExportVm", extraSource: model, implicitExtensions: true);
+        duplicateShortEnum.AssertFailure("TX0233");
+
+        var duplicateQualifiedEnum = NativeTestSchema.Prepare("""
+            <Button Command="{Call Export(mode: ExportMode.Fast, a: 1, a: 2)}" />
+            """, dataType: "local:ExportVm", extraSource: model, implicitExtensions: true);
+        duplicateQualifiedEnum.AssertFailure("TX0233");
+
+        var duplicateClick = NativeTestSchema.Prepare("""
+            <Button Click="{Call Export(mode: Fast, a: 1, a: 2)}" />
+            """, dataType: "local:ExportVm", extraSource: model, implicitExtensions: true);
+        duplicateClick.AssertFailure("TX0233");
+
+        var valid = NativeTestSchema.Prepare("""
+            <Button Command="{Call Export(mode: ExportMode.Fast, a: 1, b: 2)}" />
+            """, dataType: "local:ExportVm", extraSource: model, implicitExtensions: true);
+        valid.AssertSuccess(1);
+    }
+
+    [Fact]
     public void Escaped_enum_identifiers_work_with_nullable_and_variadic_parameters()
     {
         var fixture = NativeTestSchema.Prepare("""

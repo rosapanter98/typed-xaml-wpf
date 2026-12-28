@@ -131,6 +131,32 @@ public sealed class NativeThemeParityTests
     }
 
     [Fact]
+    public void Null_resource_in_first_theme_does_not_mask_incompatible_types_across_later_themes()
+    {
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <x:Null x:Key="Accent" />
+            """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <SolidColorBrush x:Key="Accent" Color="Black" />
+            """);
+        var highContrast = ThemeDictionary("Themes/HighContrast.xaml", "AppTheme", "\n" + """
+            <Style x:Key="Accent" TargetType="Button" />
+            """);
+
+        var error = Assert.Single(Analyze([light, dark, highContrast]));
+        Assert.Equal("TX0242", error.Id);
+        Assert.True(error.IsError);
+        Assert.Equal("Themes/HighContrast.xaml", error.FilePath);
+        Assert.True(error.Line >= 2, $"Expected line >= 2 for conflicting entry, got {error.Line}.");
+        Assert.Equal(
+            "Resource key 'Accent' has incompatible types across theme group 'AppTheme': 'SolidColorBrush' in 'Dark.xaml' vs 'Style' in 'HighContrast.xaml'.",
+            error.Message);
+
+        var catalogError = Assert.Single(ValidateKeys([light, dark, highContrast]));
+        Assert.Equal(error, catalogError);
+    }
+
+    [Fact]
     public void Static_keys_match_constants_and_non_const_members_across_themes()
     {
         var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
@@ -277,6 +303,30 @@ public sealed class NativeThemeParityTests
             """, extraDeclarations: $"""xmlns:p="{Presentation}" xmlns:lang="{Xaml}" xmlns:model="clr-namespace:Models" """);
 
         Assert.Empty(Analyze([light, dark], extraSource: "namespace Models { public class Row {} public class Other {} }"));
+    }
+
+    [Fact]
+    public void Quoted_type_expression_in_DataTemplateKey_is_a_string_key_not_a_TypeKey()
+    {
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <DataTemplate x:Key="{DataTemplateKey '{x:Type local:Row}'}" />
+            """, extraDeclarations: """xmlns:local="clr-namespace:Models" """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <DataTemplate DataType="{x:Type local:Row}" />
+            """, extraDeclarations: """xmlns:local="clr-namespace:Models" """);
+
+        var errors = Analyze([light, dark], extraSource: "namespace Models { public class Row {} }");
+        Assert.Equal(2, errors.Length);
+        Assert.All(errors, error =>
+        {
+            Assert.Equal("TX0242", error.Id);
+            Assert.True(error.IsError);
+        });
+        Assert.Contains(errors, d => d.FilePath == "Themes/Dark.xaml" &&
+            d.Message.Contains("DataTemplateKey(\"", StringComparison.Ordinal) &&
+            d.Message.Contains("{x:Type local:Row}", StringComparison.Ordinal));
+        Assert.Contains(errors, d => d.FilePath == "Themes/Light.xaml" &&
+            d.Message.Contains("'DataTemplateKey({x:Type Row})'", StringComparison.Ordinal));
     }
 
     [Fact]

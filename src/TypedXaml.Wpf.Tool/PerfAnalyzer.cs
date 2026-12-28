@@ -318,16 +318,40 @@ internal static partial class PerfAnalyzer
             foreach (var merged in dictionary.Elements().Where(e => WpfName(e) == "ResourceDictionary.MergedDictionaries").Elements())
                 outer = new ResourceScope(merged, outer);
             _parent = outer;
-            if (dictionary.Attribute("Source") is not null) _externalSource = dictionary;
+            if (FindAttribute(dictionary, "Source") is not null) _externalSource = dictionary;
             foreach (var entry in dictionary.Elements())
             {
                 var key = entry.Attribute(Xaml + "Key") is { } explicitKey
                     ? ResourceKey.Read(entry, explicitKey.Value)
                     : WpfName(entry) == "Style"
-                        ? ResourceKey.Read(entry, (string?)entry.Attribute("TargetType"), type: true)
+                        ? ReadStyleTargetType(entry)
                         : null;
                 if (key is { } id) _entries[id] = entry;
             }
+        }
+
+        private static ResourceKey? ReadStyleTargetType(XElement style)
+        {
+            if (FindAttribute(style, "TargetType") is { } attribute)
+                return ResourceKey.Read(style, attribute.Value.Trim(), type: true);
+
+            var property = style.Elements().FirstOrDefault(e => WpfName(e) == "Style.TargetType");
+            if (property is null) return null;
+
+            if (property.Elements().FirstOrDefault() is { } child)
+            {
+                if (child.Name != Xaml + "Type" && child.Name != Xaml + "TypeExtension")
+                    return null;
+                if (child.Attribute("TypeName") is { } typeNameAttr)
+                    return ResourceKey.Read(child, typeNameAttr.Value.Trim(), type: true);
+                var typeNameElement = child.Elements().FirstOrDefault(e =>
+                    e.Name == Xaml + "Type.TypeName" || e.Name == Xaml + "TypeExtension.TypeName");
+                return typeNameElement is null
+                    ? null
+                    : ResourceKey.Read(typeNameElement, typeNameElement.Value.Trim(), type: true);
+            }
+
+            return ResourceKey.Read(property, property.Value.Trim(), type: true);
         }
 
         public static ResourceScope? Enter(XElement element, ResourceScope? outer)

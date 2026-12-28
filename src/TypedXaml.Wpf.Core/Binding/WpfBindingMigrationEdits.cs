@@ -547,7 +547,7 @@ internal sealed class WpfBindingMigrationEdits
         return false;
     }
 
-    internal bool TryExtractElementRaw(int line, int column, out XElement element, out string rawXml, out string leadingIndent)
+    internal bool TryExtractElementRaw(int line, int column, out XElement element, out string rawXml, out string? leadingIndent)
     {
         element = null!;
         rawXml = string.Empty;
@@ -564,16 +564,58 @@ internal sealed class WpfBindingMigrationEdits
         rawXml = source.Substring(elemStart, elemEnd - elemStart);
         var lineStart = lineStarts[line - 1];
         var prefix = source.Substring(lineStart, elemStart - lineStart);
-        leadingIndent = IsAllWhitespace(prefix) ? prefix : string.Empty;
+        // Indentation inside a multiline attribute or a text node can be part of the
+        // resource value. Keep those entries verbatim, including blank lines.
+        leadingIndent = CanReindent(match) ? (IsAllWhitespace(prefix) ? prefix : string.Empty) : null;
         return true;
     }
 
-    internal bool AreNamespacesCompatible(WpfBindingMigrationEdits peerXml, XElement sourceElement,
+    private static readonly XName XmlSpaceName = XNamespace.Xml + "space";
+
+    private static bool PreservesSpace(XElement element) =>
+        element.AncestorsAndSelf().Attributes(XmlSpaceName).FirstOrDefault()?.Value == "preserve";
+
+    private bool CanReindent(XElement element)
+    {
+        if (PreservesSpace(element) || element.Descendants().Attributes(XmlSpaceName).Any(a => a.Value == "preserve") ||
+            element.DescendantNodes().OfType<XText>().Any(t => t is XCData || !string.IsNullOrWhiteSpace(t.Value)))
+            return false;
+        foreach (var attribute in element.DescendantsAndSelf().Attributes())
+        {
+            if (!TryGetValueSpan(attribute, out var start, out var end) ||
+                source.IndexOf('\n', start, end - start) >= 0 || source.IndexOf('\r', start, end - start) >= 0)
+                return false;
+        }
+        return true;
+    }
+
+    internal bool IsResourceContextCompatible(WpfBindingMigrationEdits peerXml, XElement sourceElement,
         IReadOnlyDictionary<string, string>? globalPrefixes)
     {
-        if (Root.AncestorsAndSelf().Any(e => e.Name.Namespace == Compatibility) ||
+        if (sourceElement.Attribute(XmlSpaceName) is null && PreservesSpace(sourceElement) != PreservesSpace(Root) ||
+            Root.AncestorsAndSelf().Any(e => e.Name.Namespace == Compatibility) ||
             sourceElement.AncestorsAndSelf().Any(e => e.Name.Namespace == Compatibility))
             return false;
+
+        bool DifferentDefault(XName name) =>
+            peerXml.Root.Attribute(name)?.Value.Trim() != Root.Attribute(name)?.Value.Trim();
+        if ((DifferentDefault(WpfNativeTypeScopeEnricher.DefaultBindModeAttribute) ||
+             DifferentDefault(WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerAttribute)) &&
+            sourceElement.DescendantsAndSelf().Any(e => e.Name == TypedXaml + "Bind" ||
+                e.Attributes().Any(a => IsColumnPath(a) || TryReadBindingHead(a.Value, out _, out _))))
+            return false;
+
+        // mc:Ignorable is inherited by URI. Declaring the same prefix does not
+        // suffice if the target would treat a design attribute as a runtime one.
+        IEnumerable<string> IgnoredNamespaces(IEnumerable<XElement> scope)
+        {
+            foreach (var declaration in scope.Attributes(Compatibility + "Ignorable"))
+                foreach (var prefix in XamlWhitespaceTokenSemantics.SplitTokens(declaration.Value))
+                    if (ResolvePrefixNamespace(declaration.Parent!, prefix, globalPrefixes) is { } uri)
+                        yield return uri;
+        }
+        var changedNamespaces = new HashSet<string>(IgnoredNamespaces(sourceElement.Ancestors()), StringComparer.Ordinal);
+        changedNamespaces.SymmetricExceptWith(IgnoredNamespaces(Root.AncestorsAndSelf()));
 
         var peerInheritedNamespaces = new Dictionary<string, string>(StringComparer.Ordinal);
         if (globalPrefixes is not null)
@@ -606,7 +648,8 @@ internal sealed class WpfBindingMigrationEdits
 
         foreach (var element in sourceElement.DescendantsAndSelf())
         {
-            if (!peerXml.TryGetNodePrefix(element, out var elementPrefix))
+            if (changedNamespaces.Contains(element.Name.NamespaceName) ||
+                !peerXml.TryGetNodePrefix(element, out var elementPrefix))
                 return false;
 
             if (!IsDeclaredInSubtree(element, sourceElement, elementPrefix))
@@ -619,7 +662,8 @@ internal sealed class WpfBindingMigrationEdits
             foreach (var attribute in element.Attributes())
             {
                 if (attribute.IsNamespaceDeclaration) continue;
-                if (!peerXml.TryGetNodePrefix(attribute, out var attrPrefix))
+                if (changedNamespaces.Contains(attribute.Name.NamespaceName) ||
+                    !peerXml.TryGetNodePrefix(attribute, out var attrPrefix))
                     return false;
 
                 if (attrPrefix.Length > 0 && attrPrefix != "xml" &&
@@ -662,7 +706,7 @@ internal sealed class WpfBindingMigrationEdits
         return true;
     }
 
-    internal bool PlanInsertResourceEntry(string rawElement, string sourceLeadingIndent,
+    internal bool PlanInsertResourceEntry(string rawElement, string? sourceLeadingIndent,
         out TextSpan rootOpenSpan, out WpfBindingMigrationEdit edit)
     {
         edit = null!;
@@ -695,7 +739,8 @@ internal sealed class WpfBindingMigrationEdits
         }
         childIndent ??= rootIndent + "    ";
 
-        var formatted = ReindentElement(rawElement, sourceLeadingIndent, childIndent, targetNewLine);
+        var formatted = sourceLeadingIndent is null ? rawElement :
+            ReindentElement(rawElement, sourceLeadingIndent, childIndent, targetNewLine);
         if (closeTagStart < 0)
         {
             var rootNameStart = NameStart(Root);

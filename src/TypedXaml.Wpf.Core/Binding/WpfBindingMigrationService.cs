@@ -360,7 +360,7 @@ public static class WpfBindingMigrationService
                 if (peerXml is null ||
                     !peerXml.TryExtractElementRaw(entryNode.Line, entryNode.Column,
                         out var sourceElement, out var rawElement, out var sourceIndent) ||
-                    !targetXml.AreNamespacesCompatible(peerXml, sourceElement, settings.GlobalXmlnsPrefixes) ||
+                    !targetXml.IsResourceContextCompatible(peerXml, sourceElement, settings.GlobalXmlnsPrefixes) ||
                     !targetXml.PlanInsertResourceEntry(rawElement, sourceIndent, out var openSpan, out var edit))
                     continue;
 
@@ -370,7 +370,8 @@ public static class WpfBindingMigrationService
                     SuggestedThemeSource = declaringDisplayName
                 };
 
-                if (ValidateThemeParityFix(fix, input, diagnostic.Message, parityDiagnostics.Length,
+                if (ValidateThemeParityFix(fix, input, targetDocument.RootObject.ChildObjects.Length,
+                        sourceDoc, peerXml, diagnostic.Message, parityDiagnostics.Length,
                         documents, referencedResources, compilation, parser, settings.GlobalXmlnsPrefixes,
                         resourceConstants, cancellationToken))
                     return fix;
@@ -383,6 +384,9 @@ public static class WpfBindingMigrationService
     private static bool ValidateThemeParityFix(
         WpfBindingMigrationQuickFix fix,
         XamlFileInput input,
+        int previousChildCount,
+        XamlDocumentModel source,
+        WpfBindingMigrationEdits sourceXml,
         string resolvedDiagnosticMessage,
         int originalDiagnosticCount,
         IReadOnlyList<XamlDocumentModel> peerDocuments,
@@ -395,17 +399,129 @@ public static class WpfBindingMigrationService
     {
         if (!fix.TryApply(input.Text, out var updatedText))
             return false;
-        if (WpfBindingMigrationEdits.TryRead(updatedText, globalXmlnsPrefixes) is null)
+        if (WpfBindingMigrationEdits.TryRead(updatedText, globalXmlnsPrefixes) is not { } updatedXml)
             return false;
 
         var (updatedDoc, parseDiagnostics) = parser.Parse(input with { Text = updatedText });
-        if (updatedDoc is not { IsValid: true } || parseDiagnostics.Any(d => d.IsError))
+        if (updatedDoc is not { IsValid: true } || parseDiagnostics.Any(d => d.IsError) ||
+            updatedDoc.RootObject.ChildObjects.IsDefaultOrEmpty ||
+            updatedDoc.RootObject.ChildObjects.Length != previousChildCount + 1 ||
+            updatedXml.Root.Elements().LastOrDefault() is not { } inserted)
             return false;
+        var entry = updatedDoc.RootObject.ChildObjects[previousChildCount];
+        if (WpfBindingMigrationEdits.Position(inserted) != (entry.Line, entry.Column)) return false;
+
+        // A key can clear parity while its value still fails to load. Check the
+        // appended entry at its new position so prerequisites are offered first.
+        var xmlnsMap = XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation);
+        BindingContext Context(XamlDocumentModel document) => new(document, compilation, xmlnsMap,
+            ImmutableArray.CreateBuilder<DiagnosticInfo>(), strictMode: false, csharpExpressionsEnabled: false,
+            implicitCSharpExpressionsEnabled: false, xmlNamespaces: document.RootObject.XmlNamespaces);
+        var context = Context(updatedDoc);
+        var markupParser = new MarkupExpressionParser();
+        WpfNativeResourceLookup? lookup = null;
+        var localizationsChecked = false;
+        var baseChanged = !string.Equals(Directory(source), Directory(updatedDoc), StringComparison.OrdinalIgnoreCase);
+        if (!CanResolve(entry)) return false;
 
         var remaining = WpfNativeThemeParity.AnalyzeForDocument(
             updatedDoc, peerDocuments, referencedResources, compilation, resourceConstants, cancellationToken);
         return remaining.Length < originalDiagnosticCount &&
                !remaining.Any(d => string.Equals(d.Message, resolvedDiagnosticMessage, StringComparison.Ordinal));
+
+        bool CanResolve(XamlObjectNode node)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (node.XmlTypeName is "StaticResource" or "StaticResourceExtension" || WpfNativeLocalization.IsObject(node))
+                return false;
+            if (source.IsClassBacked || baseChanged)
+            {
+                lookup ??= new WpfNativeResourceLookup(context, peerDocuments, referencedResources, resourceConstants);
+                if (!CanMoveThemeMembers(node, lookup.ResolveType(node), context.WithXmlNamespaces(node.XmlNamespaces),
+                        source.IsClassBacked, baseChanged))
+                    return false;
+            }
+            foreach (var assignment in node.PropertyAssignments)
+            {
+                var value = assignment.Value;
+                if (!MayDependOnContext(value)) continue;
+                if (!markupParser.TryParseMarkupExtension(value, out var markup)) return false;
+                // Nested localization or resource references cannot be moved on
+                // the strength of the outer extension's type alone.
+                if (markup.Arguments.Any(a => MayDependOnContext((a.RawValue ?? a.Value).Trim()))) return false;
+                if (!localizationsChecked && (markup.Name == "Loc" || markup.Name.EndsWith(":Loc", StringComparison.Ordinal)))
+                {
+                    var from = WpfNativeLocalization.TryResolveSourceType(sourceXml.Root, Context(source));
+                    var to = WpfNativeLocalization.TryResolveSourceType(updatedXml.Root, context);
+                    if (from is null || !SymbolEqualityComparer.Default.Equals(from, to)) return false;
+                    localizationsChecked = true;
+                }
+                if (!markup.Name.EndsWith(":Resource", StringComparison.Ordinal) &&
+                    WpfMarkupExtensionSemantics.Classify(markup.Name, context.WithXmlNamespaces(node.XmlNamespaces)) !=
+                        XamlMarkupExtensionKind.StaticResource)
+                    continue;
+                if (markup.Arguments.Length != 1) return false;
+                var argument = markup.Arguments[0];
+                var key = XamlQuotedValueSemantics.TrimAndUnquote((argument.RawValue ?? argument.Value).Trim());
+                lookup ??= new WpfNativeResourceLookup(context, peerDocuments, referencedResources, resourceConstants);
+                if (key.Length == 0 || key[0] == '{' || lookup.FindStableStaticResource(node, key, assignment) is null)
+                    return false;
+            }
+            return node.ConstructorArguments.All(CanResolve) && node.ChildObjects.All(CanResolve) &&
+                node.PropertyElements.All(property => property.ObjectValues.All(CanResolve));
+        }
+
+        static bool MayDependOnContext(string value) =>
+            WpfMarkupExtensionSemantics.IsMarkupAttribute(value) &&
+            (value.IndexOf("StaticResource", StringComparison.Ordinal) >= 0 ||
+             value.IndexOf(":Resource", StringComparison.Ordinal) >= 0 ||
+             value.IndexOf("Loc", StringComparison.Ordinal) >= 0);
+
+        static string Directory(XamlDocumentModel document)
+        {
+            var path = NormalizePath(string.IsNullOrWhiteSpace(document.TargetPath) ? document.FilePath : document.TargetPath);
+            return path.Substring(0, path.LastIndexOf('/') + 1);
+        }
+    }
+
+    // A copied event handler still names a method on the original class. Relative
+    // resource URIs are resolved against the dictionary's logical BAML path.
+    private static bool CanMoveThemeMembers(XamlObjectNode node, INamedTypeSymbol? receiver, BindingContext context,
+        bool classBacked, bool baseChanged)
+    {
+        if (receiver is null || classBacked && receiver.Name == "EventSetter" && IsStockWpfType(receiver, context))
+            return false;
+        if (baseChanged && IsRelativeUri(receiver, node.TextContent)) return false;
+        return node.PropertyAssignments.All(a => CanMove(a.PropertyName, a.XmlNamespace, a.Value)) &&
+               node.PropertyElements.All(p => CanMove(p.PropertyName, p.XmlNamespace, p.TextContent));
+
+        bool CanMove(string name, string ns, string? text)
+        {
+            var owner = receiver;
+            if (XamlPropertyTokenSemantics.TrySplitOwnerQualifiedProperty(name, out var token, out var member))
+            {
+                owner = TypeResolver.ResolveOwnerQualifiedTypeSymbol(token, ns, node.XmlNamespace, context);
+                if (owner is null) return false;
+                name = member;
+            }
+            if (classBacked && (TypeMemberFinder.FindEvent(owner, name) is not null ||
+                                TypeMemberFinder.FindRoutedEventField(owner, name) is not null))
+                return false;
+            return !baseChanged || !IsRelativeUri(TypeMemberFinder.FindProperty(owner, name)?.Type, text);
+        }
+
+        bool IsRelativeUri(ITypeSymbol? type, string? value)
+        {
+            if (type is not { Name: "Uri" or "ImageSource" } ||
+                string.IsNullOrWhiteSpace(value) || WpfMarkupExtensionSemantics.IsMarkupAttribute(value!))
+                return false;
+            var expected = context.Compilation.GetTypeByMetadataName(type.Name == "Uri"
+                ? "System.Uri" : "System.Windows.Media.ImageSource");
+            if (!SymbolEqualityComparer.Default.Equals(type, expected)) return false;
+            var uri = value!.Trim();
+            return uri[0] is not ('/' or '\\') && !uri.StartsWith("pack://", StringComparison.OrdinalIgnoreCase) &&
+                   !Uri.TryCreate(uri, UriKind.Absolute, out _);
+        }
     }
 
     private static List<(XamlDocumentModel Document, XamlObjectNode Entry)> FindPeerResourceEntries(

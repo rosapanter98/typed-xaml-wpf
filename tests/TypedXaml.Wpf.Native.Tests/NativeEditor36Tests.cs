@@ -823,6 +823,163 @@ public sealed class NativeEditor36Tests
         Assert.Empty(WpfNativeThemeParity.Analyze(new[] { lightDoc, updatedDarkDoc }, fixture.Compilation, token));
     }
 
+    private static XamlFileInput ThemeFile(string name, string content, string attributes = "") =>
+        new(name, name, "Page", $$"""
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:tx="urn:typed-xaml"
+                                xmlns:local="clr-namespace:NativePrepareFixture"
+                                tx:ThemeGroup="AppTheme" {{attributes}}>
+                {{content}}
+            </ResourceDictionary>
+            """);
+
+    [Fact]
+    public void TX0242_copies_a_merged_color_before_the_brush_that_uses_it()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />");
+        var light = ThemeFile("Light.xaml", """
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary>
+                    <Color x:Key="BaseColor">Red</Color>
+                </ResourceDictionary>
+            </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="Accent" Color="{StaticResource BaseColor}" />
+            """);
+        var dark = ThemeFile("Dark.xaml", "");
+        WpfBindingMigrationQuickFix? Next() => WpfBindingMigrationService.FindThemeParityFix(
+            dark, new[] { light }, fixture.Compilation, new TextSpan(1, 0), fixture.Options, TestContext.Current.CancellationToken);
+
+        foreach (var key in new[] { "BaseColor", "Accent" })
+        {
+            var fix = Next();
+            Assert.NotNull(fix);
+            Assert.Equal(key, fix.SuggestedThemeResource);
+            Assert.True(fix.TryApply(dark.Text, out var updated));
+            dark = dark with { Text = updated };
+        }
+        Assert.Null(Next());
+        Assert.True(dark.Text.IndexOf("x:Key=\"BaseColor\"", StringComparison.Ordinal) <
+                    dark.Text.IndexOf("{StaticResource BaseColor}", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TX0242_preserves_multiline_attribute_and_significant_text_values_across_indentation()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />");
+        const string entry = "<TextBlock x:Key=\"Title\" ToolTip=\"one\n    two\" xml:space=\"preserve\">first\n    second\n    </TextBlock>";
+        var light = ThemeFile("Light.xaml", entry);
+        var dark = ThemeFile("Dark.xaml", "<Color x:Key=\"Extra\">Black</Color>");
+        dark = dark with { Text = dark.Text.Replace("    <Color", "  <Color", StringComparison.Ordinal) };
+        var fix = WpfBindingMigrationService.FindThemeParityFix(
+            dark, new[] { light }, fixture.Compilation, new TextSpan(1, 0), fixture.Options, TestContext.Current.CancellationToken);
+        Assert.NotNull(fix);
+        Assert.True(fix.TryApply(dark.Text, out var updated));
+        Assert.Contains(entry, updated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TX0242_requires_the_same_inherited_xml_space_and_localization_source()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />", extraSource: LocalizationExtraSource +
+            "namespace NativePrepareFixture { public sealed class OtherStrings : LocStrings { } }");
+        WpfBindingMigrationQuickFix? Offer(string entry, string source, string target) =>
+            WpfBindingMigrationService.FindThemeParityFix(ThemeFile("Dark.xaml", "", target),
+                new[] { ThemeFile("Light.xaml", entry, source) }, fixture.Compilation, new TextSpan(1, 0),
+                fixture.Options, TestContext.Current.CancellationToken);
+
+        const string text = """<TextBlock x:Key="Title">First   Second</TextBlock>""";
+        Assert.Null(Offer(text, "xml:space=\"preserve\"", ""));
+        Assert.Null(Offer(text, "", "xml:space=\"preserve\""));
+        const string localized = """<TextBlock x:Key="Title" Text="{tx:Loc SaveButton}" />""";
+        const string locSource = "tx:LocSource=\"local:LocStrings\"";
+        Assert.Null(Offer(localized, locSource, ""));
+        Assert.Null(Offer(localized, locSource, "tx:LocSource=\"local:OtherStrings\""));
+        Assert.NotNull(Offer(localized, locSource, locSource));
+        Assert.NotNull(Offer(localized, locSource,
+            "xmlns:strings=\"clr-namespace:NativePrepareFixture\" tx:LocSource=\"strings:LocStrings\""));
+        Assert.Null(Offer("""<TextBlock x:Key="Nested" Text="{Binding FallbackValue={Loc SaveButton}}" />""",
+            locSource, ""));
+        Assert.Null(Offer("""<TextBlock x:Key="Nested" Text="{Binding Source={tx:Loc SaveButton}}" />""",
+            locSource, "tx:LocSource=\"local:OtherStrings\""));
+    }
+
+    [Fact]
+    public void TX0242_checks_ignorable_namespaces_used_by_the_copied_entry()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />");
+        const string declarations = "xmlns:d=\"http://schemas.microsoft.com/expression/blend/2008\" " +
+            "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"";
+        const string ignore = " mc:Ignorable=\"d\"";
+        const string preview = """<TextBlock x:Key="Title" d:Text="Design" />""";
+        WpfBindingMigrationQuickFix? Offer(string entry, string source, string target) =>
+            WpfBindingMigrationService.FindThemeParityFix(ThemeFile("Dark.xaml", "", declarations + target),
+                new[] { ThemeFile("Light.xaml", entry, declarations + source) }, fixture.Compilation, new TextSpan(1, 0),
+                fixture.Options, TestContext.Current.CancellationToken);
+
+        Assert.Null(Offer(preview, ignore, ""));
+        Assert.NotNull(Offer(preview, ignore, ignore));
+        Assert.NotNull(Offer(preview, ignore,
+            " xmlns:design=\"http://schemas.microsoft.com/expression/blend/2008\" mc:Ignorable=\"design\""));
+        Assert.NotNull(Offer("""<TextBlock x:Key="Title" Text="Runtime" />""", ignore, ""));
+    }
+
+    [Fact]
+    public void TX0242_preserves_inherited_binding_defaults_for_copied_templates()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />");
+        const string template = """
+            <DataTemplate x:Key="Row" DataType="{x:Type local:Model}">
+                <TextBlock Text="{tx:Bind Name}" />
+            </DataTemplate>
+            """;
+        const string mode = "tx:Scope.DefaultBindMode=\"OneTime\"";
+        const string trigger = "tx:Scope.DefaultUpdateSourceTrigger=\"LostFocus\"";
+        WpfBindingMigrationQuickFix? Offer(string entry, string source, string target) =>
+            WpfBindingMigrationService.FindThemeParityFix(ThemeFile("Dark.xaml", "", target),
+                new[] { ThemeFile("Light.xaml", entry, source) }, fixture.Compilation, new TextSpan(1, 0),
+                fixture.Options, TestContext.Current.CancellationToken);
+
+        Assert.Null(Offer(template, mode, ""));
+        Assert.Null(Offer(template, "", trigger));
+        Assert.NotNull(Offer(template, mode, mode));
+        Assert.NotNull(Offer("""<SolidColorBrush x:Key="Accent" Color="Red" />""", mode, ""));
+    }
+
+    [Fact]
+    public void TX0242_does_not_retarget_relative_uris_or_code_behind_handlers()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public partial class Light : System.Windows.ResourceDictionary
+                {
+                    private void Handle(object sender, System.Windows.RoutedEventArgs args) { }
+                }
+            }
+            """);
+        WpfBindingMigrationQuickFix? Offer(string entry, string target = "Dark/Dark.xaml", bool classBacked = false) =>
+            WpfBindingMigrationService.FindThemeParityFix(ThemeFile(target, ""),
+                new[] { ThemeFile("Light/Light.xaml", entry, classBacked ? "x:Class=\"NativePrepareFixture.Light\"" : "") },
+                fixture.Compilation, new TextSpan(1, 0), fixture.Options, TestContext.Current.CancellationToken);
+
+        const string relative = """<ResourceDictionary x:Key="Parts" Source="Parts/Colors.xaml" />""";
+        Assert.Null(Offer(relative));
+        Assert.NotNull(Offer(relative, "Light/Dark.xaml"));
+        Assert.NotNull(Offer("""<ResourceDictionary x:Key="Parts" Source="/Parts/Colors.xaml" />"""));
+        Assert.Null(Offer("""<BitmapImage x:Key="Image" UriSource="media/icon.png" />"""));
+        Assert.Null(Offer("""<Image x:Key="Image" Source="media/icon.png" />"""));
+        Assert.Null(Offer("""<Image x:Key="Image"><Image.Source>media/icon.png</Image.Source></Image>"""));
+        Assert.Null(Offer("""<Button x:Key="Action" Click="Handle" />""", classBacked: true));
+        Assert.Null(Offer("""<Grid x:Key="Panel" Button.Click="Handle" />""", classBacked: true));
+        Assert.Null(Offer("""
+            <Style x:Key="Action" TargetType="Button">
+                <EventSetter Event="Click" Handler="Handle" />
+            </Style>
+            """, classBacked: true));
+        Assert.NotNull(Offer("""<SolidColorBrush x:Key="Accent" Color="Red" />""", classBacked: true));
+    }
+
     [Fact]
     public void Suppresses_TX0242_insert_fix_for_incompatible_types_and_undeclared_prefixes()
     {

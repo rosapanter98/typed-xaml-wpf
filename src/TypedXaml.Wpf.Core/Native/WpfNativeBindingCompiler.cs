@@ -168,12 +168,12 @@ public sealed class WpfNativeBindingCompiler
     }
 
     internal static ImmutableArray<WpfNativeLocalizationCorrection> FindLocalizationCorrections(XamlFileInput input, Compilation compilation,
-        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions)
+        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions, bool implicitProperties)
     {
         var corrections = ImmutableArray.CreateBuilder<WpfNativeLocalizationCorrection>();
         CollectPathMembers(input, compilation, options, namespaceOnly,
             new WpfNativePathQuery { LocalizationCorrections = corrections },
-            cancellationToken, implicitProperties: false, implicitExtensions: implicitExtensions);
+            cancellationToken, implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
         return corrections.ToImmutable();
     }
 
@@ -420,7 +420,8 @@ public sealed class WpfNativeBindingCompiler
         var nativeMarkup = new WpfNativeMarkupRewriter(capture.Document.Root, settings.GlobalXmlnsPrefixes.Keys)
         {
             IsDesignerPreview = CompactPreviewLine is not null,
-            DirectBindings = planDirect && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null && !preferStockBindings,
+            DirectBindings = planDirect && pathQuery?.SupportsEditor36 != false && !namespaceOnly &&
+                document.IsClassBacked && CompactPreviewLine is null && !preferStockBindings,
             ImplicitProperties = aliases,
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources, resourceConstants)
             {
@@ -433,12 +434,10 @@ public sealed class WpfNativeBindingCompiler
         var boundScopeTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
         directPlanner = planDirect && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null &&
             !preferStockBindings
-            ? new WpfNativeDirectBindingPlanner(capture.Document.Root, pathQuery?.DirectTwoWayBindings ?? DirectTwoWayBindings)
+            ? new WpfNativeDirectBindingPlanner(capture.Document.Root, pathQuery?.DirectTwoWayBindings ?? DirectTwoWayBindings,
+                collectDataTriggers: pathQuery?.SupportsEditor36 != false)
             : null;
-        var directDataTriggers = planDirect && !namespaceOnly && document.IsClassBacked &&
-            CompactPreviewLine is null && !preferStockBindings
-            ? new WpfNativeDirectDataTriggers(capture.Document.Root)
-            : null;
+        var directDataTriggers = directPlanner?.DataTriggers;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, localization, owningViewBindings, declarativeTriggers, stateMatches,
             boundScopeTypes, recordMarkupArgument, details, compactStyles, implicitProperties, directPlanner, flow, directDataTriggers);
@@ -513,13 +512,16 @@ public sealed class WpfNativeBindingCompiler
         var ordered = CompactPreviewLine is not null ? ImmutableArray<ResolvedPropertyAssignment>.Empty :
             bindings.OrderBy(binding => binding.Line).ThenBy(binding => binding.Column).ToImmutableArray();
         var xml = capture.Document;
-        // Direct-only plans have already captured their targets. Only the remaining
-        // rewrites and the Designer preview need an index of authored attributes.
-        var attributes = bindings.Count == 0 && nativeValues.Count == 0
-            ? null
+        // Bindings and localization can share the index of original attributes.
+        // Control flow can synthesize attributes with their own source locations.
+        var attributes = flow is null || bindings.Count == 0 && nativeValues.Count == 0
+            ? nativeMarkup.AttributeIndex
             : xml.Root!.DescendantsAndSelf().Attributes()
                 .Where(attribute => !attribute.IsNamespaceDeclaration)
                 .GroupBy(attribute => Location(attribute)).ToDictionary(group => group.Key, group => group.ToArray());
+        XAttribute? FindAttribute((int Line, int Column) key) =>
+            attributes.TryGetValue(key, out var matches) && matches.Length == 1 && matches[0].Document == xml
+                ? matches[0] : null;
         var identity = Identity(document);
         var extensionName = "__WXSG_Binding_" + identity;
         var factoryName = "__WXSG_CreateNativeBinding_" + identity;
@@ -533,13 +535,13 @@ public sealed class WpfNativeBindingCompiler
         foreach (var binding in ordered)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (attributes is null || !attributes.TryGetValue((binding.Line, binding.Column), out var matches) || matches.Length != 1)
+            if (FindAttribute((binding.Line, binding.Column)) is not { } authored)
             {
                 Report(diagnostics, input, binding.Line, binding.Column,
                     "Cannot identify exactly one original XAML attribute for this compiled binding.");
                 continue;
             }
-            if (matches[0].Parent is { } element && IsCompiledBindingObject(element.Name) &&
+            if (authored.Parent is { } element && IsCompiledBindingObject(element.Name) &&
                 (element.HasElements ||
                  element.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value)) ||
                  element.Attributes().Any(attribute => !attribute.IsNamespaceDeclaration &&
@@ -555,7 +557,7 @@ public sealed class WpfNativeBindingCompiler
                     "Cannot lower the compiled binding to a native WPF binding object.");
                 continue;
             }
-            var target = nativeMarkup.BindingTarget(binding, matches[0]);
+            var target = nativeMarkup.BindingTarget(binding, authored);
             if (nativeStockBindings is not null && nativeStockBindings.TryGetValue((binding.Line, binding.Column), out var stockMarkup) &&
                 target.Name.Namespace == XNamespace.None && target.Parent is { } targetElement &&
                 !IsCompiledBindingObject(targetElement.Name) && targetElement.GetDefaultNamespace() == WpfXmlNamespaces.Presentation)
@@ -605,8 +607,7 @@ public sealed class WpfNativeBindingCompiler
             var previewParser = new MarkupExpressionParser();
             foreach (var binding in bindings)
             {
-                if (attributes is null || !attributes.TryGetValue((binding.Line, binding.Column), out var matches) || matches.Length != 1 ||
-                    matches[0] is not { Parent: { } owner } attribute ||
+                if (FindAttribute((binding.Line, binding.Column)) is not { Parent: { } owner } attribute ||
                     !previewParser.TryParseMarkupExtension(attribute.Value, out var markup) ||
                     !WpfMarkupExtensionSemantics.IsImplicitExtension(markup.Name, owner.GetDefaultNamespace().NamespaceName, compilation))
                     continue;
@@ -622,13 +623,13 @@ public sealed class WpfNativeBindingCompiler
 
         foreach (var rewrite in nativeValues)
         {
-            if (attributes is null || !attributes.TryGetValue(rewrite.Key, out var matches) || matches.Length != 1)
+            if (FindAttribute(rewrite.Key) is not { } attribute)
             {
                 Report(diagnostics, input, rewrite.Key.Line, rewrite.Key.Column,
                     "Cannot identify exactly one original XAML attribute for this native markup value.");
                 continue;
             }
-            matches[0].Value = rewrite.Value;
+            attribute.Value = rewrite.Value;
         }
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         if (stockTargets is not null)
@@ -673,7 +674,7 @@ public sealed class WpfNativeBindingCompiler
         }
 
         spacing?.Apply();
-        localization?.Apply(prefix, CompactPreviewLine is not null);
+        localization?.Apply(prefix, CompactPreviewLine is not null, flow is null ? attributes : null);
         nativeMarkup.ApplyPropertyAttributeNames();
         inlineStates?.Apply();
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
@@ -1308,6 +1309,8 @@ public sealed class WpfNativeBindingCompiler
             var ownStyleScope = sourceStyleScope;
             var childInDataTemplate = (inDataTemplate || isDataTemplate) && !isControlTemplate &&
                 sourceStyleScope is null;
+            if (inDataTemplate && !inTemplate && sourceStyleScope is null)
+                directDataTriggers?.ObserveTarget(node, scope.Type, context);
             if (sourceStyleScope is not null) styleScope = sourceStyleScope;
             else if (deferredScope) styleScope = null;
             var itemsSourceType = WpfNativeItemsSourceType.Infer(node, scope.Type, context, out var itemsSourceCapture, out var collectionType);
@@ -1743,7 +1746,11 @@ public sealed class WpfNativeBindingCompiler
                         ownStyleScope.HasOwnSourceContract || inlineTemplateStyle ? valueContext.DataType : null);
                 else if (WpfNativeMarkupRewriter.IsCanonicalProperty(property.PropertyName, property.XmlNamespace,
                              node.XmlNamespace, scope.Type, valueContext, "System.Windows", "DataTemplate", "Triggers"))
+                {
                     directTriggerScope = new TriggerBindingScope("DataTrigger", valueContext.DataType);
+                    if (isDataTemplate)
+                        directDataTriggers?.TryCollectTemplate(node, property, valueContext);
+                }
                 else if (WpfNativeMarkupRewriter.IsCanonicalProperty(property.PropertyName, property.XmlNamespace,
                              node.XmlNamespace, scope.Type, valueContext, "System.Windows.Controls", "ControlTemplate", "Triggers"))
                     directTriggerScope = new TriggerBindingScope("DataTrigger",

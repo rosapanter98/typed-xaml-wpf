@@ -413,6 +413,16 @@ public sealed class NativeMatchFlowTests
         </wx:Match>
         """, "incompatible")]
     [InlineData("""
+        <wx:Match Value="{wx:Bind CurrentPage, StringFormat='{}{0}'}">
+            <wx:When Type="local:UnrelatedSealedVm"><TextBlock /></wx:When>
+        </wx:Match>
+        """, "incompatible")]
+    [InlineData("""
+        <wx:Match Value="{wx:Bind CurrentPage, Converter={x:Null}}">
+            <wx:When Type="local:UnrelatedSealedVm"><TextBlock /></wx:When>
+        </wx:Match>
+        """, "incompatible")]
+    [InlineData("""
         <wx:Match Value="{wx:Bind SealedPage}">
             <wx:When Type="local:OrdersVm"><TextBlock /></wx:When>
         </wx:Match>
@@ -476,6 +486,145 @@ public sealed class NativeMatchFlowTests
     }
 
     [Fact]
+    public void Converter_can_change_match_type_but_not_branch_ordering()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Match Value="{wx:Bind CurrentPage, Converter={StaticResource PageConverter}}">
+                <wx:When Type="local:UnrelatedSealedVm"><TextBlock Text="{wx:Bind Info, Mode=OneTime}" /></wx:When>
+            </wx:Match>
+            """, dataType: "local:ShellVm", extraSource: HierarchySource);
+        fixture.AssertSuccess(2);
+
+        var shadowed = NativeTestSchema.Prepare("""
+            <wx:Match Value="{wx:Bind CurrentPage, Converter={StaticResource PageConverter}}">
+                <wx:When Type="local:IPage"><TextBlock /></wx:When>
+                <wx:When Type="local:OrdersVm"><TextBlock /></wx:When>
+            </wx:Match>
+            """, dataType: "local:ShellVm", extraSource: HierarchySource);
+        shadowed.AssertFailure("TX0218");
+        Assert.Contains(shadowed.Result.Diagnostics, d => d.Id == "TX0218" && d.Message.Contains("Unreachable"));
+    }
+
+    [Fact]
+    public void Match_accepts_sealed_collections_implementing_exact_or_covariant_interfaces()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Match x:Name="Host" Value="{wx:Bind Pages, Mode=OneTime}">
+                <wx:When Type="local:AllPages"><TextBlock Text="Any page" /></wx:When>
+                <wx:When Type="local:OrderPages"><TextBlock Text="Orders" /></wx:When>
+            </wx:Match>
+            """, dataType: "local:LibraryVm", extraSource: HierarchySource + """
+                namespace NativePrepareFixture
+                {
+                    public sealed class AllPages : System.Collections.Generic.List<IPage> { }
+                    public sealed class OrderPages : System.Collections.Generic.List<OrdersVm> { }
+                    public sealed class LibraryVm
+                    {
+                        public System.Collections.Generic.IEnumerable<IPage> Pages { get; } = new OrderPages();
+                    }
+                }
+                """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            view.DataContext = Create(asm, "NativePrepareFixture.LibraryVm");
+            FlushDispatcher();
+            var host = (ContentControl)view.FindName("Host");
+            Assert.Equal("Orders", Assert.IsType<TextBlock>(host.Content).Text);
+        });
+    }
+
+    [Theory]
+    [InlineData("sys:Void", "System.Void")]
+    [InlineData("local:Open`1+Nested", "closed type")]
+    [InlineData("local:LibraryVm+Hidden", "inaccessible")]
+    public void Match_rejects_types_that_cannot_be_tested_by_the_generated_helper(string target, string reason)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <wx:Match Value="{wx:Bind Value, Mode=OneTime}">
+                <wx:When Type="{{target}}"><TextBlock /></wx:When>
+            </wx:Match>
+            """, dataType: "local:LibraryVm", declarations: """xmlns:sys="clr-namespace:System;assembly=mscorlib" """,
+            extraSource: """
+                namespace NativePrepareFixture
+                {
+                    public class LibraryVm
+                    {
+                        private class Hidden { }
+                        public object Value => new Hidden();
+                    }
+                    public class Open<T> { public struct Nested { } }
+                }
+                """);
+        fixture.AssertFailure("TX0218");
+        Assert.Contains(fixture.Result.Diagnostics, item => item.Id == "TX0218" && item.Message.Contains(reason));
+    }
+
+    [Theory]
+    [InlineData("Number", "sys:Int64")]
+    [InlineData("Converted", "local:Other")]
+    [InlineData("Pages", "local:TextPages")]
+    [InlineData("Pages", "local:ValuePages")]
+    public void Match_cannot_change_the_boxed_value_or_apply_variance_to_structs(string property, string target)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <wx:Match Value="{wx:Bind {{property}}, Mode=OneTime}">
+                <wx:When Type="{{target}}"><TextBlock /></wx:When>
+            </wx:Match>
+            """, dataType: "local:LibraryVm", declarations: """xmlns:sys="clr-namespace:System;assembly=mscorlib" """,
+            extraSource: """
+                namespace NativePrepareFixture
+                {
+                    public interface IPage { }
+                    public struct ValuePage : IPage { }
+                    public sealed class ValuePages : System.Collections.Generic.List<ValuePage> { }
+                    public sealed class TextPages : System.Collections.Generic.List<string> { }
+                    public sealed class Other { }
+                    public sealed class LibraryVm
+                    {
+                        public int Number => 42;
+                        public LibraryVm Converted => this;
+                        public static implicit operator Other(LibraryVm _) => new Other();
+                        public System.Collections.Generic.IEnumerable<IPage> Pages => System.Array.Empty<IPage>();
+                    }
+                }
+                """);
+        fixture.AssertFailure("TX0218");
+        Assert.Contains(fixture.Result.Diagnostics, item => item.Id == "TX0218" && item.Message.Contains("incompatible"));
+    }
+
+    [Fact]
+    public void Generic_match_uses_all_type_parameter_constraints()
+    {
+        var compilation = NativeTestSchema.Prepare("<TextBlock />", extraSource: HierarchySource + """
+            namespace NativePrepareFixture
+            {
+                public class Selection<TAny, TPage, TSpecial, TStruct, TClass>
+                    where TPage : PageBase
+                    where TSpecial : TPage, ISpecial
+                    where TStruct : struct
+                    where TClass : class { }
+            }
+            """).Compilation;
+        var parameters = compilation.GetTypeByMetadataName("NativePrepareFixture.Selection`5")!.TypeParameters;
+        var orders = compilation.GetTypeByMetadataName("NativePrepareFixture.OrdersVm")!;
+        var sealedPage = compilation.GetTypeByMetadataName("NativePrepareFixture.SealedPage")!;
+        var unrelated = compilation.GetTypeByMetadataName("NativePrepareFixture.UnrelatedSealedVm")!;
+        var number = compilation.GetSpecialType(SpecialType.System_Int32);
+        Assert.True(WpfNativeControlFlow.CanEverMatch(compilation, parameters[0], unrelated));
+        Assert.True(WpfNativeControlFlow.CanEverMatch(compilation, parameters[1], orders));
+        Assert.False(WpfNativeControlFlow.CanEverMatch(compilation, parameters[1], unrelated));
+        Assert.True(WpfNativeControlFlow.CanEverMatch(compilation, parameters[2], orders));
+        Assert.False(WpfNativeControlFlow.CanEverMatch(compilation, parameters[2], sealedPage));
+        Assert.True(WpfNativeControlFlow.CanEverMatch(compilation, parameters[3], number));
+        Assert.True(WpfNativeControlFlow.CanEverMatch(compilation, parameters[3], compilation.GetSpecialType(SpecialType.System_ValueType)));
+        Assert.True(WpfNativeControlFlow.CanEverMatch(compilation, parameters[3], compilation.GetSpecialType(SpecialType.System_Enum)));
+        Assert.False(WpfNativeControlFlow.CanEverMatch(compilation, parameters[3], orders));
+        Assert.False(WpfNativeControlFlow.CanEverMatch(compilation, parameters[4], number));
+    }
+
+    [Fact]
     public void Binding_to_wrong_subtype_member_inside_When_reports_TX0215()
     {
         var fixture = NativeTestSchema.Prepare("""
@@ -502,6 +651,25 @@ public sealed class NativeMatchFlowTests
             </wx:Match>
             """, dataType: "local:ShellVm", extraSource: HierarchySource, implicitExtensions: true);
         fixture.AssertFailure("TX0215");
+    }
+
+    [Fact]
+    public void Design_time_exposes_only_the_named_match_host()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Match x:Name="PageHost" Value="{wx:Bind CurrentPage}">
+                <wx:When Type="local:OrdersVm"><TextBlock x:Name="OrdersTitle" /></wx:When>
+                <wx:Default><Border x:Name="EmptyPage" /></wx:Default>
+            </wx:Match>
+            """, dataType: "local:ShellVm", extraSource: HierarchySource);
+        fixture.AssertSuccess(1);
+        var design = new WpfNativeDesignTimeCompiler().Prepare(fixture.Input, fixture.Compilation,
+            fixture.Options, TestContext.Current.CancellationToken);
+        Assert.True(design.Success, string.Join(Environment.NewLine, design.Diagnostics));
+        Assert.Contains("global::System.Windows.Controls.ContentControl", design.GeneratedSource);
+        Assert.Contains("PageHost", design.GeneratedSource);
+        Assert.DoesNotContain("OrdersTitle", design.GeneratedSource);
+        Assert.DoesNotContain("EmptyPage", design.GeneratedSource);
     }
 
     [Fact]

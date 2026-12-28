@@ -63,7 +63,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             token.ThrowIfCancellationRequested();
             var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
             var inlineState = attributeName && IsInlineStateAttribute(text, caret);
-            var typedSyntax = attributeName && IsTypedSyntaxContext(text, caret);
+            var editor36 = XamlBindingQuickFixProvider.SupportsEditor36(project);
+            var typedSyntax = editor36 && attributeName && WpfTypedXamlSyntaxCompletion.MayBeSyntaxCompletion(text, caret);
             if (attributeName && !implicitProperties && !IsStyleTag(text, caret) && !inlineState &&
                 !typedSyntax && TagAt(text, caret) != "Column") return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
@@ -127,7 +128,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
                 caret, token, implicitProperties, attributeName, implicitExtensions,
-                supportsGrid35: XamlFormProperties.SupportsGrid35(project));
+                supportsGrid35: XamlFormProperties.SupportsGrid35(project), supportsEditor36: editor36);
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.
             if (attributeName && !IsStyleTag(text, caret) && !inlineState && !typedSyntax)
@@ -206,6 +207,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
 
     internal static bool CanTrigger(string head, bool typedCharacter, string? attribute = null)
     {
+        if (head.StartsWith("}", StringComparison.Ordinal)) return false; // {} escapes the entire attribute.
         var end = 0;
         while (end < head.Length && !char.IsWhiteSpace(head[end])) end++;
         if (end == 0) return false;
@@ -233,14 +235,13 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         {
             if (attribute is not null && !attribute.EndsWith("=", StringComparison.Ordinal)) return false;
             if (!typedCharacter) return true;
-            var trimmed = head.TrimEnd();
-            if (trimmed.Length == end || trimmed.EndsWith("Key=", StringComparison.Ordinal)) return true;
-            if (trimmed.Length > end && trimmed[trimmed.Length - 1] is '\'' or '"')
-            {
-                var beforeQuote = trimmed.Substring(0, trimmed.Length - 1).TrimEnd();
-                return beforeQuote.Length == end || beforeQuote.EndsWith("Key=", StringComparison.Ordinal);
-            }
-            return false;
+            // The outer attribute can use the same delimiter as the key.
+            // Start completion when the closing semicolon finishes its entity.
+            var arg = System.Net.WebUtility.HtmlDecode(head.Substring(end)).Trim();
+            if (arg.Length > 0 && arg[arg.Length - 1] is '\'' or '"')
+                arg = arg.Substring(0, arg.Length - 1).TrimEnd();
+            return arg.Length == 0 || arg.EndsWith("=", StringComparison.Ordinal) &&
+                arg.Substring(0, arg.Length - 1).TrimEnd() == "Key";
         }
         if (kind is "Expression" or "Visible" or "Not" or "Error" or "Async" or "TemplateBind" or "=")
         {
@@ -261,16 +262,6 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     private static bool IsStyleTag(string text, int caret) =>
         TagAt(text, caret) is "Style" or "Template" or "When" or "Set";
 
-    private static bool IsTypedSyntaxContext(string text, int caret)
-    {
-        if (caret <= 0 || caret > text.Length) return false;
-        var lt = text.LastIndexOf('<', caret - 1, Math.Min(65536, caret));
-        if (lt < 0) return false;
-        var tag = text.Substring(lt + 1, caret - lt - 1);
-        if (IsPrefixedSyntaxToken(tag, out _)) return true;
-        return TagAt(text, caret) is "Match" or "Switch" or "Case" or "Default";
-    }
-
     private static bool IsPrefixedSyntaxToken(string tag, out bool endsWithColon)
     {
         endsWithColon = false;
@@ -282,8 +273,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         var token = tag.Substring(wordStart);
         var colon = token.IndexOf(':');
         if (colon <= 0) return false;
-        // Reject multiple colons or prefixes containing dots.
-        if (token.IndexOf(':', colon + 1) >= 0 || token.IndexOf('.', 0, colon) >= 0) return false;
+        // Dots are valid in XML aliases. A second colon never belongs to a QName.
+        if (token.IndexOf(':', colon + 1) >= 0 || token.StartsWith("xmlns:", StringComparison.Ordinal)) return false;
         endsWithColon = colon == token.Length - 1;
         return true;
     }
@@ -573,7 +564,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var position = view.Caret.Position.BufferPosition;
                 if (position.Position == 0) return hr;
                 var character = position.Snapshot[position.Position - 1];
-                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ' or '_' or ':') &&
+                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ' or '_' or ':' or ';') &&
                     !(continuing && (char.IsLetterOrDigit(character) || character == '@')))
                     return hr;
             }
@@ -645,7 +636,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                     {
                         descriptions = TagAt(text, caret.Position) == "Column"
                             ? XamlFormProperties.ColumnDescriptions(contexts)
-                            : IsTypedSyntaxContext(text, caret.Position)
+                            : WpfTypedXamlSyntaxCompletion.MayBeSyntaxCompletion(text, caret.Position)
                                 ? WpfTypedXamlSyntaxCompletion.DescribeMember
                                 : null;
                     }

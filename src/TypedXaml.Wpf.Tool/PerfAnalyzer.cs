@@ -41,7 +41,7 @@ internal static partial class PerfAnalyzer
     internal static readonly PerfRule Perf001 = new("PERF001", PerfSeverity.High, "Unvirtualized list/grid");
     internal static readonly PerfRule Perf002 = new("PERF002", PerfSeverity.High, "DataTrigger inside DataTemplate");
     internal static readonly PerfRule Perf003 = new("PERF003", PerfSeverity.Medium, "DynamicResource inside DataTemplate");
-    internal static readonly PerfRule Perf004 = new("PERF004", PerfSeverity.Medium, "MultiBinding or IValueConverter inside DataTemplate");
+    internal static readonly PerfRule Perf004 = new("PERF004", PerfSeverity.Medium, "MultiBinding, PriorityBinding or IValueConverter inside DataTemplate");
     internal static readonly PerfRule Perf005 = new("PERF005", PerfSeverity.Info, "Uncompiled Binding inside DataTemplate");
 
     private static readonly PerfRule[] AllRules = [Perf001, Perf002, Perf003, Perf004, Perf005];
@@ -50,6 +50,9 @@ internal static partial class PerfAnalyzer
     {
         "ListBox", "ListView", "DataGrid", "ItemsControl"
     };
+
+    private static readonly string[] VirtualizationFlags =
+        ["ScrollViewer.CanContentScroll", "EnableRowVirtualization", "VirtualizingPanel.IsVirtualizing"];
 
     private static readonly HashSet<string> NonVirtualizingPanelNames = new(StringComparer.Ordinal)
     {
@@ -234,41 +237,323 @@ internal static partial class PerfAnalyzer
     internal static IReadOnlyList<PerfFinding> AnalyzeXaml(string xaml, string filePath, string projectPath = "")
     {
         var document = XDocument.Parse(xaml, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
+        const string design = "http://schemas.microsoft.com/expression/blend/2008";
+        if (xaml.Contains(design, StringComparison.Ordinal))
+        {
+            document.Descendants().Where(e => e.Name.NamespaceName == design).Remove();
+            document.Descendants().Attributes().Where(a => a.Name.NamespaceName == design).Remove();
+        }
         if (document.Root is null) return [];
 
-        var itemsPanelTemplates = CollectItemsPanelTemplates(document.Root);
         var findings = new List<PerfFinding>();
-        VisitElement(document.Root, insideDataTemplate: false, itemsPanelTemplates, filePath, projectPath, findings);
+        VisitElement(document.Root, insideDataTemplate: false, new PanelResources(), filePath, projectPath, findings);
         return findings;
     }
 
-    private static Dictionary<string, XElement> CollectItemsPanelTemplates(XElement root)
+    private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+    private static readonly XNamespace Presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+    private static readonly XNamespace TypedXamlNamespace = "urn:typed-xaml";
+
+    // Standalone snippets may omit xmlns. An explicitly different namespace is not WPF.
+    private static bool IsWpf(XNamespace? ns) => ns == Presentation || ns == XNamespace.None;
+
+    private static string? WpfName(XElement? element) =>
+        element is not null && IsWpf(element.Name.Namespace) ? element.Name.LocalName : null;
+
+    private static string? ExtensionName(XElement owner, MarkupExtensionNode node)
     {
-        var map = new Dictionary<string, XElement>(StringComparer.Ordinal);
-        foreach (var element in root.DescendantsAndSelf())
-        {
-            if (element.Name.LocalName != "ItemsPanelTemplate") continue;
-            var key = element.Attributes()
-                .FirstOrDefault(a => a.Name.LocalName == "Key")?.Value;
-            if (!string.IsNullOrWhiteSpace(key) && !map.ContainsKey(key))
-                map[key] = element;
-        }
-        return map;
+        var colon = node.Name.IndexOf(':');
+        var ns = colon < 0 ? owner.GetDefaultNamespace() :
+            colon > 0 ? owner.GetNamespaceOfPrefix(node.Name[..colon]) : null;
+        return IsWpf(ns) || ns == TypedXamlNamespace && node.LocalName is "Bind" or "BindExtension" or "Resource"
+            ? node.LocalName : null;
     }
+
+    private static bool IsNullExtension(XElement owner, string? value) =>
+        value is not null && ParseMarkupExtension(value) is { LocalName: "Null" } nil && IsXamlName(owner, nil.Name);
+
+    private static bool IsXamlName(XElement owner, string name)
+    {
+        var colon = name.IndexOf(':');
+        return colon > 0 && owner.GetNamespaceOfPrefix(name[..colon]) == Xaml;
+    }
+
+    private readonly record struct ResourceKey(string Name, XNamespace? TypeNamespace = null)
+    {
+        public override string ToString() => TypeNamespace is null ? Name : $"{{x:Type {Name}}}";
+
+        public static ResourceKey? Read(XElement owner, string? token, bool type = false)
+        {
+            if (string.IsNullOrEmpty(token)) return null;
+            if (token.StartsWith("{}", StringComparison.Ordinal)) token = token[2..];
+            else if (token.StartsWith('{'))
+            {
+                var node = ParseMarkupExtension(token);
+                if (node?.LocalName is not ("Type" or "TypeExtension") || !IsXamlName(owner, node.Name))
+                    return null;
+                token = node.Arguments.FirstOrDefault(a => a.Name is null or "TypeName")?.RawValue.Trim('\'', '"');
+                if (string.IsNullOrEmpty(token)) return null;
+                type = true;
+            }
+            if (!type) return new ResourceKey(token);
+            var colon = token.IndexOf(':');
+            if (colon < 0) return new ResourceKey(token, owner.GetDefaultNamespace());
+            return colon > 0 && owner.GetNamespaceOfPrefix(token[..colon]) is { } ns
+                ? new ResourceKey(token[(colon + 1)..], ns)
+                : null;
+        }
+    }
+
+    private readonly record struct ResourceMatch(XElement? Entry, bool Unknown = false);
+
+    private sealed class ResourceScope
+    {
+        private readonly ResourceScope? _parent;
+        private readonly XElement? _externalSource;
+        private readonly Dictionary<ResourceKey, XElement> _entries = [];
+
+        private ResourceScope(XElement dictionary, ResourceScope? outer)
+        {
+            // Keep each merge separate. A later declaration can be invisible at a static use site.
+            foreach (var merged in dictionary.Elements().Where(e => WpfName(e) == "ResourceDictionary.MergedDictionaries").Elements())
+                outer = new ResourceScope(merged, outer);
+            _parent = outer;
+            if (dictionary.Attribute("Source") is not null) _externalSource = dictionary;
+            foreach (var entry in dictionary.Elements())
+            {
+                var key = entry.Attribute(Xaml + "Key") is { } explicitKey
+                    ? ResourceKey.Read(entry, explicitKey.Value)
+                    : WpfName(entry) == "Style"
+                        ? ResourceKey.Read(entry, (string?)entry.Attribute("TargetType"), type: true)
+                        : null;
+                if (key is { } id) _entries[id] = entry;
+            }
+        }
+
+        public static ResourceScope? Enter(XElement element, ResourceScope? outer)
+        {
+            if (!element.HasElements) return outer;
+            var resources = WpfName(element) == "ResourceDictionary"
+                ? element
+                : element.Elements().FirstOrDefault(e => IsWpf(e.Name.Namespace) && e.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal));
+            if (resources is null) return outer;
+            if (resources.Elements().FirstOrDefault() is { } dictionary && WpfName(dictionary) == "ResourceDictionary" &&
+                dictionary.Attribute(Xaml + "Key") is null)
+                resources = dictionary;
+            return new ResourceScope(resources, outer);
+        }
+
+        public ResourceMatch Find(ResourceKey key, XElement use, bool isDynamic)
+        {
+            for (ResourceScope? scope = this; scope is not null; scope = scope._parent)
+            {
+                if (scope._entries.TryGetValue(key, out var entry) && Visible(entry))
+                    return new ResourceMatch(entry);
+                if (scope._externalSource is { } source && Visible(source))
+                    return new ResourceMatch(null, Unknown: true);
+            }
+            return default;
+
+            bool Visible(XElement entry) => isDynamic || XNode.CompareDocumentOrder(entry, use) < 0;
+        }
+    }
+
+    private sealed class PanelResources
+    {
+        private readonly Dictionary<(XElement Owner, bool WithStyles), ResourceScope?> _scopes = [];
+        private readonly Dictionary<XElement, Dictionary<string, PanelSetting>> _styleSettings = [];
+
+        private ResourceScope? ScopeFor(XElement owner, bool withStyles)
+        {
+            if (_scopes.TryGetValue((owner, withStyles), out var cached)) return cached;
+            var outer = owner.Parent is null ? null : ScopeFor(owner.Parent, withStyles);
+            if (withStyles && !owner.Name.LocalName.Contains('.'))
+            {
+                // Dynamic lookup prefers local resources, then the applied style and its base styles,
+                // then the parent. An unresolved base can hide a key on the parent.
+                if (!TryStyleChain(owner, out var chain)) outer = null;
+                if (chain is not null)
+                    foreach (var applied in chain)
+                        outer = ResourceScope.Enter(applied, outer);
+            }
+            return _scopes[(owner, withStyles)] = ResourceScope.Enter(owner, outer);
+        }
+
+        private ResourceMatch FindResource(ResourceScope? scope, ResourceKey key, XElement use, bool isDynamic)
+        {
+            var match = scope?.Find(key, use, isDynamic) ?? default;
+            // A StaticResource alias captures its target at declaration time, even for a dynamic use.
+            while (match.Entry is { } entry && WpfName(entry) is "StaticResource" or "StaticResourceExtension" &&
+                   ResourceReference(null, entry).Key is { } alias)
+                match = ScopeFor(entry, withStyles: false)?.Find(alias, entry, isDynamic: false) ?? default;
+            return match;
+        }
+
+        public XElement? FindTemplate(ResourceKey key, XElement owner, XElement use, bool isDynamic, ResourceScope? setterScope)
+        {
+            var scope = isDynamic ? ScopeFor(owner, withStyles: true) : setterScope ?? ScopeFor(use, withStyles: false);
+            var entry = FindResource(scope, key, use, isDynamic).Entry;
+            if (entry is null || WpfName(entry) != "ItemsPanelTemplate") return null;
+            if (isDynamic && owner.Ancestors().FirstOrDefault(e =>
+                    WpfName(e) is "DataTemplate" or "HierarchicalDataTemplate") is { } template &&
+                (WpfName(template.Parent) == "ResourceDictionary" ||
+                 (template.Parent is { } parent && IsWpf(parent.Name.Namespace) &&
+                  parent.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal))) &&
+                !entry.Ancestors().Contains(template))
+                return null; // A reusable template's consumer can override a dynamic key.
+            return entry;
+        }
+
+        private bool TryStyleChain(XElement owner, out Stack<XElement>? chain)
+        {
+            chain = null;
+            if (!TryStyle(owner, "Style", out var style)) return false;
+            while (style is not null)
+            {
+                chain ??= new();
+                if (chain.Contains(style)) return false;
+                chain.Push(style);
+                if (!TryStyle(style, "BasedOn", out style)) return false;
+            }
+            return true;
+        }
+
+        private bool TryStyle(XElement owner, string property, out XElement? style)
+        {
+            var attribute = FindAttribute(owner, property);
+            var suffix = "." + property;
+            var element = owner.Elements().FirstOrDefault(e => IsWpf(e.Name.Namespace) && e.Name.LocalName.EndsWith(suffix, StringComparison.Ordinal))
+                ?.Elements().FirstOrDefault();
+            style = null;
+            if (WpfName(element) == "Style")
+            {
+                style = element;
+                return true;
+            }
+            if (attribute is null && element is null)
+            {
+                if (property == "BasedOn") return true;
+                var type = new ResourceKey(owner.Name.LocalName, owner.Name.Namespace);
+                var implicitStyle = FindResource(ScopeFor(owner, withStyles: false), type, owner, isDynamic: true);
+                style = implicitStyle.Entry;
+                return !implicitStyle.Unknown && (style is null || WpfName(style) == "Style");
+            }
+            if (element?.Name == Xaml + "Null" || IsNullExtension(owner, attribute?.Value))
+                return true;
+            var (key, isDynamic) = ResourceReference(attribute, element);
+            if (key is not { } id) return false;
+            style = FindResource(ScopeFor(owner, withStyles: false), id, element ?? owner, isDynamic).Entry;
+            return WpfName(style) == "Style";
+        }
+
+        // Resolve the style chain once for all settings. A missing key means
+        // the default applies. A present but empty setting means the value is unknown.
+        public Dictionary<string, PanelSetting> ReadSettings(XElement owner)
+        {
+            var settings = new Dictionary<string, PanelSetting>(StringComparer.Ordinal);
+            // Only the default-panel check for a plain ItemsControl needs its source.
+            var checkSource = owner.Name.LocalName == "ItemsControl";
+            foreach (var attribute in owner.Attributes())
+                if (IsWpf(attribute.Name.Namespace) && PanelProperty(attribute.Name.LocalName, checkSource) is { } name)
+                    settings[name] = new PanelSetting(attribute, null);
+            foreach (var child in owner.Elements())
+                if (PanelProperty(WpfName(child), checkSource) is { } name)
+                    settings[name] = new PanelSetting(null, child);
+
+            if (!TryStyleChain(owner, out var chain))
+            {
+                settings.TryAdd("ItemsPanel", default);
+                return settings;
+            }
+            if (chain is null) return settings;
+
+            XElement? declaringStyle = null;
+            foreach (var style in chain)
+            {
+                foreach (var (name, value) in StyleSettings(style))
+                {
+                    if (name == "ItemsSource" && !checkSource) continue;
+                    // A local expression always wins. Conditional and ambiguous setters
+                    // stay unknown even if another style supplies a constant value.
+                    if (settings.TryGetValue(name, out var previous) && previous.Setter is null) continue;
+                    settings[name] = value;
+                    if (name == "ItemsPanel") declaringStyle = style;
+                }
+            }
+            if (declaringStyle is null || settings["ItemsPanel"].Setter is null) return settings;
+
+            // A static setter sees its own style's resources, including base styles, before
+            // dictionaries around the declaration. A derived style cannot change that capture.
+            var declaration = declaringStyle.Parent is { } parent ? ScopeFor(parent, withStyles: false) : null;
+            foreach (var style in chain)
+            {
+                declaration = ResourceScope.Enter(style, declaration);
+                if (style == declaringStyle) break;
+            }
+            settings["ItemsPanel"] = settings["ItemsPanel"] with { Scope = declaration };
+            return settings;
+        }
+
+        private Dictionary<string, PanelSetting> StyleSettings(XElement style)
+        {
+            if (_styleSettings.TryGetValue(style, out var cached)) return cached;
+            var settings = new Dictionary<string, PanelSetting>(StringComparer.Ordinal);
+            foreach (var (name, setter) in PanelSetters(style))
+            {
+                settings[name] = settings.ContainsKey(name) || setter.Attribute("TargetName") is not null
+                    ? default : new PanelSetting(setter.Attribute("Value"),
+                        setter.Elements().FirstOrDefault(e => WpfName(e) == "Setter.Value"), setter);
+            }
+            foreach (var trigger in style.Elements().Where(e => WpfName(e) == "Style.Triggers").Elements())
+                foreach (var (name, _) in PanelSetters(trigger))
+                    settings[name] = default;
+            return _styleSettings[style] = settings;
+        }
+
+        private static IEnumerable<(string Name, XElement Setter)> PanelSetters(XElement block)
+        {
+            var setters = block.Elements().Where(e => WpfName(e)?.EndsWith(".Setters", StringComparison.Ordinal) == true);
+            foreach (var setter in block.Elements().Concat(setters.Elements()))
+            {
+                if (WpfName(setter) != "Setter") continue;
+                var propertyElement = setter.Element(setter.Name.Namespace + "Setter.Property");
+                var property = (setter.Attribute("Property")?.Value ?? propertyElement?.Value)?.Trim();
+                if (string.IsNullOrEmpty(property)) continue;
+                var colon = property.IndexOf(':');
+                if (colon > 0 && (propertyElement ?? setter).GetNamespaceOfPrefix(property[..colon]) == Presentation)
+                    property = property[(colon + 1)..];
+                if (PanelProperty(property) is { } name) yield return (name, setter);
+            }
+        }
+
+        private static string? PanelProperty(string? name, bool checkSource = true) => name switch
+        {
+            "ItemsSource" or "ItemsControl.ItemsSource" when checkSource => "ItemsSource",
+            "ItemsPanel" or "ItemsControl.ItemsPanel" or "ListBox.ItemsPanel"
+                or "ListView.ItemsPanel" or "DataGrid.ItemsPanel" => "ItemsPanel",
+            "EnableRowVirtualization" or "DataGrid.EnableRowVirtualization" => "EnableRowVirtualization",
+            "VirtualizingStackPanel.IsVirtualizing" or "VirtualizingPanel.IsVirtualizing" => "VirtualizingPanel.IsVirtualizing",
+            "ScrollViewer.CanContentScroll" => name,
+            _ => null
+        };
+    }
+
+    private readonly record struct PanelSetting(XAttribute? Attribute, XElement? Element, XElement? Setter = null,
+        ResourceScope? Scope = null);
 
     private static void VisitElement(
         XElement element,
         bool insideDataTemplate,
-        IReadOnlyDictionary<string, XElement> itemsPanelTemplates,
+        PanelResources resources,
         string filePath,
         string projectPath,
         List<PerfFinding> findings)
     {
-        var localName = element.Name.LocalName;
+        var localName = WpfName(element);
 
         // PERF001: Unvirtualized list/grid controls (anywhere in XAML, including inside templates).
-        if (ListControlNames.Contains(localName))
-            CheckListVirtualization(element, itemsPanelTemplates, filePath, projectPath, findings);
+        if (localName is not null && ListControlNames.Contains(localName))
+            CheckListVirtualization(element, resources, filePath, projectPath, findings);
 
         if (insideDataTemplate)
         {
@@ -283,8 +568,8 @@ internal static partial class PerfAnalyzer
                     filePath,
                     line,
                     col,
-                    $"<{localName}> inside <DataTemplate> allocates per-row BindingExpression and TriggerCondition objects on every scroll/realization.",
-                    "Replace with a direct inline {= ...} expression or direct {Bind ...} binding."));
+                    $"<{localName}> inside <DataTemplate> can create binding expressions for each realized row.",
+                    "Check the direct trigger report, or consider an inline {= ...} expression or direct {Bind ...} binding."));
             }
 
             // PERF003: <DynamicResource> element syntax inside DataTemplate.
@@ -303,7 +588,7 @@ internal static partial class PerfAnalyzer
             }
 
             // PERF004: <MultiBinding> / <PriorityBinding> element syntax inside DataTemplate.
-            if (localName is "MultiBinding" or "MultiBindingExtension" or "PriorityBinding" or "PriorityBindingExtension")
+            if (IsCompositeBinding(localName))
             {
                 var (line, col) = GetLineInfo(element);
                 findings.Add(new PerfFinding(
@@ -313,41 +598,85 @@ internal static partial class PerfAnalyzer
                     filePath,
                     line,
                     col,
-                    $"<{localName}> inside <DataTemplate> boxes values per row and creates multiple BindingExpressions on realization/scroll.",
-                    "Replace with a compiled inline {= ...} expression or direct string interpolation."));
+                    $"<{localName}> inside <DataTemplate> can create multiple BindingExpressions for each realized row.",
+                    CompositeBindingSuggestion(localName)));
             }
 
             // PERF004 / PERF005: <Binding> element syntax inside DataTemplate.
             if (localName is "Binding" or "BindingExtension")
-            {
                 CheckBindingElementInTemplate(element, filePath, projectPath, findings);
-            }
-
-            // Check attributes on elements inside DataTemplate.
-            CheckAttributesInTemplate(element, filePath, projectPath, findings);
         }
+
+        // HierarchicalDataTemplate binds its own ItemsSource on each generated tree item.
+        if (insideDataTemplate || localName == "HierarchicalDataTemplate")
+            CheckAttributesInTemplate(element, filePath, projectPath, findings);
 
         var childInsideDataTemplate = insideDataTemplate || localName is "DataTemplate" or "HierarchicalDataTemplate";
         foreach (var child in element.Elements())
-            VisitElement(child, childInsideDataTemplate, itemsPanelTemplates, filePath, projectPath, findings);
+            VisitElement(child, childInsideDataTemplate, resources, filePath, projectPath, findings);
     }
 
     private static void CheckListVirtualization(
         XElement element,
-        IReadOnlyDictionary<string, XElement> itemsPanelTemplates,
+        PanelResources resources,
         string filePath,
         string projectPath,
         List<PerfFinding> findings)
     {
         var controlName = element.Name.LocalName;
         var flaggedOnControl = false;
+        var settings = resources.ReadSettings(element);
 
-        // 1. Check ScrollViewer.CanContentScroll="False" (attribute or property element).
-        var canContentScrollAttr = FindAttribute(element, "ScrollViewer.CanContentScroll");
-        if (canContentScrollAttr is not null &&
-            string.Equals(canContentScrollAttr.Value.Trim(), "false", StringComparison.OrdinalIgnoreCase))
+        var hasPreset = element.Attributes().Any(a =>
+            (IsWpf(a.Name.Namespace) || a.Name.Namespace == TypedXamlNamespace) &&
+            a.Name.LocalName is "Virtualize" or "Items.Virtualize" &&
+            string.Equals(a.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase));
+
+        // The preset writes local values. It does not replace a panel supplied by a style.
+        if (!hasPreset)
         {
-            var (line, col) = GetLineInfo(canContentScrollAttr);
+            foreach (var flag in VirtualizationFlags)
+            {
+                if (flag == "EnableRowVirtualization" && controlName != "DataGrid") continue;
+                // DataGrid coerces IsVirtualizing from EnableRowVirtualization.
+                // Conflicting declarations can depend on property application order.
+                if (flag == "VirtualizingPanel.IsVirtualizing" && controlName == "DataGrid" &&
+                    settings.ContainsKey("EnableRowVirtualization")) continue;
+                if (!settings.TryGetValue(flag, out var value) ||
+                    !string.Equals((value.Attribute?.Value ?? value.Element?.Value)?.Trim(), "false",
+                        StringComparison.OrdinalIgnoreCase)) continue;
+                var reference = value.Setter is null ? (XObject?)value.Attribute ?? value.Element! : element;
+                var (line, col) = GetLineInfo(reference);
+                var subject = value.Setter is null ? $"<{controlName}>" : $"The style applied to <{controlName}>";
+                var name = value.Attribute?.Name.LocalName ?? value.Element?.Name.LocalName;
+                findings.Add(new PerfFinding(
+                    Perf001.Id, Perf001.Severity, projectPath, filePath, line, col,
+                    $"{subject} sets {(value.Setter is null ? name : flag)}=\"False\", which can disable UI virtualization.",
+                    $"Remove the disabling value or set {flag}=\"True\" to allow row virtualization."));
+                flaggedOnControl = true;
+                break;
+            }
+        }
+
+        if (settings.TryGetValue("ItemsPanel", out var setting))
+        {
+            var (itemsPanelAttr, itemsPanelProp, setter, setterScope) = setting;
+            if (itemsPanelAttr is null && itemsPanelProp is null) return;
+            var item = itemsPanelProp?.Elements().FirstOrDefault();
+            var (key, isDynamic) = ResourceReference(itemsPanelAttr, item);
+            var value = key is { } id
+                ? resources.FindTemplate(id, element, item ?? setter ?? element, isDynamic, setterScope)
+                : item;
+            var panel = value is not null && WpfName(value) == "ItemsPanelTemplate"
+                ? value.Elements().FirstOrDefault(e => !e.Name.LocalName.Contains('.'))
+                : value;
+            // An explicit but unresolved override (e.g. an application resource) is not the WPF default.
+            if (panel is null || WpfName(panel) is not { } panelName || !NonVirtualizingPanelNames.Contains(panelName)) return;
+
+            // Report shared setters at each affected control, since dynamic keys can vary per use.
+            var reference = key is null ? panel : (XObject?)itemsPanelAttr ?? item!;
+            var (line, col) = GetLineInfo(setter is null ? reference : element);
+            var subject = setter is null ? $"<{controlName}>" : $"The style applied to <{controlName}>";
             findings.Add(new PerfFinding(
                 Perf001.Id,
                 Perf001.Severity,
@@ -355,152 +684,43 @@ internal static partial class PerfAnalyzer
                 filePath,
                 line,
                 col,
-                $"<{controlName}> sets ScrollViewer.CanContentScroll=\"False\", which disables UI virtualization and realizes all items eagerly.",
-                "Remove ScrollViewer.CanContentScroll=\"False\" (or set ScrollViewer.CanContentScroll=\"True\" and Virtualize=\"True\")."));
-            flaggedOnControl = true;
-        }
-        else
-        {
-            var canContentScrollElem = element.Elements()
-                .FirstOrDefault(e => e.Name.LocalName == "ScrollViewer.CanContentScroll");
-            if (canContentScrollElem is not null &&
-                string.Equals(canContentScrollElem.Value.Trim(), "false", StringComparison.OrdinalIgnoreCase))
-            {
-                var (line, col) = GetLineInfo(canContentScrollElem);
-                findings.Add(new PerfFinding(
-                    Perf001.Id,
-                    Perf001.Severity,
-                    projectPath,
-                    filePath,
-                    line,
-                    col,
-                    $"<{controlName}> sets ScrollViewer.CanContentScroll=\"False\", which disables UI virtualization and realizes all items eagerly.",
-                    "Remove ScrollViewer.CanContentScroll=\"False\" (or set ScrollViewer.CanContentScroll=\"True\" and Virtualize=\"True\")."));
-                flaggedOnControl = true;
-            }
+                key is null
+                    ? $"{subject} overrides ItemsPanel with non-virtualizing <{panelName}>, defeating UI virtualization."
+                    : $"{subject} uses ItemsPanel template '{key}' backed by non-virtualizing <{panelName}>.",
+                key is null
+                    ? $"Replace <{panelName}> with <VirtualizingStackPanel>."
+                    : $"Replace <{panelName}> in ItemsPanelTemplate '{key}' with <VirtualizingStackPanel>."));
+            return;
         }
 
-        // 1b. Check explicit VirtualizingPanel.IsVirtualizing="False" / VirtualizingStackPanel.IsVirtualizing="False".
-        if (!flaggedOnControl)
+        // An ItemsControl without an override defaults to a non-virtualizing StackPanel.
+        if (controlName == "ItemsControl" && !flaggedOnControl && !hasPreset)
         {
-            var isVirtualizingAttr = FindAttribute(element, "VirtualizingPanel.IsVirtualizing")
-                ?? FindAttribute(element, "VirtualizingStackPanel.IsVirtualizing");
-            if (isVirtualizingAttr is not null &&
-                string.Equals(isVirtualizingAttr.Value.Trim(), "false", StringComparison.OrdinalIgnoreCase))
-            {
-                var (line, col) = GetLineInfo(isVirtualizingAttr);
-                findings.Add(new PerfFinding(
-                    Perf001.Id,
-                    Perf001.Severity,
-                    projectPath,
-                    filePath,
-                    line,
-                    col,
-                    $"<{controlName}> explicitly disables UI virtualization with {isVirtualizingAttr.Name.LocalName}=\"False\".",
-                    "Remove IsVirtualizing=\"False\" (or set Virtualize=\"True\") so items are virtualized during scroll."));
-                flaggedOnControl = true;
-            }
-        }
+            if (!settings.TryGetValue("ItemsSource", out var source) ||
+                source.Attribute is null && source.Element is null ||
+                source.Attribute is { } a && IsNullExtension(a.Parent!, a.Value) ||
+                source.Element?.Element(Xaml + "Null") is not null) return;
 
-        // 2. Check ItemsPanel override (property element or attribute referencing an ItemsPanelTemplate).
-        var hasVirtualizingPanel = false;
-        var hasUnknownExternalPanel = false;
-        var flaggedNonVirtualizingPanel = false;
-
-        var itemsPanelProp = element.Elements().FirstOrDefault(e =>
-            e.Name.LocalName == $"{controlName}.ItemsPanel" || e.Name.LocalName == "ItemsControl.ItemsPanel");
-        if (itemsPanelProp is not null)
-        {
-            var template = itemsPanelProp.Elements().FirstOrDefault(e => e.Name.LocalName == "ItemsPanelTemplate");
-            var panelElement = template?.Elements().FirstOrDefault() ?? itemsPanelProp.Elements().FirstOrDefault();
-            if (panelElement is not null)
-            {
-                var panelName = panelElement.Name.LocalName;
-                if (NonVirtualizingPanelNames.Contains(panelName))
-                {
-                    var (line, col) = GetLineInfo(panelElement);
-                    findings.Add(new PerfFinding(
-                        Perf001.Id,
-                        Perf001.Severity,
-                        projectPath,
-                        filePath,
-                        line,
-                        col,
-                        $"<{controlName}> overrides ItemsPanel with non-virtualizing <{panelName}>, defeating UI virtualization.",
-                        $"Replace <{panelName}> with <VirtualizingStackPanel> (or use Virtualize=\"True\")."));
-                    flaggedNonVirtualizingPanel = true;
-                }
-                else if (panelName.Contains("Virtualizing", StringComparison.OrdinalIgnoreCase))
-                {
-                    hasVirtualizingPanel = true;
-                }
-            }
-        }
-        else
-        {
-            var itemsPanelAttr = FindAttribute(element, "ItemsPanel");
-            if (itemsPanelAttr is not null)
-            {
-                var key = TryExtractResourceKey(itemsPanelAttr.Value);
-                if (key is not null && itemsPanelTemplates.TryGetValue(key, out var referencedTemplate))
-                {
-                    var panelElement = referencedTemplate.Elements().FirstOrDefault();
-                    if (panelElement is not null)
-                    {
-                        var panelName = panelElement.Name.LocalName;
-                        if (NonVirtualizingPanelNames.Contains(panelName))
-                        {
-                            var (line, col) = GetLineInfo(itemsPanelAttr);
-                            findings.Add(new PerfFinding(
-                                Perf001.Id,
-                                Perf001.Severity,
-                                projectPath,
-                                filePath,
-                                line,
-                                col,
-                                $"<{controlName}> uses ItemsPanel template '{key}' backed by non-virtualizing <{panelName}>.",
-                                $"Replace <{panelName}> in ItemsPanelTemplate '{key}' with <VirtualizingStackPanel> (or use Virtualize=\"True\")."));
-                            flaggedNonVirtualizingPanel = true;
-                        }
-                        else if (panelName.Contains("Virtualizing", StringComparison.OrdinalIgnoreCase))
-                        {
-                            hasVirtualizingPanel = true;
-                        }
-                    }
-                }
-                else
-                {
-                    hasUnknownExternalPanel = true;
-                }
-            }
-        }
-
-        // 3. For <ItemsControl>, require Virtualize="True" / tx:Items.Virtualize="True" or a virtualizing ItemsPanel when ItemsSource is set.
-        if (controlName == "ItemsControl" && !flaggedOnControl && !flaggedNonVirtualizingPanel)
-        {
-            var hasItemsSource = FindAttribute(element, "ItemsSource") is not null ||
-                element.Elements().Any(e => e.Name.LocalName == "ItemsControl.ItemsSource");
-            if (!hasItemsSource) return;
-
-            var virtualizeAttr = FindAttribute(element, "Virtualize") ?? FindAttribute(element, "Items.Virtualize");
-            var hasVirtualizeTrue = virtualizeAttr is not null &&
-                string.Equals(virtualizeAttr.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
-
-            if (!hasVirtualizeTrue && !hasVirtualizingPanel && !hasUnknownExternalPanel)
-            {
-                var (line, col) = GetLineInfo(element);
-                findings.Add(new PerfFinding(
-                    Perf001.Id,
-                    Perf001.Severity,
-                    projectPath,
-                    filePath,
-                    line,
-                    col,
-                    "<ItemsControl> with ItemsSource has no VirtualizingStackPanel or Virtualize=\"True\"; WPF defaults to a non-virtualizing StackPanel.",
-                    "Add Virtualize=\"True\" (or tx:Items.Virtualize=\"True\"), set <VirtualizingStackPanel> in ItemsControl.ItemsPanel, or use <ListBox>."));
-            }
+            var (line, col) = GetLineInfo(element);
+            findings.Add(new PerfFinding(
+                Perf001.Id,
+                Perf001.Severity,
+                projectPath,
+                filePath,
+                line,
+                col,
+                "<ItemsControl> with ItemsSource defaults to a non-virtualizing StackPanel.",
+                "Use <ListBox> or supply a virtualizing ItemsPanel and a scrolling template."));
         }
     }
+
+    private static bool IsCompositeBinding([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? name) =>
+        name is "MultiBinding" or "MultiBindingExtension" or "PriorityBinding" or "PriorityBindingExtension";
+
+    private static string CompositeBindingSuggestion(string name) =>
+        name is "PriorityBinding" or "PriorityBindingExtension"
+            ? "Consider a compiled inline {= ...} expression only if it preserves source priority and asynchronous fallback behavior."
+            : "Replace with a compiled inline {= ...} expression or direct string interpolation.";
 
     private static void CheckBindingElementInTemplate(
         XElement element,
@@ -508,13 +728,13 @@ internal static partial class PerfAnalyzer
         string projectPath,
         List<PerfFinding> findings)
     {
-        var parentLocalName = element.Parent?.Name.LocalName;
-        var isInsideMultiBinding = parentLocalName is "MultiBinding" or "MultiBindingExtension" or "MultiBinding.Bindings"
-            or "PriorityBinding" or "PriorityBindingExtension" or "PriorityBinding.Bindings";
+        var parentLocalName = WpfName(element.Parent);
+        var isInsideComposite = IsCompositeBinding(parentLocalName) ||
+            parentLocalName is "MultiBinding.Bindings" or "PriorityBinding.Bindings";
         var isTriggerBinding = parentLocalName is "DataTrigger.Binding" or "Condition.Binding";
 
-        var hasConverter = FindAttribute(element, "Converter") is not null ||
-            element.Elements().Any(e => e.Name.LocalName == "Binding.Converter");
+        var hasConverter = FindAttribute(element, "Converter") is { } converter && !IsNullExtension(element, converter.Value) ||
+            element.Elements().Any(e => WpfName(e) == "Binding.Converter" && e.Element(Xaml + "Null") is null);
 
         if (hasConverter)
         {
@@ -526,12 +746,12 @@ internal static partial class PerfAnalyzer
                 filePath,
                 line,
                 col,
-                "<Binding> with IValueConverter inside <DataTemplate> causes per-row boxing and converter allocations on scroll/realization.",
+                "<Binding> with IValueConverter inside <DataTemplate> can incur conversion and boxing costs for each realized row.",
                 "Replace with a compiled inline {= ...} expression or direct string interpolation."));
             return;
         }
 
-        if (!isInsideMultiBinding && !isTriggerBinding)
+        if (!isInsideComposite && !isTriggerBinding)
         {
             var (line, col) = GetLineInfo(element);
             findings.Add(new PerfFinding(
@@ -552,7 +772,7 @@ internal static partial class PerfAnalyzer
         string projectPath,
         List<PerfFinding> findings)
     {
-        var elementLocalName = element.Name.LocalName;
+        var elementLocalName = WpfName(element);
         foreach (var attribute in element.Attributes())
         {
             if (attribute.IsNamespaceDeclaration) continue;
@@ -573,12 +793,12 @@ internal static partial class PerfAnalyzer
     private static void InspectMarkupExtension(
         MarkupExtensionNode node,
         XAttribute attribute,
-        bool isTriggerBindingAttr,
+        bool bindingAlreadyReported,
         string filePath,
         string projectPath,
         List<PerfFinding> findings)
     {
-        var ext = node.LocalName;
+        var ext = ExtensionName(attribute.Parent!, node);
         var (line, col) = GetLineInfo(attribute);
 
         if (ext is "DynamicResource" or "DynamicResourceExtension")
@@ -593,7 +813,7 @@ internal static partial class PerfAnalyzer
                 $"{{DynamicResource}} on '{attribute.Name.LocalName}' inside <DataTemplate> incurs per-row dynamic resource lookup overhead on realization/scroll.",
                 "Use {StaticResource ...} or {tx:Resource ...} for static lookups, or hoist dynamic theme lookups outside the template."));
         }
-        else if (ext is "MultiBinding" or "MultiBindingExtension" or "PriorityBinding" or "PriorityBindingExtension")
+        else if (IsCompositeBinding(ext))
         {
             findings.Add(new PerfFinding(
                 Perf004.Id,
@@ -602,13 +822,13 @@ internal static partial class PerfAnalyzer
                 filePath,
                 line,
                 col,
-                $"{{{ext}}} on '{attribute.Name.LocalName}' inside <DataTemplate> boxes values per row on scroll/realization.",
-                "Replace with a compiled inline {= ...} expression or direct string interpolation."));
+                $"{{{ext}}} on '{attribute.Name.LocalName}' inside <DataTemplate> can create multiple BindingExpressions for each realized row.",
+                CompositeBindingSuggestion(ext)));
         }
         else if (ext is "Binding" or "BindingExtension" or "Bind" or "BindExtension")
         {
             var hasConverter = node.Arguments.Any(a =>
-                string.Equals(a.Name, "Converter", StringComparison.Ordinal));
+                a.Name == "Converter" && !IsNullExtension(attribute.Parent!, a.RawValue));
 
             if (hasConverter)
             {
@@ -619,10 +839,10 @@ internal static partial class PerfAnalyzer
                     filePath,
                     line,
                     col,
-                    $"IValueConverter (Converter=) on '{attribute.Name.LocalName}' inside <DataTemplate> causes per-row boxing and converter overhead.",
+                    $"IValueConverter (Converter=) on '{attribute.Name.LocalName}' inside <DataTemplate> can incur per-row conversion and boxing costs.",
                     "Replace with a compiled inline {= ...} expression or direct string interpolation."));
             }
-            else if (ext is "Binding" or "BindingExtension" && !isTriggerBindingAttr)
+            else if (ext is "Binding" or "BindingExtension" && !bindingAlreadyReported)
             {
                 findings.Add(new PerfFinding(
                     Perf005.Id,
@@ -637,7 +857,7 @@ internal static partial class PerfAnalyzer
         }
 
         foreach (var nested in node.NestedExtensions)
-            InspectMarkupExtension(nested, attribute, isTriggerBindingAttr: false, filePath, projectPath, findings);
+            InspectMarkupExtension(nested, attribute, IsCompositeBinding(ext), filePath, projectPath, findings);
     }
 
     private sealed record MarkupArgument(string? Name, string RawValue);
@@ -783,18 +1003,23 @@ internal static partial class PerfAnalyzer
         return true;
     }
 
-    private static string? TryExtractResourceKey(string attributeValue)
+    private static (ResourceKey? Key, bool IsDynamic) ResourceReference(XAttribute? attribute, XElement? element)
     {
-        var node = ParseMarkupExtension(attributeValue);
-        if (node is null) return null;
-        if (node.LocalName is not ("StaticResource" or "StaticResourceExtension" or "DynamicResource" or "DynamicResourceExtension" or "Resource"))
-            return null;
-        var keyArg = node.Arguments.FirstOrDefault(a => a.Name is null or "ResourceKey");
-        return keyArg?.RawValue.Trim('\'', '"');
+        var node = attribute is null ? null : ParseMarkupExtension(attribute.Value);
+        var name = node is null ? WpfName(element) : ExtensionName(attribute!.Parent!, node);
+        if (node is null && element?.Name == TypedXamlNamespace + "Resource") name = "Resource";
+        var isDynamic = name is "DynamicResource" or "DynamicResourceExtension";
+        if (!isDynamic && name is not ("StaticResource" or "StaticResourceExtension" or "Resource"))
+            return default;
+        var keyName = name == "Resource" ? "Key" : "ResourceKey";
+        var key = node is null
+            ? element?.Attribute(keyName)?.Value
+            : node.Arguments.FirstOrDefault(a => a.Name is null || a.Name == keyName)?.RawValue.Trim('\'', '"').Replace(@"\,", ",");
+        return (ResourceKey.Read(attribute?.Parent ?? element!, key), isDynamic);
     }
 
     private static XAttribute? FindAttribute(XElement element, string localName) =>
-        element.Attributes().FirstOrDefault(a => !a.IsNamespaceDeclaration && a.Name.LocalName == localName);
+        element.Attributes().FirstOrDefault(a => a.Name.LocalName == localName && IsWpf(a.Name.Namespace));
 
     private static (int Line, int Column) GetLineInfo(IXmlLineInfo info) =>
         info.HasLineInfo() ? (info.LineNumber, info.LinePosition) : (1, 1);
@@ -873,91 +1098,99 @@ internal static partial class PerfAnalyzer
     private static List<string> DiscoverProjectXamlFiles(string projectPath, out bool isWpfProject)
     {
         var projectDir = Path.GetDirectoryName(projectPath)!;
-        var doc = XDocument.Load(projectPath);
-        var root = doc.Root;
+        var project = XDocument.Load(projectPath);
+        var root = project.Root!;
+        var isSdkStyle = root.Attribute("Sdk") is not null || root.Elements().Any(e => e.Name.LocalName == "Sdk");
 
-        var isSdkStyle = root is not null &&
-            (root.Attribute("Sdk") is not null || root.Elements().Any(e => e.Name.LocalName == "Sdk"));
+        // This is a source scan, not an MSBuild invocation. Don't run targets or treat
+        // their private item lists and property assignments as project declarations.
+        static bool Enabled(XElement element) =>
+            !bool.TryParse(((string?)element.Attribute("Condition"))?.Trim().Trim('\''), out var enabled) || enabled;
+        static IEnumerable<XElement> Members(XDocument source, string group) =>
+            source.Root!.Elements().Where(e => e.Name.LocalName == group && Enabled(e)).Elements().Where(Enabled);
 
-        string? ReadProp(string name) =>
-            doc.Descendants()
-                .Where(e => e.Name.LocalName == "PropertyGroup")
-                .SelectMany(g => g.Elements())
-                .LastOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))
-                ?.Value.Trim();
+        var properties = DirectoryProps(projectDir).Reverse().Append(project)
+            .SelectMany(doc => Members(doc, "PropertyGroup")).ToArray();
+        string? ReadProp(string name) => properties.LastOrDefault(e =>
+            e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+        bool DefaultEnabled(string name) => !string.Equals(ReadProp(name), "false", StringComparison.OrdinalIgnoreCase);
 
-        var useWpfValue = ReadProp("UseWPF");
-        isWpfProject = bool.TryParse(useWpfValue, out var explicitUseWpf)
-            ? explicitUseWpf
-            : InheritsUseWpfFromDirectoryProps(projectDir);
+        isWpfProject = bool.TryParse(ReadProp("UseWPF"), out var useWpf) && useWpf;
+        var defaultItems = isWpfProject && isSdkStyle && DefaultEnabled("EnableDefaultItems");
+        var defaultPages = defaultItems && DefaultEnabled("EnableDefaultPageItems");
+        var defaultApp = defaultItems && DefaultEnabled("EnableDefaultApplicationDefinition");
 
-        var enableDefaultItems = !string.Equals(ReadProp("EnableDefaultItems"), "false", StringComparison.OrdinalIgnoreCase);
-        var enableDefaultPageItems = !string.Equals(ReadProp("EnableDefaultPageItems"), "false", StringComparison.OrdinalIgnoreCase);
+        var pages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var application = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var allFiles = new Lazy<string[]>(() => EnumerateXamlFilesInDirectory(projectDir, stopAtNestedProject: false).ToArray());
+        IEnumerable<string> Matches(string? spec) =>
+            string.IsNullOrWhiteSpace(spec) ? [] :
+            SplitItemSpec(spec).SelectMany(pattern => ExpandItemPattern(projectDir, pattern, allFiles));
 
-        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (isWpfProject && isSdkStyle && enableDefaultItems && enableDefaultPageItems)
+        // The SDK globs App.xaml separately. Removing a Page cannot remove an ApplicationDefinition.
+        var app = Path.Combine(projectDir, "App.xaml");
+        if (defaultApp && File.Exists(app)) application.Add(app);
+        if (defaultPages)
         {
-            foreach (var file in EnumerateXamlFilesInDirectory(projectDir, stopAtNestedProject: true))
-                files.Add(file);
+            pages.UnionWith(EnumerateXamlFilesInDirectory(projectDir, stopAtNestedProject: true));
+            pages.ExceptWith(application);
+            pages.ExceptWith(Matches(ReadProp("DefaultItemExcludes")));
+            pages.ExceptWith(Matches(ReadProp("DefaultExcludesInProjectFolder")));
         }
 
-        // Apply explicit Include / Remove items for Page and ApplicationDefinition.
-        foreach (var item in doc.Descendants().Where(e => e.Name.LocalName is "Page" or "ApplicationDefinition"))
+        var resources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var content = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var none = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in Members(project, "ItemGroup"))
         {
-            var removeSpec = (string?)item.Attribute("Remove");
-            if (!string.IsNullOrWhiteSpace(removeSpec))
+            var files = item.Name.LocalName switch
             {
-                foreach (var pattern in SplitItemSpec(removeSpec))
-                {
-                    foreach (var match in ExpandItemPattern(projectDir, pattern))
-                        files.Remove(match);
-                }
-            }
-
-            var includeSpec = (string?)item.Attribute("Include");
-            if (!string.IsNullOrWhiteSpace(includeSpec))
+                "Page" => pages,
+                "ApplicationDefinition" => application,
+                "Resource" when defaultPages => resources,
+                "Content" when defaultPages => content,
+                "None" when defaultPages && defaultApp => none,
+                _ => null
+            };
+            if (files is null) continue;
+            files.ExceptWith(Matches((string?)item.Attribute("Remove")));
+            if (item.Attribute("Include") is { } include)
             {
-                foreach (var pattern in SplitItemSpec(includeSpec))
-                {
-                    foreach (var match in ExpandItemPattern(projectDir, pattern))
-                    {
-                        if (match.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase) && File.Exists(match))
-                            files.Add(match);
-                    }
-                }
+                // Exclude applies only to its own Include, not to other declarations.
+                var additions = Matches(include.Value);
+                if (item.Attribute("Exclude") is { } exclude)
+                    additions = additions.Except(Matches(exclude.Value), StringComparer.OrdinalIgnoreCase);
+                files.UnionWith(additions);
             }
         }
 
-        return files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+        pages.ExceptWith(resources);
+        pages.ExceptWith(content);
+        pages.ExceptWith(none);
+        pages.UnionWith(application);
+        return pages.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private static bool InheritsUseWpfFromDirectoryProps(string startDir)
+    private static IEnumerable<XDocument> DirectoryProps(string startDir)
     {
-        var current = new DirectoryInfo(startDir);
-        while (current is not null)
+        for (var current = new DirectoryInfo(startDir); current is not null; current = current.Parent)
         {
-            var props = Path.Combine(current.FullName, "Directory.Build.props");
-            if (File.Exists(props))
+            var path = Path.Combine(current.FullName, "Directory.Build.props");
+            if (!File.Exists(path)) continue;
+            XDocument doc;
+            try
             {
-                var hasParentImport = false;
-                try
-                {
-                    var doc = XDocument.Load(props);
-                    var val = doc.Descendants()
-                        .Where(e => e.Name.LocalName == "PropertyGroup")
-                        .SelectMany(g => g.Elements())
-                        .LastOrDefault(e => e.Name.LocalName.Equals("UseWPF", StringComparison.OrdinalIgnoreCase))
-                        ?.Value.Trim();
-                    if (string.Equals(val, "true", StringComparison.OrdinalIgnoreCase))
-                        return true;
-                    hasParentImport = doc.Descendants().Any(e => e.Name.LocalName == "Import");
-                }
-                catch { }
-                if (!hasParentImport) break;
+                doc = XDocument.Load(path);
             }
-            current = current.Parent;
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException)
+            {
+                yield break;
+            }
+            yield return doc;
+            if (!doc.Descendants().Any(e => e.Name.LocalName == "Import" &&
+                ((string?)e.Attribute("Project"))?.Contains("Directory.Build.props", StringComparison.OrdinalIgnoreCase) == true))
+                yield break;
         }
-        return false;
     }
 
     private static IEnumerable<string> EnumerateXamlFilesInDirectory(string rootDir, bool stopAtNestedProject)
@@ -1008,16 +1241,20 @@ internal static partial class PerfAnalyzer
     private static IEnumerable<string> SplitItemSpec(string spec) =>
         spec.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    private static IEnumerable<string> ExpandItemPattern(string projectDir, string pattern)
+    private static IEnumerable<string> ExpandItemPattern(string projectDir, string pattern, Lazy<string[]> allFiles)
     {
+        if (pattern.Contains("$(") || pattern.Contains("@(") || pattern.Contains("%(")) yield break;
         var normalized = pattern.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
         if (!normalized.Contains('*') && !normalized.Contains('?'))
         {
-            yield return Path.GetFullPath(Path.Combine(projectDir, normalized));
+            if (!normalized.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase)) yield break;
+            var path = Path.GetFullPath(Path.Combine(projectDir, normalized));
+            if (File.Exists(path)) yield return path;
             yield break;
         }
 
         // Convert simple MSBuild glob (** / * / ?) into a regex against relative paths.
+        normalized = Path.GetRelativePath(projectDir, Path.GetFullPath(Path.Combine(projectDir, normalized)));
         var regexPattern = "^" + Regex.Escape(normalized.Replace('\\', '/'))
             .Replace(@"\*\*/", "(.*/)?")
             .Replace(@"\*\*", ".*")
@@ -1025,7 +1262,7 @@ internal static partial class PerfAnalyzer
             .Replace(@"\?", "[^/]") + "$";
         var regex = new Regex(regexPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        foreach (var file in EnumerateXamlFilesInDirectory(projectDir, stopAtNestedProject: false))
+        foreach (var file in allFiles.Value)
         {
             var relative = Path.GetRelativePath(projectDir, file).Replace('\\', '/');
             if (regex.IsMatch(relative))

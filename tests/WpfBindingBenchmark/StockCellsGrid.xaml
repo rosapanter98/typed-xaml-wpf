@@ -1,0 +1,85 @@
+<DataGrid x:Class="WpfBindingBenchmark.StockCellsGrid"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:local="clr-namespace:WpfBindingBenchmark"
+          ItemsSource="{Binding Rows}"
+          AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+          RowHeight="24" EnableRowVirtualization="True"
+          VirtualizingPanel.VirtualizationMode="Recycling"
+          VirtualizingPanel.ScrollUnit="Item" ScrollViewer.CanContentScroll="True">
+    <DataGrid.Columns>
+        <DataGridTextColumn Header="Name" Width="200" Binding="{Binding Label, Mode=OneWay}">
+            <DataGridTextColumn.ElementStyle>
+                <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+            </DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
+        <DataGridTextColumn Header="Name" Width="200" Binding="{Binding Customer.Name, Mode=OneWay}">
+            <DataGridTextColumn.ElementStyle>
+                <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+            </DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
+        <DataGridTemplateColumn Header="Style" Width="200">
+            <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate DataType="{x:Type local:ProbeRow}">
+                    <TextBlock Text="Status">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Active}" Value="True">
+                                        <Setter Property="Opacity" Value="0.5" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTemplateColumn Header="Template" Width="200">
+            <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate DataType="{x:Type local:ProbeRow}">
+                    <TextBlock x:Name="Status" Text="Status" />
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding Active}" Value="True">
+                            <Setter TargetName="Status" Property="Opacity" Value="0.5" />
+                        </DataTrigger>
+                    </DataTemplate.Triggers>
+                </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTemplateColumn Header="Multi" Width="200">
+            <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate DataType="{x:Type local:ProbeRow}">
+                    <TextBlock x:Name="Status" Text="Status" />
+                    <DataTemplate.Triggers>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding Active}" Value="True" />
+                                <Condition Binding="{Binding Eligible}" Value="True" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="Status" Property="Opacity" Value="0.5" />
+                        </MultiDataTrigger>
+                    </DataTemplate.Triggers>
+                </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTextColumn Header="Amount" Width="200" Binding="{Binding Amount, Mode=OneWay, StringFormat=N2}">
+            <DataGridTextColumn.ElementStyle>
+                <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+            </DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
+        <DataGridTextColumn Header="Status" Width="200" Binding="{Binding Status, Mode=OneWay}">
+            <DataGridTextColumn.ElementStyle>
+                <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+            </DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
+    </DataGrid.Columns>
+</DataGrid>

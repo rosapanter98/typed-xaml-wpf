@@ -244,6 +244,12 @@ non-generic class exposing a `public static ResourceManager` property), declare
   `public static string` properties of the `tx:LocSource` class. Misspelled keys
   fail the build and include a spelling suggestion when a single close match
   exists.
+- **Designer keys.** Use the generated property name in XAML. For example,
+  `{Loc Save_Button}` can refer to a resource named `Save.Button`. When the
+  compiler can read a direct `ResourceManager.GetString` call on that
+  class's resource manager, it uses the constant key from the getter.
+  A constant string fallback is fine. Computed keys, multiple lookups and
+  properties available only in a compiled assembly use the property name.
 - **Runtime `Language` reactivity:** Native lowers each lookup to a generated
   `OneWay` binding on `FrameworkElement.LanguageProperty` that reads
   `ResourceManager.GetString(key, culture)` with zero runtime DLLs, so updating
@@ -252,6 +258,47 @@ non-generic class exposing a `public static ResourceManager` property), declare
   the root element. Use `{tx:Loc Key}` directly on a property attribute with one
   non-empty literal key—do not nest it inside another markup extension or write
   it as `<tx:Loc>`. [Localization diagnostics](Diagnostics.md#tx0243)
+
+### Check satellite translations at build time
+
+In 3.6, enable this optional check in the WPF project file to find missing
+translations before shipping. It defaults to `false`.
+
+```xml
+<PropertyGroup>
+  <TypedXamlCheckTranslations>true</TypedXamlCheckTranslations>
+</PropertyGroup>
+```
+
+Suppose `Strings.resx` defines `SaveButton`. The build checks for that exact
+key in each existing satellite, such as `Strings.de.resx` and
+`Strings.nb-NO.resx`. If the Norwegian file omits it, [TX0244](Diagnostics.md#tx0244)
+points to that file. Add the translation inside its `<root>` element.
+
+```xml
+<data name="SaveButton" xml:space="preserve">
+  <value>Lagre</value>
+</data>
+```
+
+The check covers all neutral string keys in paired `.resx` files, including
+keys unused in XAML. MSBuild's `EmbeddedResource` items determine which files
+participate. The check pairs compiled resource names, including linked files.
+It prefers an exact match and accepts a case-insensitive match when the name
+is unambiguous. String keys remain case-sensitive.
+
+For `ResXFileRef` entries, the check reads the declared resource type in
+the XML. A linked `System.String`
+counts as a translation without the checker opening the linked file.
+The check skips unpaired files, non-string resources and designer metadata.
+It checks key presence only. Extra keys and empty translations are allowed.
+
+Missing keys produce warnings. Normal `ResourceManager` culture fallback
+still applies at runtime. To require complete translations in CI, run
+
+```powershell
+dotnet build CheckoutDemo.csproj -p:TypedXamlCheckTranslations=true -warnaserror:TX0244
+```
 
 ## Share namespace declarations
 
@@ -1760,6 +1807,12 @@ parity at build time:
         <GradientStop Color="#F3F3F3" Offset="0" />
         <GradientStop Color="#E8E8E8" Offset="1" />
     </LinearGradientBrush>
+    <Style TargetType="Button">
+        <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
+    </Style>
+    <DataTemplate DataType="item">
+        <TextBlock Text="{Binding XPath=@name}" />
+    </DataTemplate>
 </ResourceDictionary>
 
 <!-- Themes/Dark.xaml -->
@@ -1769,12 +1822,33 @@ parity at build time:
                     tx:ThemeGroup="AppTheme">
     <SolidColorBrush x:Key="SurfaceBrush" Color="#1E1E1E" />
     <SolidColorBrush x:Key="HeaderBrush" Color="#252526" />
+    <Style TargetType="{x:Type Button}">
+        <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
+    </Style>
+    <DataTemplate DataType="item">
+        <TextBlock Text="{Binding XPath=@name}" />
+    </DataTemplate>
 </ResourceDictionary>
 ```
 
-The compiler groups all `ResourceDictionary` files declaring the same
-`tx:ThemeGroup` name, follows `MergedDictionaries` and literal `Source` links,
-and checks literal string keys, `x:Static` keys, and `{x:Type ...}` keys.
+The compiler compares resource keys across dictionaries with the same
+`tx:ThemeGroup`. It follows literal `Source` links and checks the effective
+entry for each key. A dictionary's own entries take priority over its
+`MergedDictionaries`. Among merged dictionaries, the last match wins.
+
+Both styles above use the key `{x:Type Button}`. WPF infers a type key from
+`Style.TargetType`. A string key such as
+`x:Key="Button"` is distinct. The two data templates use the XML element
+name `item`. For CLR objects, write `DataType="{x:Type local:Item}"`.
+`DataTemplate` and `HierarchicalDataTemplate` wrap this value in a
+`DataTemplateKey`, so a style and a data template can target the same type
+independently. `x:DataType` only describes the binding scope.
+
+An explicit `x:Key` takes precedence. The compiler checks literal strings,
+`x:Static`, `{x:Type ...}`, and `{DataTemplateKey ...}` keys.
+An inherited static member and its declaration identify the same key.
+Enum aliases with the same underlying value in the same enum also match.
+Different boxed numeric types, such as `int` and `uint`, remain distinct.
 Missing keys or incompatible value types report build error
 [`TX0242`](Diagnostics.md#tx0242). Compatible WPF resource families—such as
 `SolidColorBrush` and `LinearGradientBrush` under `Brush`—are accepted, while
@@ -2376,9 +2450,10 @@ Declare `AccentBrush` in a resource dictionary in scope.
 Use the same form in `DataTemplate.Triggers` and `ControlTemplate.Triggers`.
 The Native build also accepts `When="{= HasSelection &amp;&amp; !IsBusy}"`
 as shorthand. The plain `When` attribute works with the stock editor schema.
-When `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` is enabled,
-inline literal-setter WPF `<DataTrigger>`s inside a `DataTemplate` also lower
-to [zero-allocation compiled trigger binders](Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36).
+When `TypedXamlDirectBindings` is enabled, the compiler can [evaluate simple
+`DataTrigger` and `MultiDataTrigger` conditions](Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36)
+in an inline style or directly on a data template with named targets.
+WPF still applies the setters.
 
 ### Show a different template for each state
 

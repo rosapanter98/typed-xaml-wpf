@@ -479,9 +479,14 @@ name are out of parity. Either one dictionary omits a resource key declared by
 a peer dictionary in the same group, or the same key resolves to incompatible
 types across dictionaries.
 
-Parity follows `MergedDictionaries` and literal `Source` links and checks
-literal string keys, `x:Static` keys, and `{x:Type ...}` keys. Exact type
-matches, inheritance relationships, and types in the same WPF resource family
+Parity follows `MergedDictionaries` and literal `Source` links. It compares
+string, `x:Static`, `{x:Type ...}`, and `DataTemplateKey` keys. Without an
+explicit `x:Key`, a `Style` uses its `TargetType` as the key.
+A `DataTemplate` or `HierarchicalDataTemplate` uses a separate template key
+based on its WPF `DataType`. A literal XML name and a CLR type produce
+different template keys. The compiler-only `x:DataType` has no effect on keys.
+
+Exact type matches, inheritance relationships, and types in the same WPF resource family
 (such as `SolidColorBrush` and `LinearGradientBrush` under `Brush`, or
 `Effect`, `Geometry`, `ImageSource`, `Transform`, `Drawing`,
 `EasingFunctionBase`, `IValueConverter`, `IMultiValueConverter`,
@@ -502,6 +507,23 @@ localization declaration or lookup failed validation. Check that:
   markup extension, conditional, or written as an object element `<tx:Loc>`.
 - The key matches a `public static string` property on the `tx:LocSource` type.
   When one close match exists, the error suggests the intended property name.
+
+### TX0244
+
+The [optional translation check](SimpleXaml.md#check-satellite-translations-at-build-time)
+found a missing string key in a satellite `.resx` file. The warning names the
+culture, key and neutral file. Add the key to the indicated satellite using the
+same spelling and case as the neutral key. If the message says the file could
+not be checked, correct the reported XML or file access problem first.
+
+`TypedXamlCheckTranslations` defaults to `false`. With it enabled, each
+existing satellite is checked independently, even when a parent culture
+supplies a fallback. TX0243 still checks the keys used by `{Loc Key}` against
+the resource class regardless of this setting.
+
+To fail the build on missing translations, add `TX0244` to `WarningsAsErrors`.
+With `TreatWarningsAsErrors` enabled, add `TX0244` to `WarningsNotAsErrors` to
+keep it as a warning. Add it to `NoWarn` to suppress it.
 
 See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
 routed events and conflicts in the view registry.

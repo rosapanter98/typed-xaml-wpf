@@ -55,7 +55,7 @@ internal static class XamlBindingNavigation
     // Keep only one page per live compilation. Read fresh options before each lookup since
     // project default configuration can change independently of the Roslyn snapshot.
     internal sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
-        bool deferredImages, bool directBindings, bool report, bool twoWay, ImmutableArray<WpfBindingPropertyReference> references,
+        bool deferredImages, bool editor36, bool directBindings, bool report, bool twoWay, ImmutableArray<WpfBindingPropertyReference> references,
         ImmutableArray<WpfBindingExplanation> explanations, ImmutableArray<WpfLocalizationReference> localizations)
     {
         internal XamlFileInput Input { get; } = input;
@@ -63,6 +63,7 @@ internal static class XamlBindingNavigation
         internal bool ImplicitExtensions { get; } = implicitExtensions;
         internal bool ImplicitProperties { get; } = implicitProperties;
         internal bool DeferredImages { get; } = deferredImages;
+        internal bool Editor36 { get; } = editor36;
         internal bool DirectBindings { get; } = directBindings;
         internal bool Report { get; } = report;
         internal bool TwoWay { get; } = twoWay;
@@ -84,6 +85,7 @@ internal static class XamlBindingNavigation
         var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
         var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
         var deferredImages = XamlFormProperties.Supports(project, "Image.Phase");
+        var editor36 = XamlBindingQuickFixProvider.SupportsEditor36(project);
         var global = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
         var directBindings = includeExplanations && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindings");
         var report = directBindings && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindingsReport");
@@ -92,20 +94,20 @@ internal static class XamlBindingNavigation
         var page = Volatile.Read(ref slot.Value);
         if (page is not null && page.Input == input && page.Options == options &&
             page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties &&
-            page.DeferredImages == deferredImages &&
+            page.DeferredImages == deferredImages && page.Editor36 == editor36 &&
             (!includeExplanations || (page.DirectBindings == directBindings && page.Report == report && page.TwoWay == twoWay)))
             return page;
 
         var explanations = directBindings ? ImmutableArray.CreateBuilder<WpfBindingExplanation>() : null;
-        var localizations = ImmutableArray.CreateBuilder<WpfLocalizationReference>();
+        var localizations = editor36 ? ImmutableArray.CreateBuilder<WpfLocalizationReference>() : null;
         var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token,
             directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties,
             includeDeferredImages: deferredImages, explanations: explanations, directTwoWayBindings: twoWay,
-            localizations: localizations);
+            localizations: localizations, supportsEditor36: editor36);
         token.ThrowIfCancellationRequested();
-        var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, directBindings,
+        var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, editor36, directBindings,
             report, twoWay, references, explanations?.ToImmutable() ?? ImmutableArray<WpfBindingExplanation>.Empty,
-            localizations.ToImmutable());
+            localizations?.ToImmutable() ?? ImmutableArray<WpfLocalizationReference>.Empty);
         Interlocked.CompareExchange(ref slot.Value, current, page);
         return current;
     }

@@ -4,7 +4,6 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -17,18 +16,17 @@ using TypedXaml.Wpf.Core.Parsing;
 
 namespace TypedXaml.Wpf.Core.Native;
 
-/// <summary>Lowers simple literal-setter DataTriggers inside DataTemplates to zero-allocation direct C# trigger binders.</summary>
+/// <summary>Compiles eligible literal-setter DataTriggers and MultiDataTriggers in typed DataTemplates.</summary>
 internal sealed class WpfNativeDirectDataTriggers
 {
     private static readonly XNamespace Xaml = WpfXmlNamespaces.Xaml;
     private static readonly XNamespace Presentation = WpfXmlNamespaces.Presentation;
 
-    private readonly Dictionary<(int Line, int Column), XElement> elementsByLocation = new();
-    private readonly HashSet<XElement> dataContextBoundaries = new();
+    private readonly IReadOnlyDictionary<(int Line, int Column), XElement> elementsByLocation;
+    private readonly HashSet<XElement>? dataContextBoundaries;
     private readonly HashSet<XElement> claimedElements = new();
     private readonly HashSet<XamlPropertyElement> claimedTriggers = new();
     private readonly List<Entry> entries = new();
-    private int totalBindingCount;
 
     private enum ConditionKind
     {
@@ -46,98 +44,70 @@ internal sealed class WpfNativeDirectDataTriggers
         string LiteralCode,
         bool IsNullable);
 
-    private sealed record CachedValue(
-        string CacheKey,
-        string FieldType,
-        string InitExpr,
-        bool NeedsFrozenBrushHelper,
-        bool NeedsFrozenTextDecorationsHelper);
+    private sealed record Test(TriggerCondition Condition, XAttribute BindingAttribute, IPropertySymbol Property);
 
-    private sealed record SetterSpec(
-        string PropertyName,
-        string DpFieldExpr,
-        string ValueExpr,
-        CachedValue? Cached);
+    private sealed record TriggerSpec(XElement Element, ImmutableArray<Test> Conditions);
 
-    private sealed record TriggerSpec(
-        TriggerCondition Condition,
-        ImmutableArray<SetterSpec> Setters,
-        XAttribute BindingAttribute,
-        IPropertySymbol Property);
+    private sealed record Target(XElement Element, INamedTypeSymbol Type, INamedTypeSymbol RowType);
 
-    private sealed record Entry(
-        XElement TargetElement,
-        XElement StylePropertyElement,
-        XElement StyleElement,
-        XElement TriggersElement,
-        INamedTypeSymbol TargetType,
-        INamedTypeSymbol RowType,
-        ImmutableArray<TriggerSpec> Triggers,
-        bool CanRemoveStyleElement);
+    private sealed record Entry(Target Source, string? SourceName, ImmutableArray<TriggerSpec> Triggers)
+    {
+        // A style can move to a control that already hosts a template trigger.
+        internal string Scope => SourceName is null ? "Style" : "";
+    }
+
+    private readonly Dictionary<(XElement Template, string Name), Target?> namedTargets = new();
+    private readonly List<(XAttribute BindingAttribute, IPropertySymbol Property, ImmutableArray<string> TargetProperties)> directBindings = new();
 
     internal bool HasEntries => entries.Count > 0;
-    internal int TotalBindingCount => totalBindingCount;
+    internal int TotalBindingCount => directBindings.Count;
 
     internal IEnumerable<(XAttribute BindingAttribute, IPropertySymbol Property, ImmutableArray<string> TargetProperties)> DirectTriggers =>
-        entries.SelectMany(entry => entry.Triggers.Select(trigger => (
-            trigger.BindingAttribute,
-            trigger.Property,
-            trigger.Setters.Select(setter => setter.PropertyName).ToImmutableArray())));
+        directBindings;
 
     internal static string ClassName(string identity) => "__WXSG_DirectTriggers_" + identity;
 
-    internal WpfNativeDirectDataTriggers(XElement root)
+    internal WpfNativeDirectDataTriggers(IReadOnlyDictionary<(int Line, int Column), XElement> elementsByLocation,
+        HashSet<XElement>? dataContextBoundaries)
     {
-        foreach (var element in root.DescendantsAndSelf())
-        {
-            if (element.Parent is { } owner && element.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal))
-                dataContextBoundaries.Add(owner);
-            var loc = Position(element);
-            if (!elementsByLocation.ContainsKey(loc))
-                elementsByLocation.Add(loc, element);
-            foreach (var attr in element.Attributes())
-            {
-                if (attr.IsNamespaceDeclaration) continue;
-                if (attr.Name == "DataContext")
-                    dataContextBoundaries.Add(element);
-            }
-        }
+        this.elementsByLocation = elementsByLocation;
+        this.dataContextBoundaries = dataContextBoundaries;
     }
 
     internal bool IsClaimedTriggers(XamlPropertyElement property) => claimedTriggers.Contains(property);
 
-    internal bool TryCollect(
+    internal void TryCollect(
         XamlObjectNode hostNode,
         INamedTypeSymbol? hostType,
         XamlPropertyElement styleProperty,
         BindingContext context)
     {
         if (hostType is null || context.DataType is not { TypeKind: not TypeKind.Error } rowType)
-            return false;
+            return;
         if (styleProperty.Condition is not null || styleProperty.ObjectValues.Length != 1)
-            return false;
+            return;
         if (!WpfNativeMarkupRewriter.IsInlineStyleProperty(styleProperty.PropertyName, styleProperty.XmlNamespace,
                 hostNode.XmlNamespace, hostType, context))
-            return false;
+            return;
         if (!InheritsFrom(hostType, "System.Windows.FrameworkElement"))
-            return false;
+            return;
         if (!elementsByLocation.TryGetValue((hostNode.Line, hostNode.Column), out var targetElement) ||
             targetElement.Parent is null || claimedElements.Contains(targetElement))
-            return false;
+            return;
 
         var templateRoot = FindEnclosingDataTemplateRoot(targetElement);
         if (templateRoot is null || !SharesTemplateDataContext(targetElement, templateRoot))
-            return false;
+            return;
 
         var styleNode = styleProperty.ObjectValues[0];
         if (styleNode.Condition is not null || styleNode.Key is not null || styleNode.FactoryMethod is not null ||
             !styleNode.ConstructorArguments.IsDefaultOrEmpty ||
             styleNode.XmlNamespace != WpfXmlNamespaces.Presentation || styleNode.XmlTypeName != "Style")
-            return false;
+            return;
         if (!elementsByLocation.TryGetValue((styleNode.Line, styleNode.Column), out var styleElement) ||
             styleElement.Parent is not { } stylePropertyElement ||
             stylePropertyElement.Parent != targetElement)
-            return false;
+            return;
 
         // Only allow TargetType (and optional matching x:DataType / tx:DataType) on the inline Style.
         // Reject BasedOn, x:Key, x:Shared, or any other Style attribute.
@@ -146,7 +116,7 @@ internal sealed class WpfNativeDirectDataTriggers
             if (attr.IsNamespaceDeclaration) continue;
             if (attr.Name == "TargetType") continue;
             if (attr.Name == Xaml + "DataType" || WpfNativeTypeScopeEnricher.IsDataType(attr.Name)) continue;
-            return false;
+            return;
         }
 
         var styleContext = context.WithXmlNamespaces(styleProperty.XmlNamespaces).WithXmlNamespaces(styleNode.XmlNamespaces);
@@ -154,7 +124,7 @@ internal sealed class WpfNativeDirectDataTriggers
         {
             if (TypeResolver.ResolveTypeToken(styleNode.DataType!, styleContext) is not INamedTypeSymbol styleDataType ||
                 !SymbolEqualityComparer.Default.Equals(styleDataType, rowType))
-                return false;
+                return;
         }
 
         if (WpfKnownTypeResolver.TryResolve("System.Windows", "Style", context.Compilation, out var styleSymbol) &&
@@ -164,18 +134,18 @@ internal sealed class WpfNativeDirectDataTriggers
             var resolvedTarget = WpfNativeMarkupRewriter.ResolveTargetType(styleNode, styleSymbol, styleContext,
                 "System.Windows", "Style", null);
             if (resolvedTarget is null || !TypeMemberFinder.IsSameOrDerivedFrom(hostType, resolvedTarget))
-                return false;
+                return;
         }
 
         XamlPropertyElement? triggersProperty = null;
         var baseSetterNodes = new List<XamlObjectNode>(styleNode.ChildObjects);
         foreach (var prop in styleNode.PropertyElements)
         {
-            if (prop.Condition is not null) return false;
+            if (prop.Condition is not null) return;
             var propLocal = AfterDot(prop.PropertyName);
             if (propLocal == "Triggers" && prop.XmlNamespace == WpfXmlNamespaces.Presentation)
             {
-                if (triggersProperty is not null) return false;
+                if (triggersProperty is not null) return;
                 triggersProperty = prop;
             }
             else if (propLocal == "Setters" && prop.XmlNamespace == WpfXmlNamespaces.Presentation)
@@ -185,64 +155,121 @@ internal sealed class WpfNativeDirectDataTriggers
             else
             {
                 // Reject Style.Resources, Style.BasedOn, or any other property element.
-                return false;
+                return;
             }
         }
 
         if (triggersProperty is null || triggersProperty.ObjectValues.Length == 0 || triggersProperty.ObjectValues.Length > 30)
-            return false;
+            return;
 
         var xmlTriggersElements = styleElement.Elements(Presentation + "Style.Triggers").ToArray();
         if (xmlTriggersElements.Length != 1)
-            return false;
+            return;
         var triggersElement = xmlTriggersElements[0];
 
         // Validate all base Style setters target supported literal properties (no DynamicResource, EventSetter, etc.).
         foreach (var setterNode in baseSetterNodes)
         {
             if (!TryParseSetter(setterNode, hostType, styleContext, out _))
-                return false;
+                return;
         }
 
-        var triggeredProperties = new HashSet<string>(StringComparer.Ordinal);
-        var triggerSpecs = ImmutableArray.CreateBuilder<TriggerSpec>(triggersProperty.ObjectValues.Length);
-        var triggerCollectionContext = styleContext.WithXmlNamespaces(triggersProperty.XmlNamespaces);
-        foreach (var triggerNode in triggersProperty.ObjectValues)
+        TryCollectGroup(triggersProperty, triggersElement, rowType, styleContext,
+            templateRoot, new Target(targetElement, hostType, rowType));
+    }
+
+    // Use the visitor's actual scope and symbol, not a name search through nested templates or resources.
+    internal void ObserveTarget(XamlObjectNode node, INamedTypeSymbol? type, BindingContext context)
+    {
+        if (node.Name is not { Length: > 0 } name || type is null ||
+            type.TypeKind == TypeKind.Error || context.DataType is not { TypeKind: not TypeKind.Error } row ||
+            node.Condition is not null || node.FactoryMethod is not null || !node.ConstructorArguments.IsDefaultOrEmpty ||
+            !InheritsFrom(type, "System.Windows.FrameworkElement") ||
+            !elementsByLocation.TryGetValue((node.Line, node.Column), out var element) ||
+            FindEnclosingDataTemplateRoot(element) is not { Parent: { } template } root ||
+            !SharesTemplateDataContext(element, root))
+            return;
+
+        var key = (template, name);
+        namedTargets[key] = namedTargets.ContainsKey(key) ? null : new Target(element, type, row);
+    }
+
+    internal void TryCollectTemplate(XamlObjectNode template, XamlPropertyElement property, BindingContext context)
+    {
+        if (template.Condition is not null || property.Condition is not null ||
+            context.DataType is not { TypeKind: not TypeKind.Error } rowType ||
+            !elementsByLocation.TryGetValue((template.Line, template.Column), out var element) ||
+            element.Name != Presentation + "DataTemplate" && element.Name != Presentation + "HierarchicalDataTemplate")
+            return;
+
+        var collections = element.Elements().Where(e => e.Name == Presentation + "DataTemplate.Triggers" ||
+            e.Name == Presentation + "HierarchicalDataTemplate.Triggers").ToArray();
+        if (collections.Length == 1)
+            TryCollectGroup(property, collections[0], rowType, context, element, null);
+    }
+
+    // The compiler evaluates the data conditions. WPF property triggers keep the original
+    // setters at their proper precedence, including after a user clears a local binding.
+    // A named template needs only one source and one row listener for the entire collection.
+    private void TryCollectGroup(XamlPropertyElement property, XElement collection, INamedTypeSymbol rowType,
+        BindingContext context, XElement template, Target? inline)
+    {
+        if (property.ObjectValues.Length is < 1 or > 30 ||
+            collection.Attributes().Any(a => !a.IsNamespaceDeclaration) ||
+            collection.Elements().Count() != property.ObjectValues.Length)
+            return;
+
+        var targets = new Dictionary<Target, HashSet<string>>();
+        var triggers = ImmutableArray.CreateBuilder<TriggerSpec>(property.ObjectValues.Length);
+        var bindings = new List<(XAttribute, IPropertySymbol, ImmutableArray<string>)>();
+        var triggerContext = context.WithXmlNamespaces(property.XmlNamespaces);
+        Target? source = inline;
+        string? sourceName = null;
+        foreach (var node in property.ObjectValues)
         {
-            if (!TryParseDataTrigger(triggerNode, hostType, rowType, triggerCollectionContext, out var spec))
-                return false;
-            foreach (var setter in spec.Setters)
-                triggeredProperties.Add(setter.PropertyName);
-            triggerSpecs.Add(spec);
+            var scope = triggerContext.WithXmlNamespaces(node.XmlNamespaces);
+            if (!TryParseTrigger(node, rowType, scope, out var conditions, out var setters) ||
+                !elementsByLocation.TryGetValue((node.Line, node.Column), out var trigger) || trigger.Parent != collection)
+                return;
+
+            var names = ImmutableArray.CreateBuilder<string>();
+            foreach (var setter in setters)
+            {
+                var target = inline;
+                if (target is null)
+                {
+                    if (!elementsByLocation.TryGetValue((setter.Line, setter.Column), out var element) ||
+                        (string?)element.Attribute("TargetName") is not { Length: > 0 } name ||
+                        !namedTargets.TryGetValue((template, name), out target) || target is null ||
+                        !SymbolEqualityComparer.Default.Equals(target.RowType, rowType))
+                        return;
+                    if (source is null && !claimedElements.Contains(target.Element))
+                    {
+                        source = target;
+                        sourceName = name;
+                    }
+                }
+                if (!TryParseSetter(setter, target.Type, scope, out var member, named: inline is null))
+                    return;
+                if (!targets.TryGetValue(target, out var props))
+                    targets.Add(target, props = new(StringComparer.Ordinal));
+                props.Add(member);
+                if (!names.Contains(member))
+                    names.Add(member);
+            }
+            triggers.Add(new TriggerSpec(trigger, conditions));
+            var properties = names.ToImmutable();
+            foreach (var test in conditions)
+                bindings.Add((test.BindingAttribute, test.Property, properties));
         }
 
-        // In WPF, a local value on the element beats Style.Triggers, and DataTemplate.Triggers also beat Style.Triggers.
-        // Reject if any triggered property already has a local value or if the enclosing template declares Template Triggers.
-        if (HasLocalValueForAny(targetElement, triggeredProperties) ||
-            HasEnclosingTemplateTriggers(templateRoot, targetElement, triggeredProperties))
-            return false;
-
-        var canRemoveStyleElement = baseSetterNodes.Count == 0 &&
-            styleElement.Elements().All(child => child == triggersElement) &&
-            styleElement.Attributes().All(attr =>
-                attr.IsNamespaceDeclaration ||
-                attr.Name == "TargetType" ||
-                attr.Name == Xaml + "DataType" ||
-                WpfNativeTypeScopeEnricher.IsDataType(attr.Name));
-
-        entries.Add(new Entry(
-            targetElement,
-            stylePropertyElement,
-            styleElement,
-            triggersElement,
-            hostType,
-            rowType,
-            triggerSpecs.ToImmutable(),
-            canRemoveStyleElement));
-        claimedElements.Add(targetElement);
-        claimedTriggers.Add(triggersProperty);
-        totalBindingCount += triggerSpecs.Count;
-        return true;
+        if (source is null || targets.Any(pair => HasLocalValueForAny(pair.Key.Element, pair.Value, named: inline is null) ||
+                inline is not null && HasEnclosingTemplateTriggers(template, pair.Key.Element, pair.Value)))
+            return;
+        entries.Add(new Entry(source, sourceName, triggers.MoveToImmutable()));
+        claimedElements.Add(source.Element);
+        directBindings.AddRange(bindings);
+        claimedTriggers.Add(property);
     }
 
     internal void Apply(XElement root, string localPrefix, string identity)
@@ -251,16 +278,54 @@ internal sealed class WpfNativeDirectDataTriggers
         var attachNs = root.GetNamespaceOfPrefix(localPrefix);
         if (attachNs is null) return;
 
-        var slotAttr = attachNs + (ClassName(identity) + ".Slot");
-        for (var i = 0; i < entries.Count; i++)
+        var owner = ClassName(identity);
+        for (var slot = 0; slot < entries.Count; slot++)
         {
-            var entry = entries[i];
-            if (entry.TargetElement.Parent is null) continue;
-            if (entry.TriggersElement.Parent is not null)
-                entry.TriggersElement.Remove();
-            if (entry.CanRemoveStyleElement && entry.StylePropertyElement.Parent is not null)
-                entry.StylePropertyElement.Remove();
-            entry.TargetElement.SetAttributeValue(slotAttr, i.ToString(CultureInfo.InvariantCulture));
+            var entry = entries[slot];
+            var slotText = slot.ToString(CultureInfo.InvariantCulture);
+            var property = localPrefix + ":" + owner + "." + entry.Scope;
+            var collection = entry.Triggers[0].Element.Parent!;
+            if (entry.SourceName is null)
+            {
+                // Installing and removing the style must install and remove the
+                // listener too. Keep implicit setters together for WPF's parser.
+                var style = collection.Parent!;
+                var setters = style.Element(Presentation + "Style.Setters") ?? style;
+                var slotSetter = new XElement(Presentation + "Setter",
+                    new XAttribute("Property", property + "Slot"), new XAttribute("Value", slotText));
+                if (setters.Elements(Presentation + "Setter").LastOrDefault() is { } last)
+                    last.AddAfterSelf(slotSetter);
+                else
+                    setters.AddFirst(slotSetter);
+            }
+            else
+                entry.Source.Element.SetAttributeValue(attachNs + (owner + ".Slot"), slotText);
+            for (var index = 0; index < entry.Triggers.Length; index++)
+            {
+                var trigger = entry.Triggers[index].Element;
+                var setters = trigger.Element(Presentation + (trigger.Name.LocalName + ".Setters"));
+                if (setters is not null)
+                    setters.Name = Presentation + "Trigger.Setters";
+                trigger.Element(Presentation + "MultiDataTrigger.Conditions")?.Remove();
+                trigger.Attributes().Where(a => !a.IsNamespaceDeclaration).Remove();
+                trigger.Name = Presentation + "Trigger";
+                trigger.SetAttributeValue("SourceName", entry.SourceName);
+                trigger.SetAttributeValue("Property", property + "Match" + index.ToString(CultureInfo.InvariantCulture));
+                trigger.SetAttributeValue("Value", "True");
+            }
+
+            // FrameworkElement suppresses DataContextChanged for DisconnectedSource. A property
+            // trigger observes that transition without a BindingExpression or a global
+            // descriptor subscription. Named collections observe the presenter, not the child.
+            var setter = new XElement(Presentation + "Setter",
+                new XAttribute("Property", property + "Disconnected"),
+                new XAttribute("Value", "True"));
+            setter.SetAttributeValue("TargetName", entry.SourceName);
+            collection.Add(new XElement(Presentation + "Trigger",
+                collection.GetDefaultNamespace() == Presentation ? null : new XAttribute("xmlns", Presentation.NamespaceName),
+                collection.GetNamespaceOfPrefix("x") == Xaml ? null : new XAttribute(XNamespace.Xmlns + "x", Xaml.NamespaceName),
+                new XAttribute("Property", "FrameworkElement.DataContext"),
+                new XAttribute("Value", "{x:Static BindingOperations.DisconnectedSource}"), setter));
         }
     }
 
@@ -270,41 +335,6 @@ internal sealed class WpfNativeDirectDataTriggers
             return string.Empty;
 
         var className = ClassName(identity);
-        var cachedFields = new Dictionary<string, (string FieldName, CachedValue Value)>(StringComparer.Ordinal);
-        var orderedCached = new List<(string FieldName, CachedValue Value)>();
-        var needsFrozenBrushHelper = false;
-        var needsFrozenTextDecorationsHelper = false;
-
-        string ResolveSetterValue(SetterSpec setter)
-        {
-            if (setter.Cached is null) return setter.ValueExpr;
-            if (!cachedFields.TryGetValue(setter.Cached.CacheKey, out var existing))
-            {
-                var fieldName = "_c" + orderedCached.Count.ToString(CultureInfo.InvariantCulture);
-                existing = (fieldName, setter.Cached);
-                cachedFields.Add(setter.Cached.CacheKey, existing);
-                orderedCached.Add(existing);
-                needsFrozenBrushHelper |= setter.Cached.NeedsFrozenBrushHelper;
-                needsFrozenTextDecorationsHelper |= setter.Cached.NeedsFrozenTextDecorationsHelper;
-            }
-            return existing.FieldName;
-        }
-
-        // Pre-resolve cached fields so declarations appear at the top of the class.
-        var resolvedEntries = new List<(Entry Entry, List<List<(SetterSpec Spec, string ValueCode)>> TriggerSetters)>(entries.Count);
-        foreach (var entry in entries)
-        {
-            var perTrigger = new List<List<(SetterSpec, string)>>(entry.Triggers.Length);
-            foreach (var trigger in entry.Triggers)
-            {
-                var list = new List<(SetterSpec, string)>(trigger.Setters.Length);
-                foreach (var setter in trigger.Setters)
-                    list.Add((setter, ResolveSetterValue(setter)));
-                perTrigger.Add(list);
-            }
-            resolvedEntries.Add((entry, perTrigger));
-        }
-
         var sb = new StringBuilder(2048);
         sb.AppendLine();
         sb.AppendLine("#nullable disable");
@@ -320,196 +350,20 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).Append("internal static class ").AppendLine(className);
         sb.Append(indent).AppendLine("{");
 
-        // Attached Slot property
-        sb.Append(indent).AppendLine("    public static readonly global::System.Windows.DependencyProperty SlotProperty =");
-        sb.Append(indent).AppendLine("        global::System.Windows.DependencyProperty.RegisterAttached(");
-        sb.Append(indent).AppendLine("            \"Slot\",");
-        sb.Append(indent).AppendLine("            typeof(int),");
-        sb.Append(indent).Append("            typeof(").Append(className).AppendLine("),");
-        sb.Append(indent).AppendLine("            new global::System.Windows.PropertyMetadata(-1, OnSlotChanged));");
-        sb.AppendLine();
-        sb.Append(indent).AppendLine("    public static int GetSlot(global::System.Windows.DependencyObject obj)");
-        sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        return (int)obj.GetValue(SlotProperty);");
-        sb.Append(indent).AppendLine("    }");
-        sb.AppendLine();
-        sb.Append(indent).AppendLine("    public static void SetSlot(global::System.Windows.DependencyObject obj, int value)");
-        sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        obj.SetValue(SlotProperty, value);");
-        sb.Append(indent).AppendLine("    }");
-        sb.AppendLine();
+        // Each source kind has independent attached properties. All slots of
+        // that kind share the same properties and the same runtime implementation.
+        var scopes = entries.GroupBy(entry => entry.Scope).ToArray();
+        foreach (var scope in scopes)
+            EmitScope(sb, indent, className, scope.Key, scope.Max(entry => entry.Triggers.Length));
 
-        // Private attached State property
-        sb.Append(indent).AppendLine("    private static readonly global::System.Windows.DependencyProperty StateProperty =");
-        sb.Append(indent).AppendLine("        global::System.Windows.DependencyProperty.RegisterAttached(");
-        sb.Append(indent).AppendLine("            \"State\",");
-        sb.Append(indent).AppendLine("            typeof(TriggerState),");
-        sb.Append(indent).Append("            typeof(").Append(className).AppendLine("));");
-        sb.AppendLine();
+        var plans = entries.Select(entry => new ConditionPlan(entry)).ToArray();
+        EmitChangeTracking(sb, indent, plans);
+        EmitApplySlot(sb, indent, plans);
 
-        if (needsFrozenBrushHelper)
-        {
-            sb.Append(indent).AppendLine("    private static global::System.Windows.Media.SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)");
-            sb.Append(indent).AppendLine("    {");
-            sb.Append(indent).AppendLine("        var brush = new global::System.Windows.Media.SolidColorBrush(global::System.Windows.Media.Color.FromArgb(a, r, g, b));");
-            sb.Append(indent).AppendLine("        brush.Freeze();");
-            sb.Append(indent).AppendLine("        return brush;");
-            sb.Append(indent).AppendLine("    }");
-            sb.AppendLine();
-        }
-
-        if (needsFrozenTextDecorationsHelper)
-        {
-            sb.Append(indent).AppendLine("    private static global::System.Windows.TextDecorationCollection CreateFrozenTextDecorations(params global::System.Windows.TextDecorationCollection[] parts)");
-            sb.Append(indent).AppendLine("    {");
-            sb.Append(indent).AppendLine("        var collection = new global::System.Windows.TextDecorationCollection();");
-            sb.Append(indent).AppendLine("        for (int i = 0; i < parts.Length; i++)");
-            sb.Append(indent).AppendLine("        {");
-            sb.Append(indent).AppendLine("            var part = parts[i];");
-            sb.Append(indent).AppendLine("            for (int j = 0; j < part.Count; j++)");
-            sb.Append(indent).AppendLine("                collection.Add(part[j]);");
-            sb.Append(indent).AppendLine("        }");
-            sb.Append(indent).AppendLine("        collection.Freeze();");
-            sb.Append(indent).AppendLine("        return collection;");
-            sb.Append(indent).AppendLine("    }");
-            sb.AppendLine();
-        }
-
-        foreach (var (fieldName, cached) in orderedCached)
-        {
-            sb.Append(indent).Append("    private static readonly ").Append(cached.FieldType)
-                .Append(' ').Append(fieldName).Append(" = ").Append(cached.InitExpr).AppendLine(";");
-        }
-        if (orderedCached.Count > 0) sb.AppendLine();
-
-        // OnSlotChanged
-        sb.Append(indent).AppendLine("    private static void OnSlotChanged(global::System.Windows.DependencyObject d, global::System.Windows.DependencyPropertyChangedEventArgs e)");
-        sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        int slot = (int)e.NewValue;");
-        sb.Append(indent).AppendLine("        if (slot < 0) return;");
-        sb.Append(indent).AppendLine("        var element = d as global::System.Windows.FrameworkElement;");
-        sb.Append(indent).AppendLine("        if (element == null || element.GetValue(StateProperty) != null) return;");
-        sb.Append(indent).AppendLine("        var state = new TriggerState(element, slot);");
-        sb.Append(indent).AppendLine("        element.SetValue(StateProperty, state);");
-        sb.Append(indent).AppendLine("        state.BindRow(element.DataContext);");
-        sb.Append(indent).AppendLine("    }");
-        sb.AppendLine();
-
-        // Matches(int slot, string name)
-        sb.Append(indent).AppendLine("    private static bool Matches(int slot, string name)");
-        sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        if (string.IsNullOrEmpty(name)) return true;");
-        sb.Append(indent).AppendLine("        switch (slot)");
-        sb.Append(indent).AppendLine("        {");
-        for (var i = 0; i < resolvedEntries.Count; i++)
-        {
-            var entry = resolvedEntries[i].Entry;
-            var props = entry.Triggers.Select(t => t.Condition.PropertyName).Distinct(StringComparer.Ordinal).ToArray();
-            sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
-            sb.Append(indent).Append("                return ");
-            for (var p = 0; p < props.Length; p++)
-            {
-                if (p > 0) sb.Append(" || ");
-                sb.Append("string.Equals(name, ").Append(CodeGenUtilities.EscapeStringLiteral(props[p]))
-                    .Append(", global::System.StringComparison.Ordinal)");
-            }
-            sb.AppendLine(";");
-        }
-        sb.Append(indent).AppendLine("            default:");
-        sb.Append(indent).AppendLine("                return false;");
-        sb.Append(indent).AppendLine("        }");
-        sb.Append(indent).AppendLine("    }");
-        sb.AppendLine();
-
-        // ApplySlot(int slot, FrameworkElement element, object rowObj, ref int lastMask)
-        sb.Append(indent).AppendLine("    private static void ApplySlot(int slot, global::System.Windows.FrameworkElement element, object rowObj, ref int lastMask)");
-        sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        switch (slot)");
-        sb.Append(indent).AppendLine("        {");
-        for (var i = 0; i < resolvedEntries.Count; i++)
-        {
-            var (entry, perTrigger) = resolvedEntries[i];
-            var targetTypeName = entry.TargetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            var rowTypeName = entry.RowType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-
-            sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
-            sb.Append(indent).AppendLine("            {");
-            sb.Append(indent).Append("                var el = element as ").Append(targetTypeName).AppendLine(";");
-            sb.Append(indent).AppendLine("                if (el == null) return;");
-            for (var t = 0; t < entry.Triggers.Length; t++)
-                sb.Append(indent).Append("                bool m").Append(t.ToString(CultureInfo.InvariantCulture)).AppendLine(" = false;");
-            sb.Append(indent).Append("                if (rowObj is ").Append(rowTypeName).AppendLine(" row)");
-            sb.Append(indent).AppendLine("                {");
-            for (var t = 0; t < entry.Triggers.Length; t++)
-            {
-                var cond = entry.Triggers[t].Condition;
-                sb.Append(indent).Append("                    m").Append(t.ToString(CultureInfo.InvariantCulture))
-                    .Append(" = ").Append(EmitCondition(cond)).AppendLine(";");
-            }
-            sb.Append(indent).AppendLine("                }");
-            sb.Append(indent).Append("                int mask = ");
-            for (var t = 0; t < entry.Triggers.Length; t++)
-            {
-                if (t > 0) sb.Append(" | ");
-                sb.Append("(m").Append(t.ToString(CultureInfo.InvariantCulture)).Append(" ? ")
-                    .Append((1 << t).ToString(CultureInfo.InvariantCulture)).Append(" : 0)");
-            }
-            sb.AppendLine(";");
-            sb.Append(indent).AppendLine("                int prevMask = lastMask;");
-            sb.Append(indent).AppendLine("                if (mask == prevMask) return;");
-            sb.Append(indent).AppendLine("                lastMask = mask;");
-
-            // Collect ordered distinct properties touched by any trigger in this slot.
-            var touchedProperties = new List<(string PropName, string DpFieldExpr)>();
-            var seenProps = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var list in perTrigger)
-            {
-                foreach (var (spec, _) in list)
-                {
-                    if (seenProps.Add(spec.PropertyName))
-                        touchedProperties.Add((spec.PropertyName, spec.DpFieldExpr));
-                }
-            }
-
-            foreach (var (propName, dpFieldExpr) in touchedProperties)
-            {
-                // WPF Style.Triggers precedence: later trigger wins over earlier trigger.
-                var writers = new List<(int TriggerIndex, string ValueCode)>();
-                var propBitMask = 0;
-                for (var t = perTrigger.Count - 1; t >= 0; t--)
-                {
-                    foreach (var (spec, valueCode) in perTrigger[t])
-                    {
-                        if (spec.PropertyName == propName)
-                        {
-                            writers.Add((t, valueCode));
-                            propBitMask |= 1 << t;
-                            break;
-                        }
-                    }
-                }
-
-                for (var w = 0; w < writers.Count; w++)
-                {
-                    var (triggerIndex, valueCode) = writers[w];
-                    sb.Append(indent).Append(w == 0 ? "                if (m" : "                else if (m")
-                        .Append(triggerIndex.ToString(CultureInfo.InvariantCulture))
-                        .Append(") el.").Append(propName).Append(" = ").Append(valueCode).AppendLine(";");
-                }
-                sb.Append(indent).Append("                else if ((prevMask & ")
-                    .Append(propBitMask.ToString(CultureInfo.InvariantCulture))
-                    .Append(") != 0) el.ClearValue(").Append(dpFieldExpr).AppendLine(");");
-            }
-
-            sb.Append(indent).AppendLine("                break;");
-            sb.Append(indent).AppendLine("            }");
-        }
-        sb.Append(indent).AppendLine("        }");
-        sb.Append(indent).AppendLine("    }");
-        sb.AppendLine();
-
-        // WeakListener + TriggerState (100% C# 7.3 compatible)
-        EmitRuntimeClasses(sb, indent);
+        // The trigger helper can also be compiled independently under C# 7.3.
+        EmitRuntimeClasses(sb, indent, scopes.Length == 1
+            ? scopes[0].Key + "StateProperty"
+            : "named ? StateProperty : StyleStateProperty");
 
         sb.Append(indent).AppendLine("}");
         if (hasNamespace)
@@ -518,121 +372,374 @@ internal sealed class WpfNativeDirectDataTriggers
         return sb.ToString();
     }
 
-    private static void EmitRuntimeClasses(StringBuilder sb, string indent)
+    private static void EmitScope(StringBuilder sb, string indent, string owner, string scope, int count)
     {
-        sb.Append(indent).AppendLine("    private sealed class WeakListener");
+        var named = scope.Length == 0 ? "true" : "false";
+        var pad = indent + "    ";
+        sb.AppendLine($$"""
+            {{pad}}public static readonly global::System.Windows.DependencyProperty {{scope}}SlotProperty =
+            {{pad}}    global::System.Windows.DependencyProperty.RegisterAttached("{{scope}}Slot", typeof(int), typeof({{owner}}),
+            {{pad}}        new global::System.Windows.PropertyMetadata(-1, On{{scope}}SlotChanged));
+            {{pad}}public static int Get{{scope}}Slot(global::System.Windows.DependencyObject obj) => (int)obj.GetValue({{scope}}SlotProperty);
+            {{pad}}public static void Set{{scope}}Slot(global::System.Windows.DependencyObject obj, int value) => obj.SetValue({{scope}}SlotProperty, value);
+
+            {{pad}}private static readonly global::System.Windows.DependencyProperty {{scope}}StateProperty =
+            {{pad}}    global::System.Windows.DependencyProperty.RegisterAttached("{{scope}}State", typeof(TriggerState), typeof({{owner}}));
+
+            {{pad}}public static readonly global::System.Windows.DependencyProperty {{scope}}DisconnectedProperty =
+            {{pad}}    global::System.Windows.DependencyProperty.RegisterAttached("{{scope}}Disconnected", typeof(bool), typeof({{owner}}),
+            {{pad}}        new global::System.Windows.PropertyMetadata(false, On{{scope}}Disconnected));
+            {{pad}}public static bool Get{{scope}}Disconnected(global::System.Windows.DependencyObject obj) => (bool)obj.GetValue({{scope}}DisconnectedProperty);
+            {{pad}}public static void Set{{scope}}Disconnected(global::System.Windows.DependencyObject obj, bool value) => obj.SetValue({{scope}}DisconnectedProperty, value);
+            {{pad}}private static void On{{scope}}Disconnected(global::System.Windows.DependencyObject obj, global::System.Windows.DependencyPropertyChangedEventArgs args)
+            {{pad}}{
+            {{pad}}    if ((bool)args.NewValue && obj.GetValue({{scope}}StateProperty) is TriggerState state) state.SuspendRow();
+            {{pad}}}
+            """);
+        for (var i = 0; i < count; i++)
+        {
+            var name = scope + "Match" + i.ToString(CultureInfo.InvariantCulture);
+            sb.AppendLine($$"""
+                {{pad}}public static readonly global::System.Windows.DependencyProperty {{name}}Property =
+                {{pad}}    global::System.Windows.DependencyProperty.RegisterAttached("{{name}}", typeof(bool), typeof({{owner}}), new global::System.Windows.PropertyMetadata(false));
+                {{pad}}public static bool Get{{name}}(global::System.Windows.DependencyObject obj) => (bool)obj.GetValue({{name}}Property);
+                {{pad}}public static void Set{{name}}(global::System.Windows.DependencyObject obj, bool value) => obj.SetValue({{name}}Property, value);
+                """);
+        }
+
+        // A detached presenter may replace its template or style without Unloaded.
+        sb.AppendLine($$"""
+            {{pad}}private static void On{{scope}}SlotChanged(global::System.Windows.DependencyObject d, global::System.Windows.DependencyPropertyChangedEventArgs e)
+            {{pad}}{
+            {{pad}}    if (!(d is global::System.Windows.FrameworkElement element)) return;
+            {{pad}}    if (element.GetValue({{scope}}StateProperty) is TriggerState old)
+            {{pad}}    {
+            {{pad}}        element.ClearValue({{scope}}StateProperty);
+            {{pad}}        old.Retire();
+            """);
+        for (var i = 0; i < count; i++)
+            sb.Append(pad).Append("        element.ClearValue(").Append(scope).Append("Match")
+                .Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine("Property);");
+        sb.AppendLine($$"""
+            {{pad}}    }
+            {{pad}}    int slot = (int)e.NewValue;
+            {{pad}}    if (slot < 0) return;
+            {{pad}}    var state = new TriggerState(element, slot, {{named}});
+            {{pad}}    element.SetValue({{scope}}StateProperty, state);
+            {{pad}}    state.Connect();
+            {{pad}}}
+
+            """);
+    }
+
+    // The same getter can participate in several triggers and comparisons. Listen for
+    // its name once, then read each distinct CLR getter once per invalidation. A simple
+    // one-property slot has no partial updates, so its results can live in locals.
+    private sealed class ConditionPlan
+    {
+        internal IGrouping<string, TriggerCondition>[] Signals { get; }
+        internal Dictionary<TriggerCondition, string> Results { get; } = new();
+        internal bool Incremental => Signals.Length > 1;
+
+        internal ConditionPlan(Entry entry)
+        {
+            var tests = entry.Triggers.SelectMany(trigger => trigger.Conditions)
+                .Select(test => test.Condition).Distinct().ToArray();
+            Signals = tests.GroupBy(test => test.PropertyName, StringComparer.OrdinalIgnoreCase).ToArray();
+            for (var i = 0; i < tests.Length; i++)
+                Results.Add(tests[i], (Incremental ? "values.C" : "m") + i.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    private static void EmitChangeTracking(StringBuilder sb, string indent, ConditionPlan[] plans)
+    {
+        // Slots reuse the same field indices. State belongs to a single target element.
+        var maxProperties = plans.Max(plan => plan.Signals.Length);
+        sb.Append(indent).AppendLine("    private struct Changes");
         sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        private readonly global::System.WeakReference<TriggerState> target;");
-        sb.Append(indent).AppendLine("        internal readonly global::System.ComponentModel.PropertyChangedEventHandler Handler;");
+        sb.Append(indent).AppendLine("        internal bool All;");
+        if (maxProperties > 1)
+            for (var p = 0; p < maxProperties; p++)
+                sb.Append(indent).Append("        internal bool P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
+        sb.Append(indent).AppendLine("    }");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("        internal WeakListener(TriggerState owner)");
-        sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            target = new global::System.WeakReference<TriggerState>(owner);");
-        sb.Append(indent).AppendLine("            Handler = OnPropertyChanged;");
-        sb.Append(indent).AppendLine("        }");
+        sb.Append(indent).AppendLine("    private struct ConditionValues");
+        sb.Append(indent).AppendLine("    {");
+        var cacheCount = plans.Select(plan => plan.Incremental ? plan.Results.Count : 0).Max();
+        for (var c = 0; c < cacheCount; c++)
+            sb.Append(indent).Append("        internal bool C").Append(c.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
+        sb.Append(indent).AppendLine("    }");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("        private void OnPropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)");
+
+        sb.Append(indent).AppendLine("    private static bool RecordChange(int slot, string name, ref Changes changes)");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).AppendLine("        if (changes.All) return true;");
+        sb.Append(indent).AppendLine("        if (string.IsNullOrEmpty(name)) { changes.All = true; return true; }");
+        sb.Append(indent).AppendLine("        switch (slot)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            TriggerState owner;");
-        sb.Append(indent).AppendLine("            if (target.TryGetTarget(out owner))");
-        sb.Append(indent).AppendLine("                owner.OnSourcePropertyChanged(sender, args);");
-        sb.Append(indent).AppendLine("            else if (sender is global::System.ComponentModel.INotifyPropertyChanged notifier)");
-        sb.Append(indent).AppendLine("                notifier.PropertyChanged -= Handler;");
+        for (var i = 0; i < plans.Length; i++)
+        {
+            var signals = plans[i].Signals;
+            sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
+            for (var p = 0; p < signals.Length; p++)
+            {
+                sb.Append(indent).Append(signals.Length == 1 ? "                return " : "                if (")
+                    .Append("string.Equals(name, ").Append(CodeGenUtilities.EscapeStringLiteral(signals[p].Key))
+                    .Append(", global::System.StringComparison.OrdinalIgnoreCase)");
+                if (signals.Length == 1)
+                    sb.AppendLine(";");
+                else
+                    sb.Append(") { changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; return true; }");
+            }
+            if (signals.Length > 1)
+                sb.Append(indent).AppendLine("                return false;");
+        }
+        sb.Append(indent).AppendLine("            default:");
+        sb.Append(indent).AppendLine("                return false;");
         sb.Append(indent).AppendLine("        }");
         sb.Append(indent).AppendLine("    }");
+        sb.AppendLine();
+    }
+
+    private void EmitApplySlot(StringBuilder sb, string indent, ConditionPlan[] plans)
+    {
+        sb.Append(indent).AppendLine("    private static void ApplySlot(int slot, global::System.Windows.FrameworkElement element, object rowObj, Changes dirty, ref ConditionValues values, ref int lastMask, ref bool invalidated)");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).AppendLine("        switch (slot)");
+        sb.Append(indent).AppendLine("        {");
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            var rowTypeName = entry.Source.RowType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            var plan = plans[i];
+            sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
+            sb.Append(indent).AppendLine("            {");
+            if (!plan.Incremental)
+                for (var m = 0; m < plan.Results.Count; m++)
+                    sb.Append(indent).Append("                bool m").Append(m.ToString(CultureInfo.InvariantCulture)).AppendLine(" = false;");
+            sb.Append(indent).Append("                if (rowObj is ").Append(rowTypeName).AppendLine(" row)");
+            sb.Append(indent).AppendLine("                {");
+            for (var p = 0; p < plan.Signals.Length; p++)
+                EmitReads(sb, indent + "                    ", plan, p);
+            sb.Append(indent).AppendLine("                }");
+            if (plan.Incremental)
+                sb.Append(indent).AppendLine("                else values = default;");
+            sb.Append(indent).Append("                int mask = ");
+            for (var t = 0; t < entry.Triggers.Length; t++)
+            {
+                if (t > 0) sb.Append(" | ");
+                sb.Append("(").Append(string.Join(" && ", entry.Triggers[t].Conditions.Select(test => plan.Results[test.Condition]))).Append(" ? ")
+                    .Append((1 << t).ToString(CultureInfo.InvariantCulture)).Append(" : 0)");
+            }
+            sb.AppendLine(";");
+            sb.Append(indent).AppendLine("                int changes = mask ^ lastMask;");
+            sb.Append(indent).AppendLine("                if (invalidated || changes == 0) return;");
+
+            for (var t = 0; t < entry.Triggers.Length; t++)
+            {
+                var index = t.ToString(CultureInfo.InvariantCulture);
+                var bit = (1 << t).ToString(CultureInfo.InvariantCulture);
+                sb.Append(indent).Append("                if ((changes & ").Append(bit).AppendLine(") != 0)");
+                sb.Append(indent).AppendLine("                {");
+                sb.Append(indent).Append("                    lastMask ^= ").Append(bit).AppendLine(";");
+                sb.Append(indent).Append("                    element.SetValue(").Append(entry.Scope).Append("Match").Append(index)
+                    .Append("Property, (mask & ").Append(bit).AppendLine(") != 0 ? BoxedTrue : BoxedFalse);");
+                if (t + 1 < entry.Triggers.Length)
+                    sb.Append(indent).AppendLine("                    if (invalidated) return;");
+                sb.Append(indent).AppendLine("                }");
+            }
+            sb.Append(indent).AppendLine("                break;");
+            sb.Append(indent).AppendLine("            }");
+        }
+        sb.Append(indent).AppendLine("        }");
+        sb.Append(indent).AppendLine("    }");
+        sb.AppendLine();
+    }
+
+    private static void EmitReads(StringBuilder sb, string indent, ConditionPlan plan, int signal)
+    {
+        if (plan.Incremental)
+        {
+            sb.Append(indent).Append("if (dirty.All || dirty.P")
+                .Append(signal.ToString(CultureInfo.InvariantCulture)).AppendLine(")");
+            sb.Append(indent).AppendLine("{");
+        }
+        var pad = plan.Incremental ? indent + "    " : indent;
+        // WPF listens case-insensitively, but C# can expose two distinct getters.
+        foreach (var group in plan.Signals[signal].GroupBy(test => test.PropertyName, StringComparer.Ordinal))
+        {
+            sb.Append(pad).AppendLine("try");
+            sb.Append(pad).AppendLine("{");
+            sb.Append(pad).Append("    var value = row.").Append(CodeGenUtilities.EscapeIdentifier(group.Key)).AppendLine(";");
+            foreach (var test in group)
+                sb.Append(pad).Append("    ").Append(plan.Results[test]).Append(" = ").Append(EmitCondition(test)).AppendLine(";");
+            sb.Append(pad).AppendLine("}");
+            // A failed getter unsets only its own comparisons. New locals start false.
+            sb.Append(pad).Append("catch (global::System.Exception error) when (CanRecover(error)) {");
+            if (plan.Incremental)
+                foreach (var test in group)
+                    sb.Append(" ").Append(plan.Results[test]).Append(" = false;");
+            sb.AppendLine(" }");
+        }
+        if (plan.Incremental)
+            sb.Append(indent).AppendLine("}");
+    }
+
+    private static void EmitRuntimeClasses(StringBuilder sb, string indent, string stateProperty)
+    {
+        sb.Append(indent).AppendLine("    private static readonly object BoxedTrue = true;");
+        sb.Append(indent).AppendLine("    private static readonly object BoxedFalse = false;");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("    private static bool CanRecover(global::System.Exception error)");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).AppendLine("        return !(error is global::System.OutOfMemoryException || error is global::System.StackOverflowException ||");
+        sb.Append(indent).AppendLine("            error is global::System.AccessViolationException || error is global::System.OperationCanceledException);");
+        sb.Append(indent).AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine(WpfPropertyLinkEmitter.Emit(indent + "    ", "TriggerState"));
         sb.AppendLine();
         sb.Append(indent).AppendLine("    private sealed class TriggerState");
         sb.Append(indent).AppendLine("    {");
         sb.Append(indent).AppendLine("        private readonly global::System.Windows.FrameworkElement element;");
         sb.Append(indent).AppendLine("        private readonly int slot;");
+        sb.Append(indent).AppendLine("        private readonly bool named;");
+        sb.Append(indent).AppendLine("        private readonly global::System.Windows.DependencyPropertyChangedEventHandler contextChanged;");
+        sb.Append(indent).AppendLine("        private global::System.Windows.FrameworkElement contextOwner;");
+        sb.Append(indent).AppendLine("        private bool connected;");
         sb.Append(indent).AppendLine("        private volatile global::System.ComponentModel.INotifyPropertyChanged source;");
-        sb.Append(indent).AppendLine("        private WeakListener listener;");
+        sb.Append(indent).AppendLine("        private PropertyLink listener;");
         sb.Append(indent).AppendLine("        private object currentRow;");
         sb.Append(indent).AppendLine("        private int lastMask;");
-        sb.Append(indent).AppendLine("        private int pending;");
+        sb.Append(indent).AppendLine("        private bool refreshing;");
+        sb.Append(indent).AppendLine("        private bool invalidated;");
+        sb.Append(indent).AppendLine("        private ConditionValues values;");
+        sb.Append(indent).AppendLine("        private volatile int rowGeneration;");
+        sb.Append(indent).AppendLine("        private int queuedGeneration;");
+        sb.Append(indent).AppendLine("        private Changes queued;");
+        sb.Append(indent).AppendLine("        private bool pending;");
         sb.Append(indent).AppendLine("        private global::System.Action flushCallback;");
         sb.Append(indent).AppendLine("        private global::System.EventHandler abortCallback;");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("        internal TriggerState(global::System.Windows.FrameworkElement element, int slot)");
+        sb.Append(indent).AppendLine("        internal TriggerState(global::System.Windows.FrameworkElement element, int slot, bool named)");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            this.element = element;");
         sb.Append(indent).AppendLine("            this.slot = slot;");
-        sb.Append(indent).AppendLine("            element.DataContextChanged += OnDataContextChanged;");
-        sb.Append(indent).AppendLine("            element.Unloaded += OnUnloaded;");
-        sb.Append(indent).AppendLine("            element.Loaded += OnLoaded;");
+        sb.Append(indent).AppendLine("            this.named = named;");
+        sb.Append(indent).AppendLine("            contextChanged = OnDataContextChanged;");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+        // The presenter owns a template trigger. Its first named target may override
+        // DataContext or unload independently, e.g. when another tab is selected.
+        sb.Append(indent).AppendLine("        internal void Connect()");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).Append("            if (!global::System.Object.ReferenceEquals(this, element.GetValue(").Append(stateProperty).AppendLine("))) return;");
+        sb.Append(indent).AppendLine("            var owner = named ? element.TemplatedParent as global::System.Windows.FrameworkElement ?? element : element;");
+        sb.Append(indent).AppendLine("            if (!global::System.Object.ReferenceEquals(owner, contextOwner))");
+        sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).AppendLine("                Retire();");
+        sb.Append(indent).AppendLine("                contextOwner = owner;");
+        sb.Append(indent).AppendLine("                owner.Loaded += OnLoaded;");
+        sb.Append(indent).AppendLine("                owner.Unloaded += OnUnloaded;");
+        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("            if (connected) return;");
+        sb.Append(indent).AppendLine("            connected = true;");
+        sb.Append(indent).AppendLine("            owner.DataContextChanged += contextChanged;");
+        sb.Append(indent).AppendLine("            BindRow(owner.DataContext);");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void OnDataContextChanged(object sender, global::System.Windows.DependencyPropertyChangedEventArgs e)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            BindRow(e.NewValue);");
+        sb.Append(indent).AppendLine("            if (connected && global::System.Object.ReferenceEquals(sender, contextOwner)) BindRow(contextOwner.DataContext);");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("        internal void BindRow(object row)");
+        sb.Append(indent).AppendLine("        internal void SuspendRow()");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            invalidated = true;");
+        sb.Append(indent).AppendLine("            currentRow = global::System.Windows.Data.BindingOperations.DisconnectedSource;");
+        sb.Append(indent).AppendLine("            DetachSource();");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("        private void BindRow(object row)");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            if (global::System.Object.ReferenceEquals(row, global::System.Windows.Data.BindingOperations.DisconnectedSource))");
         sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                DetachSource();");
-        sb.Append(indent).AppendLine("                currentRow = null;");
+        sb.Append(indent).AppendLine("                SuspendRow();");
         sb.Append(indent).AppendLine("                return;");
         sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            if (global::System.Object.ReferenceEquals(currentRow, row))");
-        sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                Refresh();");
-        sb.Append(indent).AppendLine("                return;");
-        sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            DetachSource();");
         sb.Append(indent).AppendLine("            currentRow = row;");
-        sb.Append(indent).AppendLine("            AttachSource(row);");
-        sb.Append(indent).AppendLine("            Refresh();");
+        sb.Append(indent).AppendLine("            Refresh(new Changes { All = true });");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("        private void AttachSource(object row)");
+        sb.Append(indent).AppendLine("        private void SyncSource()");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            var notifier = row as global::System.ComponentModel.INotifyPropertyChanged;");
-        sb.Append(indent).AppendLine("            if (notifier != null)");
-        sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                source = notifier;");
-        sb.Append(indent).AppendLine("                if (listener == null) listener = new WeakListener(this);");
-        sb.Append(indent).AppendLine("                notifier.PropertyChanged += listener.Handler;");
-        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("            var notifier = currentRow as global::System.ComponentModel.INotifyPropertyChanged;");
+        sb.Append(indent).AppendLine("            if (global::System.Object.ReferenceEquals(source, notifier)) return;");
+        sb.Append(indent).AppendLine("            DetachSource();");
+        sb.Append(indent).AppendLine("            if (invalidated || notifier == null) return;");
+        sb.Append(indent).AppendLine("            source = notifier;");
+        sb.Append(indent).AppendLine("            if (listener == null)");
+        sb.Append(indent).AppendLine("                listener = new PropertyLink(new global::System.WeakReference<TriggerState>(this));");
+        sb.Append(indent).AppendLine("            listener.Attach(notifier);");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void DetachSource()");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            var current = source;");
         sb.Append(indent).AppendLine("            source = null;");
-        sb.Append(indent).AppendLine("            if (current != null && listener != null)");
-        sb.Append(indent).AppendLine("                current.PropertyChanged -= listener.Handler;");
+        sb.Append(indent).AppendLine("            unchecked { rowGeneration++; }");
+        sb.Append(indent).AppendLine("            listener?.Detach();");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void OnLoaded(object sender, global::System.Windows.RoutedEventArgs args)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            var row = element.DataContext;");
-        sb.Append(indent).AppendLine("            if (!global::System.Object.ReferenceEquals(currentRow, row))");
-        sb.Append(indent).AppendLine("                BindRow(row);");
-        sb.Append(indent).AppendLine("            else if (source == null && row is global::System.ComponentModel.INotifyPropertyChanged)");
-        sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                AttachSource(row);");
-        sb.Append(indent).AppendLine("                Refresh();");
-        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("            Connect();");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("        internal void Retire()");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            if (contextOwner == null) return;");
+        sb.Append(indent).AppendLine("            contextOwner.Loaded -= OnLoaded;");
+        sb.Append(indent).AppendLine("            contextOwner.Unloaded -= OnUnloaded;");
+        sb.Append(indent).AppendLine("            Disconnect();");
+        sb.Append(indent).AppendLine("            contextOwner = null;");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void OnUnloaded(object sender, global::System.Windows.RoutedEventArgs args)");
         sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            if (global::System.Object.ReferenceEquals(sender, contextOwner)) Disconnect();");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("        private void Disconnect()");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            if (!connected) return;");
+        sb.Append(indent).AppendLine("            connected = false;");
+        sb.Append(indent).AppendLine("            contextOwner.DataContextChanged -= contextChanged;");
+        sb.Append(indent).AppendLine("            invalidated = true;");
+        sb.Append(indent).AppendLine("            currentRow = null;");
         sb.Append(indent).AppendLine("            DetachSource();");
-        sb.Append(indent).AppendLine("            global::System.Threading.Interlocked.Exchange(ref pending, 0);");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        internal void OnSourcePropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            if (!global::System.Object.ReferenceEquals(sender, source)) return;");
-        sb.Append(indent).AppendLine("            if (args != null && !Matches(slot, args.PropertyName)) return;");
+        sb.Append(indent).AppendLine("            var generation = rowGeneration;");
+        sb.Append(indent).AppendLine("            if (sender == null || !global::System.Object.ReferenceEquals(sender, source)) return;");
+        sb.Append(indent).AppendLine("            var name = args?.PropertyName;");
         sb.Append(indent).AppendLine("            if (element.Dispatcher.CheckAccess())");
         sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                Refresh();");
+        sb.Append(indent).AppendLine("                Changes changes = default;");
+        sb.Append(indent).AppendLine("                if (RecordChange(slot, name, ref changes)) Refresh(changes);");
         sb.Append(indent).AppendLine("                return;");
         sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            if (global::System.Threading.Interlocked.Exchange(ref pending, 1) != 0) return;");
+        // Queue only properties that changed in this row's current subscription. A single
+        // dispatch can service a newly attached row but may never replay the old flags.
+        sb.Append(indent).AppendLine("            lock (listener)");
+        sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).AppendLine("                if (generation != rowGeneration) return;");
+        sb.Append(indent).AppendLine("                if (generation != queuedGeneration) queued = default;");
+        sb.Append(indent).AppendLine("                if (!RecordChange(slot, name, ref queued)) return;");
+        sb.Append(indent).AppendLine("                queuedGeneration = generation;");
+        sb.Append(indent).AppendLine("                if (pending) return;");
+        sb.Append(indent).AppendLine("                pending = true;");
+        sb.Append(indent).AppendLine("            }");
         sb.Append(indent).AppendLine("            var cb = flushCallback;");
         sb.Append(indent).AppendLine("            if (cb == null)");
         sb.Append(indent).AppendLine("            {");
@@ -652,35 +759,62 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("            }");
         sb.Append(indent).AppendLine("            catch");
         sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                global::System.Threading.Interlocked.Exchange(ref pending, 0);");
+        sb.Append(indent).AppendLine("                OnAborted(null, null);");
         sb.Append(indent).AppendLine("                throw;");
         sb.Append(indent).AppendLine("            }");
         sb.Append(indent).AppendLine("            op.Aborted += ab;");
         sb.Append(indent).AppendLine("            if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)");
-        sb.Append(indent).AppendLine("                global::System.Threading.Interlocked.Exchange(ref pending, 0);");
+        sb.Append(indent).AppendLine("                OnAborted(null, null);");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void OnFlush()");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            global::System.Threading.Interlocked.Exchange(ref pending, 0);");
-        sb.Append(indent).AppendLine("            Refresh();");
+        sb.Append(indent).AppendLine("            Changes changes;");
+        sb.Append(indent).AppendLine("            lock (listener)");
+        sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).AppendLine("                pending = false;");
+        sb.Append(indent).AppendLine("                changes = queued;");
+        sb.Append(indent).AppendLine("                queued = default;");
+        sb.Append(indent).AppendLine("                if (rowGeneration != queuedGeneration) return;");
+        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("            Refresh(changes);");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void OnAborted(object sender, global::System.EventArgs e)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            global::System.Threading.Interlocked.Exchange(ref pending, 0);");
+        sb.Append(indent).AppendLine("            lock (listener) { pending = false; queued = default; }");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("        internal void Refresh()");
+        // An event accessor, getter or setter can change the row. Finish the current
+        // subscription operation before binding again, then evaluate only the latest row.
+        sb.Append(indent).AppendLine("        private void Refresh(Changes changes)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            ApplySlot(slot, element, currentRow, ref lastMask);");
+        sb.Append(indent).AppendLine("            if (!connected) return;");
+        sb.Append(indent).AppendLine("            if (refreshing) { invalidated = true; return; }");
+        sb.Append(indent).AppendLine("            refreshing = true;");
+        sb.Append(indent).AppendLine("            try");
+        sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).AppendLine("                do");
+        sb.Append(indent).AppendLine("                {");
+        sb.Append(indent).AppendLine("                    if (global::System.Object.ReferenceEquals(currentRow, global::System.Windows.Data.BindingOperations.DisconnectedSource)) return;");
+        sb.Append(indent).AppendLine("                    invalidated = false;");
+        sb.Append(indent).AppendLine("                    if (changes.All)");
+        sb.Append(indent).AppendLine("                    {");
+        sb.Append(indent).AppendLine("                        SyncSource();");
+        sb.Append(indent).AppendLine("                        if (invalidated) continue;");
+        sb.Append(indent).AppendLine("                    }");
+        sb.Append(indent).AppendLine("                    ApplySlot(slot, element, currentRow, changes, ref values, ref lastMask, ref invalidated);");
+        sb.Append(indent).AppendLine("                    changes.All = true;");
+        sb.Append(indent).AppendLine("                } while (invalidated && connected);");
+        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("            finally { refreshing = false; }");
         sb.Append(indent).AppendLine("        }");
         sb.Append(indent).AppendLine("    }");
     }
 
     private static string EmitCondition(TriggerCondition condition)
     {
-        var prop = "row." + CodeGenUtilities.EscapeIdentifier(condition.PropertyName);
+        const string prop = "value";
         return condition.Kind switch
         {
             ConditionKind.BoolTrue => condition.IsNullable ? prop + " == true" : prop,
@@ -693,87 +827,89 @@ internal sealed class WpfNativeDirectDataTriggers
         };
     }
 
-    private bool TryParseDataTrigger(
-        XamlObjectNode triggerNode,
-        INamedTypeSymbol hostType,
-        INamedTypeSymbol rowType,
-        BindingContext context,
-        out TriggerSpec spec)
+    private bool TryParseTrigger(XamlObjectNode node, INamedTypeSymbol rowType, BindingContext context,
+        out ImmutableArray<Test> conditions, out List<XamlObjectNode> setters)
     {
-        spec = null!;
-        if (triggerNode.Condition is not null || triggerNode.Key is not null || triggerNode.FactoryMethod is not null ||
-            !triggerNode.ConstructorArguments.IsDefaultOrEmpty ||
-            triggerNode.XmlNamespace != WpfXmlNamespaces.Presentation || triggerNode.XmlTypeName != "DataTrigger")
-            return false;
-        if (!elementsByLocation.TryGetValue((triggerNode.Line, triggerNode.Column), out var triggerElement) ||
-            triggerElement.Name != Presentation + "DataTrigger")
+        conditions = default;
+        setters = new(node.ChildObjects);
+        if (node.Condition is not null || node.Key is not null || node.FactoryMethod is not null ||
+            !node.ConstructorArguments.IsDefaultOrEmpty || node.XmlNamespace != WpfXmlNamespaces.Presentation ||
+            node.XmlTypeName is not ("DataTrigger" or "MultiDataTrigger") ||
+            !elementsByLocation.TryGetValue((node.Line, node.Column), out var element) ||
+            element.Name != Presentation + node.XmlTypeName)
             return false;
 
-        // Reject EnterActions, ExitActions, DataTrigger.Binding, DataTrigger.Value, or any property element besides Setters.
-        var setterNodes = new List<XamlObjectNode>(triggerNode.ChildObjects);
-        foreach (var prop in triggerNode.PropertyElements)
+        var multi = node.XmlTypeName == "MultiDataTrigger";
+        XamlPropertyElement? conditionGroup = null;
+        foreach (var prop in node.PropertyElements)
         {
-            if (prop.Condition is not null) return false;
-            if (AfterDot(prop.PropertyName) == "Setters" && prop.XmlNamespace == WpfXmlNamespaces.Presentation)
-                setterNodes.AddRange(prop.ObjectValues);
+            if (prop.Condition is not null || prop.XmlNamespace != WpfXmlNamespaces.Presentation)
+                return false;
+            if (AfterDot(prop.PropertyName) == "Setters")
+                setters.AddRange(prop.ObjectValues);
+            else if (multi && AfterDot(prop.PropertyName) == "Conditions" && conditionGroup is null)
+                conditionGroup = prop;
             else
                 return false;
         }
-        // Extra safety on XML children (e.g., DataTrigger.EnterActions / ExitActions).
-        foreach (var child in triggerElement.Elements())
-        {
-            if (child.Name != Presentation + "Setter" && child.Name != Presentation + "DataTrigger.Setters")
-                return false;
-        }
-
-        if (setterNodes.Count == 0)
+        if (setters.Count == 0 || element.Elements().Any(child =>
+            child.Name != Presentation + "Setter" && child.Name != Presentation + (node.XmlTypeName + ".Setters") &&
+            !(multi && child.Name == Presentation + "MultiDataTrigger.Conditions")))
             return false;
 
-        XAttribute? bindingAttr = null;
-        string? valueAttr = null;
-        foreach (var attr in triggerElement.Attributes())
+        if (!multi)
+        {
+            if (!TryParseTest(element, rowType, context, out var test)) return false;
+            conditions = ImmutableArray.Create(test);
+            return true;
+        }
+        if (conditionGroup is null || conditionGroup.ObjectValues.Length < 2 ||
+            element.Attributes().Any(a => !a.IsNamespaceDeclaration))
+            return false;
+
+        var container = element.Element(Presentation + "MultiDataTrigger.Conditions");
+        if (container is null || container.Attributes().Any(a => !a.IsNamespaceDeclaration) ||
+            container.Elements().Count() != conditionGroup.ObjectValues.Length)
+            return false;
+
+        var conditionsScope = context.WithXmlNamespaces(conditionGroup.XmlNamespaces);
+        var tests = ImmutableArray.CreateBuilder<Test>(conditionGroup.ObjectValues.Length);
+        foreach (var child in conditionGroup.ObjectValues)
+        {
+            if (child.Condition is not null || child.XmlNamespace != WpfXmlNamespaces.Presentation ||
+                child.XmlTypeName != "Condition" ||
+                !elementsByLocation.TryGetValue((child.Line, child.Column), out var condition) ||
+                condition.Name != Presentation + "Condition" || condition.Parent != container || condition.HasElements ||
+                !TryParseTest(condition, rowType, conditionsScope.WithXmlNamespaces(child.XmlNamespaces), out var test))
+                return false;
+            tests.Add(test);
+        }
+        conditions = tests.MoveToImmutable();
+        return true;
+    }
+
+    private static bool TryParseTest(XElement element, INamedTypeSymbol rowType, BindingContext context, out Test test)
+    {
+        test = null!;
+        XAttribute? binding = null;
+        string? value = null;
+        foreach (var attr in element.Attributes())
         {
             if (attr.IsNamespaceDeclaration) continue;
-            if (attr.Name == "Binding" || attr.Name == "DataTrigger.Binding")
-            {
-                if (bindingAttr is not null) return false;
-                bindingAttr = attr;
-            }
-            else if (attr.Name == "Value" || attr.Name == "DataTrigger.Value")
-            {
-                if (valueAttr is not null) return false;
-                valueAttr = attr.Value;
-            }
+            if (binding is null && (attr.Name == "Binding" || attr.Name == element.Name.LocalName + ".Binding"))
+                binding = attr;
+            else if (value is null && (attr.Name == "Value" || attr.Name == element.Name.LocalName + ".Value"))
+                value = attr.Value;
             else
-            {
                 return false;
-            }
-        }
-        if (bindingAttr is null || valueAttr is null)
-            return false;
-
-        var triggerContext = context.WithXmlNamespaces(triggerNode.XmlNamespaces);
-        if (!TryParseSimpleBindProperty(bindingAttr.Value, triggerContext, out var propName))
-            return false;
-        if (!TryResolveTriggerCondition(rowType, propName, valueAttr, context.Compilation, out var condition, out var conditionProperty))
-            return false;
-
-        var settersByProp = new Dictionary<string, SetterSpec>(StringComparer.Ordinal);
-        var setterOrder = new List<string>();
-        foreach (var setterNode in setterNodes)
-        {
-            if (!TryParseSetter(setterNode, hostType, triggerContext, out var setterSpec))
-                return false;
-            if (!settersByProp.ContainsKey(setterSpec.PropertyName))
-                setterOrder.Add(setterSpec.PropertyName);
-            settersByProp[setterSpec.PropertyName] = setterSpec;
         }
 
-        var orderedSetters = ImmutableArray.CreateBuilder<SetterSpec>(setterOrder.Count);
-        foreach (var key in setterOrder)
-            orderedSetters.Add(settersByProp[key]);
+        if (binding is null || value is null ||
+            !TryParseSimpleBindProperty(binding.Value, context, out var propName) ||
+            !TryResolveTriggerCondition(rowType, propName, value, context.Compilation, out var condition, out var property))
+            return false;
 
-        spec = new TriggerSpec(condition, orderedSetters.ToImmutable(), bindingAttr, conditionProperty);
+        test = new Test(condition, binding, property);
         return true;
     }
 
@@ -885,9 +1021,8 @@ internal sealed class WpfNativeDirectDataTriggers
             return false;
         property = prop;
 
-        var inpc = compilation.GetTypeByMetadataName("System.ComponentModel.INotifyPropertyChanged");
-        var notifies = inpc is not null && Implements(rowType, inpc);
-        if (!notifies && WpfCompiledBinding.HasNativeSignal(rowType, prop, compilation))
+        if (!WpfCompiledBinding.IsReadSource(rowType, requiresNotifications: false, explicitSource: false) ||
+            WpfCompiledBinding.HasNativeSignal(rowType, prop, compilation))
             return false;
 
         var isNullable = false;
@@ -932,9 +1067,13 @@ internal sealed class WpfNativeDirectDataTriggers
         if (propType.TypeKind == TypeKind.Enum)
         {
             if (HasTypeConverterAttribute(propType)) return false;
-            var member = propType.GetMembers().OfType<IFieldSymbol>()
-                .FirstOrDefault(f => f.HasConstantValue && string.Equals(f.Name, trimmed, StringComparison.OrdinalIgnoreCase));
-            if (member is null) return false;
+            // WPF's enum converter can choose a different member order than Roslyn.
+            // Leave case collisions to the converter, even for an exact spelling.
+            var matches = propType.GetMembers().OfType<IFieldSymbol>()
+                .Where(f => f.HasConstantValue && string.Equals(f.Name, trimmed, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToArray();
+            if (matches.Length != 1 || IsObsoleteError(matches[0]) || IsObsoleteError(propType)) return false;
+            var member = matches[0];
             var enumExpr = propType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." +
                 CodeGenUtilities.EscapeIdentifier(member.Name);
             condition = new TriggerCondition(prop.Name, ConditionKind.Enum, enumExpr, isNullable);
@@ -948,9 +1087,9 @@ internal sealed class WpfNativeDirectDataTriggers
         XamlObjectNode setterNode,
         INamedTypeSymbol hostType,
         BindingContext context,
-        out SetterSpec spec)
+        out string property, bool named = false)
     {
-        spec = null!;
+        property = null!;
         if (setterNode.Condition is not null || setterNode.Key is not null || setterNode.FactoryMethod is not null ||
             !setterNode.ConstructorArguments.IsDefaultOrEmpty ||
             !setterNode.ChildObjects.IsDefaultOrEmpty ||
@@ -966,6 +1105,7 @@ internal sealed class WpfNativeDirectDataTriggers
         foreach (var attr in setterElement.Attributes())
         {
             if (attr.IsNamespaceDeclaration) continue;
+            if (named && attr.Name == "TargetName") continue;
             if (attr.Name == "Property")
             {
                 if (rawProp is not null) return false;
@@ -978,7 +1118,6 @@ internal sealed class WpfNativeDirectDataTriggers
             }
             else
             {
-                // Reject TargetName, BindsDirectlyToSource, etc.
                 return false;
             }
         }
@@ -989,6 +1128,7 @@ internal sealed class WpfNativeDirectDataTriggers
 
         var propToken = rawProp.Trim();
         var memberName = propToken;
+        var propertyOwner = hostType;
         if (XamlPropertyTokenSemantics.TrySplitOwnerQualifiedProperty(propToken, out var ownerToken, out var qualifiedMember))
         {
             if (!WpfNativeMarkupRewriter.TryResolveTypeQName(ownerToken, context.WithXmlNamespaces(setterNode.XmlNamespaces),
@@ -996,6 +1136,7 @@ internal sealed class WpfNativeDirectDataTriggers
                 return false;
             if (!TypeMemberFinder.IsSameOrDerivedFrom(hostType, ownerSymbol))
                 return false;
+            propertyOwner = ownerSymbol;
             memberName = qualifiedMember;
         }
 
@@ -1003,282 +1144,23 @@ internal sealed class WpfNativeDirectDataTriggers
                 "FontWeight" or "FontStyle" or "TextDecorations" or "IsEnabled"))
             return false;
 
-        var clrProp = TypeMemberFinder.FindProperty(hostType, memberName);
-        if (clrProp is null || clrProp.IsStatic ||
-            clrProp.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
+        // The original WPF Setter performs literal conversion (including brush freezing).
+        // Do not copy framework converters or write through a possibly hidden CLR wrapper.
+        if (FindDependencyPropertyOwner(propertyOwner, memberName) is null)
             return false;
-
-        var dpOwner = FindDependencyPropertyOwner(clrProp.ContainingType, memberName);
-        if (dpOwner is null)
-            return false;
-        var dpFieldExpr = dpOwner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + memberName + "Property";
-
-        var trimmedValue = rawValue.Trim();
-        switch (memberName)
-        {
-            case "Foreground":
-            case "Background":
-                if (clrProp.Type.ToDisplayString() != "System.Windows.Media.Brush")
-                    return false;
-                if (!TryParseBrushLiteral(trimmedValue, context.Compilation, out var brushCached))
-                    return false;
-                spec = new SetterSpec(memberName, dpFieldExpr, string.Empty, brushCached);
-                return true;
-
-            case "Opacity":
-                if (clrProp.Type.SpecialType != SpecialType.System_Double)
-                    return false;
-                if (!double.TryParse(trimmedValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var opacity) ||
-                    double.IsNaN(opacity) || double.IsInfinity(opacity))
-                    return false;
-                spec = new SetterSpec(memberName, dpFieldExpr, opacity.ToString("R", CultureInfo.InvariantCulture) + "d", null);
-                return true;
-
-            case "Visibility":
-                if (clrProp.Type.ToDisplayString() != "System.Windows.Visibility")
-                    return false;
-                var visMember = trimmedValue.ToLowerInvariant() switch
-                {
-                    "visible" => "Visible",
-                    "hidden" => "Hidden",
-                    "collapsed" => "Collapsed",
-                    _ => null
-                };
-                if (visMember is null) return false;
-                spec = new SetterSpec(memberName, dpFieldExpr, "global::System.Windows.Visibility." + visMember, null);
-                return true;
-
-            case "FontWeight":
-                if (clrProp.Type.ToDisplayString() != "System.Windows.FontWeight")
-                    return false;
-                if (!TryParseFontWeightLiteral(trimmedValue, context.Compilation, out var fwCached))
-                    return false;
-                spec = new SetterSpec(memberName, dpFieldExpr, string.Empty, fwCached);
-                return true;
-
-            case "FontStyle":
-                if (clrProp.Type.ToDisplayString() != "System.Windows.FontStyle")
-                    return false;
-                if (!TryParseFontStyleLiteral(trimmedValue, context.Compilation, out var fsCached))
-                    return false;
-                spec = new SetterSpec(memberName, dpFieldExpr, string.Empty, fsCached);
-                return true;
-
-            case "TextDecorations":
-                if (clrProp.Type.ToDisplayString() != "System.Windows.TextDecorationCollection")
-                    return false;
-                if (!TryParseTextDecorationsLiteral(trimmedValue, out var tdCached))
-                    return false;
-                spec = new SetterSpec(memberName, dpFieldExpr, string.Empty, tdCached);
-                return true;
-
-            case "IsEnabled":
-                if (clrProp.Type.SpecialType != SpecialType.System_Boolean)
-                    return false;
-                if (!bool.TryParse(trimmedValue, out var enabled))
-                    return false;
-                spec = new SetterSpec(memberName, dpFieldExpr, enabled ? "true" : "false", null);
-                return true;
-
-            default:
-                return false;
-        }
-    }
-
-    private static bool TryParseBrushLiteral(string trimmed, Compilation compilation, out CachedValue cached)
-    {
-        cached = null!;
-        if (trimmed.Length == 0) return false;
-
-        if (trimmed[0] == '#')
-        {
-            if (!TryParseHexColor(trimmed, out var a, out var r, out var g, out var b))
-                return false;
-            var key = $"Brush:Hex:{a:X2}{r:X2}{g:X2}{b:X2}";
-            var init = $"CreateFrozenBrush({a.ToString(CultureInfo.InvariantCulture)}, {r.ToString(CultureInfo.InvariantCulture)}, {g.ToString(CultureInfo.InvariantCulture)}, {b.ToString(CultureInfo.InvariantCulture)})";
-            cached = new CachedValue(key, "global::System.Windows.Media.SolidColorBrush", init,
-                NeedsFrozenBrushHelper: true, NeedsFrozenTextDecorationsHelper: false);
-            return true;
-        }
-
-        var brushesType = compilation.GetTypeByMetadataName("System.Windows.Media.Brushes");
-        var namedBrush = brushesType?.GetMembers().OfType<IPropertySymbol>()
-            .FirstOrDefault(p => p.IsStatic && p.DeclaredAccessibility == Accessibility.Public &&
-                string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase));
-        if (namedBrush is null)
-            return false;
-
-        cached = new CachedValue(
-            "Brush:Named:" + namedBrush.Name,
-            "global::System.Windows.Media.SolidColorBrush",
-            "global::System.Windows.Media.Brushes." + namedBrush.Name,
-            NeedsFrozenBrushHelper: false,
-            NeedsFrozenTextDecorationsHelper: false);
+        property = memberName;
         return true;
     }
 
-    private static bool TryParseHexColor(string text, out byte a, out byte r, out byte g, out byte b)
-    {
-        a = 255; r = 0; g = 0; b = 0;
-        var hex = text.Substring(1);
-        if (hex.Length == 3)
-        {
-            if (!TryHexDigit(hex[0], out var hr) || !TryHexDigit(hex[1], out var hg) || !TryHexDigit(hex[2], out var hb))
-                return false;
-            r = (byte)(hr * 17);
-            g = (byte)(hg * 17);
-            b = (byte)(hb * 17);
-            return true;
-        }
-        if (hex.Length == 4)
-        {
-            if (!TryHexDigit(hex[0], out var ha) || !TryHexDigit(hex[1], out var hr) ||
-                !TryHexDigit(hex[2], out var hg) || !TryHexDigit(hex[3], out var hb))
-                return false;
-            a = (byte)(ha * 17);
-            r = (byte)(hr * 17);
-            g = (byte)(hg * 17);
-            b = (byte)(hb * 17);
-            return true;
-        }
-        if (hex.Length == 6)
-        {
-            return TryHexByte(hex, 0, out r) && TryHexByte(hex, 2, out g) && TryHexByte(hex, 4, out b);
-        }
-        if (hex.Length == 8)
-        {
-            return TryHexByte(hex, 0, out a) && TryHexByte(hex, 2, out r) && TryHexByte(hex, 4, out g) && TryHexByte(hex, 6, out b);
-        }
-        return false;
-    }
-
-    private static bool TryHexDigit(char c, out int value)
-    {
-        if (c >= '0' && c <= '9') { value = c - '0'; return true; }
-        if (c >= 'a' && c <= 'f') { value = c - 'a' + 10; return true; }
-        if (c >= 'A' && c <= 'F') { value = c - 'A' + 10; return true; }
-        value = 0;
-        return false;
-    }
-
-    private static bool TryHexByte(string hex, int offset, out byte value)
-    {
-        value = 0;
-        if (!TryHexDigit(hex[offset], out var hi) || !TryHexDigit(hex[offset + 1], out var lo))
-            return false;
-        value = (byte)((hi << 4) | lo);
-        return true;
-    }
-
-    private static bool TryParseFontWeightLiteral(string trimmed, Compilation compilation, out CachedValue cached)
-    {
-        cached = null!;
-        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numericWeight) &&
-            numericWeight >= 1 && numericWeight <= 999)
-        {
-            var weightStr = numericWeight.ToString(CultureInfo.InvariantCulture);
-            cached = new CachedValue(
-                "FontWeight:Num:" + weightStr,
-                "global::System.Windows.FontWeight",
-                "global::System.Windows.FontWeight.FromOpenTypeWeight(" + weightStr + ")",
-                NeedsFrozenBrushHelper: false,
-                NeedsFrozenTextDecorationsHelper: false);
-            return true;
-        }
-
-        var fontWeightsType = compilation.GetTypeByMetadataName("System.Windows.FontWeights");
-        var member = fontWeightsType?.GetMembers().OfType<IPropertySymbol>()
-            .FirstOrDefault(p => p.IsStatic && p.DeclaredAccessibility == Accessibility.Public &&
-                string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase));
-        if (member is null) return false;
-
-        cached = new CachedValue(
-            "FontWeight:Named:" + member.Name,
-            "global::System.Windows.FontWeight",
-            "global::System.Windows.FontWeights." + member.Name,
-            NeedsFrozenBrushHelper: false,
-            NeedsFrozenTextDecorationsHelper: false);
-        return true;
-    }
-
-    private static bool TryParseFontStyleLiteral(string trimmed, Compilation compilation, out CachedValue cached)
-    {
-        cached = null!;
-        var fontStylesType = compilation.GetTypeByMetadataName("System.Windows.FontStyles");
-        var member = fontStylesType?.GetMembers().OfType<IPropertySymbol>()
-            .FirstOrDefault(p => p.IsStatic && p.DeclaredAccessibility == Accessibility.Public &&
-                string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase));
-        if (member is null) return false;
-
-        cached = new CachedValue(
-            "FontStyle:Named:" + member.Name,
-            "global::System.Windows.FontStyle",
-            "global::System.Windows.FontStyles." + member.Name,
-            NeedsFrozenBrushHelper: false,
-            NeedsFrozenTextDecorationsHelper: false);
-        return true;
-    }
-
-    private static bool TryParseTextDecorationsLiteral(string trimmed, out CachedValue cached)
-    {
-        cached = null!;
-        if (trimmed.Length == 0) return false;
-        if (string.Equals(trimmed, "None", StringComparison.OrdinalIgnoreCase))
-        {
-            cached = new CachedValue(
-                "TextDecorations:None",
-                "global::System.Windows.TextDecorationCollection",
-                "CreateFrozenTextDecorations()",
-                NeedsFrozenBrushHelper: false,
-                NeedsFrozenTextDecorationsHelper: true);
-            return true;
-        }
-
-        var parts = trimmed.Split(',');
-        var canonical = new List<string>(parts.Length);
-        foreach (var rawPart in parts)
-        {
-            var token = rawPart.Trim().ToLowerInvariant() switch
-            {
-                "underline" => "Underline",
-                "strikethrough" => "Strikethrough",
-                "overline" => "OverLine",
-                "baseline" => "Baseline",
-                _ => null
-            };
-            if (token is null) return false;
-            if (!canonical.Contains(token))
-                canonical.Add(token);
-        }
-        if (canonical.Count == 0) return false;
-
-        if (canonical.Count == 1)
-        {
-            cached = new CachedValue(
-                "TextDecorations:" + canonical[0],
-                "global::System.Windows.TextDecorationCollection",
-                "global::System.Windows.TextDecorations." + canonical[0],
-                NeedsFrozenBrushHelper: false,
-                NeedsFrozenTextDecorationsHelper: false);
-            return true;
-        }
-
-        var args = string.Join(", ", canonical.Select(c => "global::System.Windows.TextDecorations." + c));
-        cached = new CachedValue(
-            "TextDecorations:" + string.Join("+", canonical),
-            "global::System.Windows.TextDecorationCollection",
-            "CreateFrozenTextDecorations(" + args + ")",
-            NeedsFrozenBrushHelper: false,
-            NeedsFrozenTextDecorationsHelper: true);
-        return true;
-    }
-
-    private static bool HasLocalValueForAny(XElement targetElement, HashSet<string> triggeredProperties)
+    private static bool HasLocalValueForAny(XElement targetElement, HashSet<string> triggeredProperties, bool named)
     {
         foreach (var attr in targetElement.Attributes())
         {
             if (attr.IsNamespaceDeclaration) continue;
-            if (triggeredProperties.Contains(AfterDot(attr.Name.LocalName)))
+            // In DataTemplate.Triggers WPF gives a named setter precedence over a template
+            // literal. A generated local binding can write the property itself.
+            if (triggeredProperties.Contains(AfterDot(attr.Name.LocalName)) &&
+                (!named || attr.Value.TrimStart().StartsWith("{", StringComparison.Ordinal)))
                 return true;
         }
         foreach (var child in targetElement.Elements())
@@ -1295,7 +1177,7 @@ internal sealed class WpfNativeDirectDataTriggers
     {
         for (var current = element; current is not null; current = current.Parent)
         {
-            if (dataContextBoundaries.Contains(current))
+            if (dataContextBoundaries?.Contains(current) == true)
                 return false;
             if (current == templateRoot)
                 break;
@@ -1338,10 +1220,6 @@ internal sealed class WpfNativeDirectDataTriggers
         return false;
     }
 
-    private static bool Implements(ITypeSymbol type, INamedTypeSymbol iface) =>
-        SymbolEqualityComparer.Default.Equals(type, iface) ||
-        type.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, iface));
-
     private static bool HasTypeConverterAttribute(ITypeSymbol type)
     {
         for (var current = type; current is not null; current = current.BaseType)
@@ -1355,10 +1233,4 @@ internal sealed class WpfNativeDirectDataTriggers
             a.ConstructorArguments.Length == 2 && a.ConstructorArguments[1].Value is true);
 
     private static string AfterDot(string name) => name.Substring(name.LastIndexOf('.') + 1);
-
-    private static (int Line, int Column) Position(XObject value)
-    {
-        var info = (IXmlLineInfo)value;
-        return info.HasLineInfo() ? (info.LineNumber, info.LinePosition) : (1, 1);
-    }
 }

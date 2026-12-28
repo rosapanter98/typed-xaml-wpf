@@ -349,7 +349,12 @@ internal static class WpfCompiledBinding
         ITypeSymbol? captured = null;
         var ok = TryBindCore(assignment, owner, "Binding", false, owner, context,
             requiresDependencyPropertyTarget: false, allowTwoWay: false, out expression, out _, out _,
-            captureValueType: bound => captured = bound.Type);
+            // The binding path can belong to a validation snapshot. Match and Switch
+            // inspect its type alongside declarations from the original compilation.
+            captureValueType: bound => captured = ReferenceEquals(bound.Compilation, context.Compilation)
+                ? bound.Type
+                : WpfValidationTargetTypes.TryMap(bound.Type, bound.Compilation, context.Compilation, out var mapped)
+                    ? mapped : null);
         valueType = captured;
         return ok;
     }

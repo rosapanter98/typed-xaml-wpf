@@ -31,7 +31,7 @@ internal sealed record WpfBindingExplanation(TextSpan Span, LinePositionSpan Loc
                 var pos = WpfBindingMigrationEdits.Position(bindingAttribute);
                 claimedTriggerBindings.Add(pos);
                 var targets = string.Join(", ", targetProperties);
-                var description = $"Generated C# watches {property.Name} and applies {targets} directly.";
+                var description = $"Generated C# checks {property.Name}. A WPF property trigger applies {targets}.";
                 if (WpfRefreshDetails.ForProperty(property) is { } refresh)
                     description += " " + refresh;
                 Add(pos.Line, pos.Column, "DataTrigger", "Direct", new("direct-data-trigger", description));

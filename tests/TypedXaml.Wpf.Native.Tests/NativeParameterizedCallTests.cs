@@ -192,6 +192,134 @@ public sealed class NativeParameterizedCallTests
         """;
 
     [Fact]
+    public void Call_accepts_an_enum_qualified_by_a_nested_type_on_the_model()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Button x:Name="RunExport" Command="{wx:Call Export(Options.Mode.Fast)}" />
+            """, dataType: "local:ExportVm", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class ExportVm
+                {
+                    public static class Options { public enum Mode { Slow, Fast } }
+                    public Options.Mode SelectedMode { get; private set; }
+                    public void Export(Options.Mode mode) => SelectedMode = mode;
+                }
+            }
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (assembly, view, _) = LoadLiveView(fixture);
+            dynamic model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.ExportVm", throwOnError: true)!)!;
+            view.DataContext = model;
+            FlushDispatcher();
+            ExecuteCommand(view, "RunExport");
+            Assert.Equal("Fast", (string)model.SelectedMode.ToString());
+        });
+    }
+
+    [Fact]
+    public void Named_argument_filters_overloads_before_short_enum_resolution()
+    {
+        const string model = """
+            namespace One { public enum State { Pending } }
+            namespace Two { public enum State { Pending } }
+            namespace NativePrepareFixture
+            {
+                public sealed class ExportVm
+                {
+                    public int Result { get; private set; }
+                    public void Export(One.State state, bool notify = false) => Result = notify ? 1 : -1;
+                    public void Export(Two.State state, int attempts = 0) => Result = attempts;
+                    public void Export(Two.State state, string path, bool notify = false) => Result = -2;
+                }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+                <Button x:Name="Notify" Command="{wx:Call Export(State.Pending, notify: true)}" />
+                <Button x:Name="Retry" Command="{wx:Call Export(attempts: 42, state: State.Pending)}" />
+            </StackPanel>
+            """, dataType: "local:ExportVm", extraSource: model);
+        fixture.AssertSuccess(2);
+        RunOnSta(() =>
+        {
+            var (assembly, view, _) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.ExportVm", throwOnError: true)!)!;
+            view.DataContext = vm;
+            FlushDispatcher();
+            ExecuteCommand(view, "Notify");
+            Assert.Equal(1, (int)vm.Result);
+            ExecuteCommand(view, "Retry");
+            Assert.Equal(42, (int)vm.Result);
+        });
+
+        NativeTestSchema.Prepare("""<Button Command="{wx:Call Export(State.Pending)}" />""",
+            dataType: "local:ExportVm", extraSource: model).AssertFailure("TX0233");
+    }
+
+    [Fact]
+    public void Escaped_enum_identifiers_work_with_nullable_and_variadic_parameters()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Button x:Name="Apply" Command="{wx:Call @switch(@event.@class, @out.@in.@default)}" />
+            """, dataType: "local:ExportVm", extraSource: """
+            namespace External
+            {
+                public enum @event { @class }
+                public class @out { public enum @in { @default } }
+            }
+            namespace NativePrepareFixture
+            {
+                public sealed class ExportVm
+                {
+                    public string Result { get; private set; } = "";
+                    public void @switch(External.@event? first, params External.@out.@in[] rest) => Result = first + "/" + rest[0];
+                }
+            }
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (assembly, view, _) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.ExportVm", throwOnError: true)!)!;
+            view.DataContext = vm;
+            FlushDispatcher();
+            ExecuteCommand(view, "Apply");
+            Assert.Equal("class/default", (string)vm.Result);
+        });
+    }
+
+    [Fact]
+    public void Parenthesized_member_chains_skip_null_receivers_for_commands_and_events()
+    {
+        var fixture = Prepare("""
+            <StackPanel>
+                <Button x:Name="Delete" Command="{Call DeleteByCustomerId((Customer.Id))}" />
+                <Button x:Name="Click" Click="{Call DeleteByCustomerId((Customer).Id)}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view, prepared) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.ParameterizedVm", throwOnError: true)!)!;
+            var instance = Activator.CreateInstance(asm.GetType("NativePrepareFixture.View", throwOnError: true)!)!;
+            view.DataContext = vm;
+            FlushDispatcher();
+            WireClick(view, prepared, instance, "Click");
+            ExecuteCommand(view, "Delete");
+            ClickButton(view, "Click");
+            Assert.Equal(0, (int)vm.Pages.Count);
+            vm.Customer = (dynamic)Activator.CreateInstance(asm.GetType("NativePrepareFixture.CustomerInfo", throwOnError: true)!, 77, null)!;
+            ExecuteCommand(view, "Delete");
+            ClickButton(view, "Click");
+            Assert.Equal(2, (int)vm.Pages.Count);
+        });
+    }
+
+    [Fact]
     public void Live_command_and_click_calls_pass_exact_typed_literals_enums_and_property_paths()
     {
         const string markup = """

@@ -58,6 +58,7 @@ forms below still work.
 | [Write an expression](SimpleXaml.md#put-small-display-expressions-in-xaml) | `IsEnabled='{tx:Expression Code="ItemCount > 0"}'` |
 | [Combine values](SimpleXaml.md#format-a-label-or-choose-a-brush) | `Text="{tx:Format 'Showing {VisibleCount} of {TotalCount} items'}"` |
 | [Localize a string (3.6)](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc) | `tx:LocSource="res:Strings"` on root and `Text="{Loc SaveButton}"` / `Text="{tx:Loc SaveButton}"` |
+| [Find missing translations](SimpleXaml.md#check-satellite-translations-at-build-time) | Set `TypedXamlCheckTranslations` to `true` for [TX0244](Diagnostics.md#tx0244) warnings in existing satellite files |
 | [Show a task result](SimpleXaml.md#show-an-async-result-and-command-state) | `Text="{tx:Async LookupTask, FallbackValue=Loading}"` |
 
 ## Edit and validate
@@ -95,7 +96,7 @@ forms below still work.
 | Inline state setters (2.10) | `Hover.Background="..."`, `Focus.BorderBrush="..."`, `Pressed.Opacity="..."`, `Disabled.Opacity="..."`, `Checked.*`, `Selected.*` — compiled into native WPF `Style` triggers (moves matching base attributes into base `Setter`s and preserves `Style="..."` via `BasedOn`) |
 | [Show an empty list template](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | `tx:Items.EmptyTemplate="{StaticResource Empty}"` |
 | [Generate read-only columns](SimpleXaml.md#infer-a-row-type-from-itemssource) | `<DataGrid ItemsSource="{tx:Bind Loans}" IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower" />` |
-| [Edit and summarize a grid](GridEditing.md) (3.5–3.6) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `Lookup="{Bind Suppliers}"`, `Sort`, `Filter`, `Summary`, `ShowValidation`, `RememberLayout`, and [zero-allocation direct cells](GridEditing.md#zero-allocation-direct-cells) |
+| [Edit and summarize a grid](GridEditing.md) (3.5–3.6) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `Lookup="{Bind Suppliers}"`, `Sort`, `Filter`, `Summary`, `ShowValidation`, `RememberLayout`, and [direct display cells](GridEditing.md#direct-display-cells) |
 | [Track unsaved input](Forms.md#track-unsaved-input) (3.5) | `<StackPanel tx:Form.IsDirty="{Bind IsDirty}">` |
 | [Type explicit DataGrid columns](SimpleXaml.md#type-templates-styles-and-grid-columns) | `tx:DataGrid.RowType="vm:Loan"` |
 | [Defer a section](SimpleXaml.md#load-a-view-section-when-it-is-needed) | `tx:ContentControl.Load="{tx:Bind ShowDetails}"` |

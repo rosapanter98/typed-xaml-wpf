@@ -1,8 +1,8 @@
 # Editing WPF DataGrid columns
 
-TypedXaml.Wpf 3.5 includes the grid editing work from the 3.4 milestone.
 Keep your WPF grid, row model and validation rules. All the examples here
-use the core package.
+use the core package. In 3.6, [direct display cells](#direct-display-cells)
+also follow nested properties such as `Address.City`.
 
 ~~~xml
 <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False" Virtualize="True"
@@ -133,22 +133,61 @@ stay in control, and a bound display index prevents reordering.
 Change the key to start a fresh layout.
 [See the saved layout example](../samples/EquipmentCheckout/Verification/GridLayout34Probe.xaml).
 
-## Zero-allocation direct cells
+## Direct display cells
 
-In 3.6, enabling `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`
-automatically compiles eligible compact `<Column Bind="..." />` definitions on
-class-backed Native views into a generated `DataGridTextColumn` subclass with
-no per-cell WPF `BindingExpression`.
+For a Native view with `x:Class`, set
+`<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in the project.
+In 3.6 the compiler can read both simple and dotted paths directly into
+a cell's `TextBlock`. The grid keeps its WPF editor, clipboard and sort path.
 
-- **Eligible columns:** Single-hop `Bind` properties on the row type that are
-  `string`, `bool` (when not rendered as a checkbox column), enums without a
-  custom `TypeConverter`, numeric types, or `Format`-formatted numeric and
-  temporal (`DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`) types—provided
-  the column does not use a `Lookup`, custom `Editor`, or automatic column
-  editor (`Editable="True"` on dates/times, enums, or formatted numbers).
-- **Runtime behavior:** Realized cells observe `INotifyPropertyChanged` weakly,
-  detach on unload, coalesce background-thread notifications onto the
-  dispatcher, honor `ElementStyle` and column font/foreground settings, and
-  reformat culture-sensitive values when the cell's `Language` changes.
-- **Fallback:** Columns that use `Lookup`, `Editor`, nested paths, checkboxes,
-  or automatic editors keep their standard compiled column path automatically.
+~~~xml
+<DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False">
+    <Column Bind="Equipment" />
+    <Column Bind="Customer.Name" Editable="True" />
+    <Column Bind="Customer.Address.City" />
+    <Column Bind="DailyRate" Format="N2" />
+</DataGrid>
+~~~
+
+For live updates, implement `INotifyPropertyChanged` on the loan, customer
+and address. Raise `PropertyChanged` for `City` when it changes, for `Address`
+when the customer moves, and for `Customer` when the loan changes hands.
+A UI-thread change to `City` reuses the current customer and address. For a
+worker-thread change the cell checks the whole path on the UI thread.
+The cell stops listening to the replaced objects. A missing customer leaves
+both nested cells blank and prevents editing the name until a customer is
+assigned. Read-only columns on a plain record keep their `OneTime` behavior.
+
+Direct text display supports strings, numbers and enums without a custom
+`TypeConverter`. Use `Format` for direct display of `DateTime`,
+`DateTimeOffset`, `DateOnly` and `TimeOnly`. A change to the grid's
+`Language` refreshes culture-sensitive values. The generated
+`DataGridTextColumn` honors `ElementStyle` and column font and foreground
+settings. Clearing those overrides restores the inherited values.
+
+If you replace a generated column's `Binding` in code, WPF takes over its
+display as well as its editor. Before the first display you can also change
+the original binding's path or format. Setting `Binding.Source` to `null`
+means an explicitly empty source. Set it to `DependencyProperty.UnsetValue`
+to use the row again. After first use the binding is sealed. Assign a new
+`Binding` to change it then.
+
+Checkboxes, lookups, custom editors and automatic editors for enums, dates,
+times and formatted numbers keep their standard column implementation.
+WPF also handles paths that need native change events or dependency
+properties, and cells whose final property owner implements
+`INotifyDataErrorInfo`.
+
+A direct display avoids a WPF `BindingExpression` on the cell's text.
+Realizing cells, tracking nested objects and formatting values can still
+allocate memory. The cell uses weak listeners, disconnects them on recycling
+or unload, and batches worker notifications on the UI dispatcher.
+When successive rows show the same text, recycling still switches the
+listeners to the new row. On modern .NET, a cell can reuse its last
+formatted number when the exact value and read-only culture match.
+This preserves decimal scale and the sign of floating-point zero.
+
+Set `TypedXamlDirectBindingsReport` to `true` to see which columns qualified
+in the [TX0241 report](Diagnostics.md#tx0241). See the
+[scroll and update measurements](BindingComparison.md#direct-cells-and-triggers-in-36)
+for simple and dotted paths.

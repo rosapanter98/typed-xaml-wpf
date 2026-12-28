@@ -34,6 +34,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal bool IsDesignerPreview { get; init; }
     internal WpfNativeImplicitProperties? ImplicitProperties { get; init; }
     internal WpfNativeResourceLookup? TypedResources { get; init; }
+    internal IReadOnlyDictionary<(int Line, int Column), XAttribute[]> AttributeIndex => attributes;
 
     internal WpfNativeMarkupRewriter(XElement root, IEnumerable<string> globalPrefixes)
     {

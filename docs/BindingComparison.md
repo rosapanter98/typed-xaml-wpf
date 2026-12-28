@@ -43,6 +43,73 @@ TypedXaml.Wpf also checks resource keys and value types, infers template and `Da
 
 ## Performance measurements
 
+### Direct cells and triggers in 3.6
+
+On a 250,000-row grid, 100 scroll jumps on `Customer.Name` took 142.17 ms
+with direct cells and 150.48 ms with stock WPF. Repeated notifications for
+an unchanged price took 0.46 ms and 0.79 ms per batch, respectively.
+When the price changed every time, neither implementation consistently won.
+
+Each test used one column in a detached, recycling DataGrid. An update
+batch notified all 19 realized rows 51 times, including layout and
+dispatcher work after each sweep. Both decimal tests scrolled through
+different prices. In the unchanged price test, the fixture verified that every
+visible getter ran at least 51 times during the update batch.
+
+| Workload | Stock scroll (ms) | Direct scroll (ms) | Stock updates (ms) | Direct updates (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Cell, `Label` | 147.49 | 141.74 | 24.17 | 23.53 |
+| Cell, `Customer.Name` | 150.48 | 142.17 | 24.74 | 23.66 |
+| Cell, `Customer.Name` with two labels | 139.62 | 131.02 | 25.28 | 23.28 |
+| Decimal, changing price (`N2`) | 154.47 | 147.06 | 26.50 | 25.72 |
+| Decimal, unchanged price (`N2`) | 153.08 | 146.74 | 0.79 | 0.46 |
+| Enum, `Status` | 143.16 | 135.74 | 27.84 | 26.24 |
+| Inline style `DataTrigger` | 71.38 | 68.36 | 0.81 | 0.76 |
+| Named template `DataTrigger` | 72.28 | 69.67 | 0.81 | 0.77 |
+| Two-condition `MultiDataTrigger` | 75.45 | 70.13 | 0.80 | 0.62 |
+
+The next table counts managed allocations on the UI thread over the same
+samples. Scrolling is in MiB and updates are in KiB.
+
+| Workload | Stock scroll (MiB) | Direct scroll (MiB) | Stock updates (KiB) | Direct updates (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Cell, `Label` | 31.8 | 29.0 | 8,914.4 | 8,808.4 |
+| Cell, `Customer.Name` | 34.2 | 29.0 | 8,914.4 | 8,808.4 |
+| Cell, `Customer.Name` with two labels | 30.4 | 25.2 | 8,915.2 | 8,809.2 |
+| Decimal, changing price (`N2`) | 32.4 | 29.5 | 9,124.7 | 8,988.5 |
+| Decimal, unchanged price (`N2`) | 32.4 | 29.5 | 247.6 | 65.9 |
+| Enum, `Status` | 28.2 | 25.4 | 9,144.3 | 9,015.6 |
+| Inline style `DataTrigger` | 14.9 | 12.1 | 202.1 | 88.6 |
+| Named template `DataTrigger` | 14.9 | 12.1 | 202.1 | 88.6 |
+| Two-condition `MultiDataTrigger` | 17.0 | 12.1 | 190.2 | 76.6 |
+
+- **Nested cells** started with 31 distinct names or two alternating names.
+  Every row had its own customer. Updates changed the name on that customer.
+  Across 969 changes, setters and synchronous notifications allocated
+  22.3 KiB with direct cells and 128.3 KiB with stock WPF. Including layout,
+  direct cells saved 1.2% of total update allocations.
+- **Unchanged prices** let direct cells reuse the previous display string.
+  Setters and synchronous notifications allocated zero bytes in all 48
+  direct batches. Layout and dispatcher work still allocated 65.9 KiB
+  per batch.
+- **Triggers** changed one Boolean per row. Nine of the 19 rows met the
+  second condition, so the two-condition test changed opacity 459 times.
+  Each single-condition test changed it 969 times.
+
+These are pooled medians from four runs of 12 pairs per workload. Each run
+discarded seven warm-up pairs per workload. Both modes went first equally
+often. Direct updates took less time in 47 of 48 pairs for unchanged
+prices, 42 of 48 for two-condition triggers and 26 of 48 for changing
+prices. For changing prices the paired median time difference was 0.6%,
+and the faster implementation varied across runs.
+
+We measured a local 3.6.0 Release build on Windows x64 (build 26300),
+SDK 10.0.405 and .NET 10.0.16. The fixture checks the binding or trigger
+type and displayed values at every scroll position before timing. Window
+composition, input and editing are outside the test.
+[Repeat the comparison](NativeDevelopment.md#measure-direct-cells-and-triggers)
+four times in separate output folders and pool the raw samples for each mode.
+
 ### Collections and compilation in the 2.5 preview
 
 The local comparison used 2.4 commit `dc9dbaa` and the 2.5 working tree,

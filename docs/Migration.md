@@ -307,11 +307,22 @@ single `.csproj`, `.slnx`, or `.sln`.
 
 | Rule | Severity | What it flags | Suggested fix |
 | --- | --- | --- | --- |
-| `PERF001` | `High` | Unvirtualized `ListBox`, `ListView`, `DataGrid`, or `ItemsControl` (`ScrollViewer.CanContentScroll="False"`, `VirtualizingPanel.IsVirtualizing="False"`, non-virtualizing `StackPanel`/`WrapPanel` `ItemsPanel`, or `<ItemsControl ItemsSource="...">` without `Virtualize="True"` or a virtualizing panel). | Remove the virtualization-disabling attribute, restore `<VirtualizingStackPanel>`, add `Virtualize="True"`, or use `<ListBox>`. |
+| `PERF001` | `High` | Disabled virtualization, including `DataGrid.EnableRowVirtualization="False"`, a non-virtualizing items panel or a plain `ItemsControl` with an item source. | Restore content scrolling and row virtualization. Use `Virtualize="True"` on `ListBox`, `ListView` or `DataGrid`. For a plain `ItemsControl`, supply a virtualizing panel or switch to `ListBox`. |
 | `PERF002` | `High` | `<DataTrigger>` or `<MultiDataTrigger>` inside a `<DataTemplate>` or `<HierarchicalDataTemplate>`. | Replace with a compiled inline `{= ...}` expression, direct `{Bind ...}`, or enable `TypedXamlDirectBindings` for eligible literal-setter `DataTrigger`s. |
 | `PERF003` | `Medium` | `{DynamicResource ...}` or `<DynamicResource>` inside a `<DataTemplate>`. | Use `{StaticResource ...}` or `{tx:Resource ...}`, or hoist dynamic theme lookups outside the template. |
-| `PERF004` | `Medium` | `<MultiBinding>`, `{MultiBinding}`, or `Converter=` (`IValueConverter`) inside a `<DataTemplate>`. | Replace with a compiled inline `{= ...}` expression or direct string interpolation. |
+| `PERF004` | `Medium` | `MultiBinding`, `PriorityBinding` (element or markup extension), or `Converter=` (`IValueConverter`) inside a `<DataTemplate>`. | Use a compiled inline `{= ...}` expression or interpolation when it preserves the binding semantics. |
 | `PERF005` | `Info` | Uncompiled reflection `{Binding}` or `<Binding>` inside a `<DataTemplate>`. | Replace with compiled `{Bind ...}` on the Typed XAML direct binding engine. |
+
+`PERF001` checks local values and unconditional style setters, including
+inherited setters. A local value takes precedence. Disabling column
+virtualization alone leaves row virtualization enabled.
+
+For `ItemsPanel` resource references, `PERF001` checks the nearest visible
+dictionary in the current XAML file. Static references use dictionaries declared
+before the reference. Dynamic references can see the control's own resources
+even when declared later. Local entries override merged dictionaries, and later
+merges override earlier ones. If an external dictionary could supply the panel,
+the analyzer leaves that reference unclassified.
 
 Pass `--json` for machine-readable output (`schemaVersion: 1`, `mode: "perf"`),
 containing `input`, `summary` (`projectsScanned`, `xamlFilesScanned`,

@@ -6,6 +6,7 @@ param(
     [ValidateRange(1, 100)][int]$Repetitions = 7,
     [ValidateRange(1000, 1000000)][int]$RowCount = 10000,
     [switch]$Collections,
+    [switch]$DirectTemplates,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion
 )
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,13 @@ if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
     [version]($version.Split('-')[0]) -lt [version]'0.2.0') {
     throw 'The benchmark needs a verified Typed XAML 0.2 or later package.'
 }
+if ($DirectTemplates) {
+    if ($Collections) { throw 'Run DirectTemplates separately from Collections.' }
+    if ([version]($version.Split('-')[0]) -lt [version]'3.6.0') { throw 'DirectTemplates requires Typed XAML 3.6 or later.' }
+    if (!$PSBoundParameters.ContainsKey('Repetitions')) { $Repetitions = 8 }
+    if (!$PSBoundParameters.ContainsKey('RowCount')) { $RowCount = 250000 }
+    if ($Repetitions % 2) { throw 'Use an even repetition count to balance stock-first and direct-first pairs.' }
+}
 $archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($hash -cne $receipt.PackageSHA256) { throw 'The verified archive hash changed.' }
@@ -41,6 +49,7 @@ $typedSearch = $Collections -and [version]($version.Split('-')[0]) -ge [version]
 $files = @('Program.cs','CollectionProbe.cs','ThumbnailProbe.cs','StockGrid.xaml','TypedGrid.xaml',
     'DirectBindingProbe.cs','StockCard.xaml','TypedCard.xaml')
 if ($typedSearch) { $files += 'QueryGrid.xaml' }
+if ($DirectTemplates) { $files += 'DirectTemplateProbe.cs', 'StockCellsGrid.xaml', 'DirectCellsGrid.xaml' }
 foreach ($file in $files) {
     Copy-Item -LiteralPath (Join-Path $fixture $file) -Destination $source
 }
@@ -84,6 +93,7 @@ try {
         '-p:ImportDirectoryBuildProps=false', '-p:ImportDirectoryBuildTargets=false',
         '-p:ImportDirectoryPackagesProps=false')
     if ($typedSearch) { $buildOptions += '-p:UseTypedSearch=true' }
+    if ($DirectTemplates) { $buildOptions += '-p:UseDirectTemplates=true', '-p:TypedXamlDirectBindings=true' }
     & dotnet build WpfBindingBenchmark.csproj @buildOptions *> $buildLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $buildLog -Tail 30 | Write-Host
@@ -101,22 +111,37 @@ try {
     $measurementsPath = Join-Path $OutputRoot 'measurements.json'
     $arguments = @($Repetitions, $measurementsPath, $RowCount)
     if ($Collections) { $arguments += 'collections' }
+    if ($DirectTemplates) { $arguments += 'direct-templates' }
     & dotnet $dll @arguments
     if ($LASTEXITCODE -ne 0) { throw 'The detached grid benchmark failed.' }
     $run = Get-Content -LiteralPath $measurementsPath -Raw | ConvertFrom-Json
-    $summary = foreach ($mode in 'Stock', 'Typed') {
-        $runs = @($run.Measurements | Where-Object Mode -CEQ $mode)
-        if ($runs.Count -ne $Repetitions) { throw "Missing $mode measurements." }
-        [pscustomobject]@{
-            Mode = $mode
-            ScrollMedianMilliseconds = [Math]::Round((Get-WpfBenchmarkMedian $runs.ScrollMilliseconds), 2)
-            UpdateMedianMilliseconds = [Math]::Round((Get-WpfBenchmarkMedian $runs.UpdateMilliseconds), 2)
-            ScrollAllocatedBytes = [Math]::Round((Get-WpfBenchmarkMedian $runs.ScrollAllocatedBytes))
-            MaximumRealizedRows = ($runs.RealizedRows | Measure-Object -Maximum).Maximum
+    $modes = if ($DirectTemplates) { 'Stock', 'Direct' } else { 'Stock', 'Typed' }
+    $workloads = if ($DirectTemplates) {
+        'Flat', 'Dotted', 'Style', 'Template', 'Multi', 'Amount', 'Status', 'TwoLabels', 'SameAmount'
+    } else { 'Grid' }
+    $summary = foreach ($workload in $workloads) {
+        foreach ($mode in $modes) {
+            $runs = @($run.Measurements | Where-Object {
+                $_.Mode -ceq $mode -and (!$DirectTemplates -or $_.Workload -ceq $workload)
+            })
+            if ($runs.Count -ne $Repetitions) { throw "Missing $mode $workload measurements." }
+            $row = [ordered]@{}
+            if ($DirectTemplates) {
+                if (@($runs | Where-Object First).Count * 2 -ne $Repetitions) { throw "Unbalanced $mode $workload." }
+                $row.Workload = $workload
+                $row.UpdateAllocatedBytes = [Math]::Round((Get-WpfBenchmarkMedian $runs.UpdateAllocatedBytes))
+                $row.NotificationAllocatedBytes = [Math]::Round((Get-WpfBenchmarkMedian $runs.NotificationAllocatedBytes))
+            }
+            $row.Mode = $mode
+            $row.ScrollMedianMilliseconds = [Math]::Round((Get-WpfBenchmarkMedian $runs.ScrollMilliseconds), 2)
+            $row.UpdateMedianMilliseconds = [Math]::Round((Get-WpfBenchmarkMedian $runs.UpdateMilliseconds), 2)
+            $row.ScrollAllocatedBytes = [Math]::Round((Get-WpfBenchmarkMedian $runs.ScrollAllocatedBytes))
+            $row.MaximumRealizedRows = ($runs.RealizedRows | Measure-Object -Maximum).Maximum
+            [pscustomobject]$row
         }
     }
 
-    [ordered]@{
+    $result = [ordered]@{
         Package = @{ Id = $packageId; Version = $version; SHA256 = $hash }
         DotNetSdk = $sdk
         TargetFramework = $targetFramework
@@ -131,8 +156,20 @@ try {
         Search = $run.Search
         Thumbnails = $run.Thumbnails
         Measurements = $run.Measurements
-    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
-    $summary | Format-Table
+    }
+    if ($DirectTemplates) { $result.UpdateSteps = $run.UpdateSteps }
+    $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+    if ($DirectTemplates) {
+        $summary | Format-Table -AutoSize Workload, Mode,
+            @{ Label = 'Scroll ms'; Expression = 'ScrollMedianMilliseconds' },
+            @{ Label = 'Update ms'; Expression = 'UpdateMedianMilliseconds' },
+            @{ Label = 'Scroll MiB'; Expression = { $_.ScrollAllocatedBytes / 1MB }; FormatString = 'N1' },
+            @{ Label = 'Update KiB'; Expression = { $_.UpdateAllocatedBytes / 1KB }; FormatString = 'N1' },
+            @{ Label = 'Notify KiB'; Expression = { $_.NotificationAllocatedBytes / 1KB }; FormatString = 'N1' },
+            @{ Label = 'Rows'; Expression = 'MaximumRealizedRows'; FormatString = 'N0' }
+    } else {
+        $summary | Format-Table
+    }
 } finally {
     foreach ($name in $previous.Keys) {
         [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')

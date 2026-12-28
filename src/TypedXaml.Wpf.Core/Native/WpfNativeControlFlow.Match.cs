@@ -7,6 +7,7 @@ using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using TypedXaml.Wpf.Build.Tasks;
 using XamlToCSharpGenerator.Core.Models;
@@ -210,9 +211,9 @@ internal sealed partial class WpfNativeControlFlow
         }
 
         pendingMatches.Remove(position);
-        var hasConverter = HasConverter(value);
-        var mappedValueType = rawValueType is null ? null : MapToCompilation(rawValueType, scope.Compilation);
-        var unwrappedValueType = UnwrapNullable(mappedValueType);
+        var hasConverter = HasConverter(value, scope);
+        var compilation = (CSharpCompilation)scope.Compilation;
+        var unwrappedValueType = UnwrapNullable(rawValueType);
 
         var priorTypes = new List<INamedTypeSymbol>(plan.Branches.Count);
         var hasError = false;
@@ -228,31 +229,9 @@ internal sealed partial class WpfNativeControlFlow
                 hasError = true;
                 continue;
             }
-            if (resolved.TypeKind == TypeKind.Error || resolved.IsUnboundGenericType ||
-                resolved.TypeArguments.Any(a => a.TypeKind == TypeKind.TypeParameter))
+            if (InvalidMatchTypeReason(compilation, resolved) is { } reason)
             {
-                ReportMatch(scope, branch.TypeAttribute, $"tx:When Type=\"{branch.TypeName}\" must be a closed type.");
-                failedMatchBranches.Add((branch.TemplateLine, branch.TemplateColumn));
-                hasError = true;
-                continue;
-            }
-            if (resolved.IsStatic)
-            {
-                ReportMatch(scope, branch.TypeAttribute, $"tx:When Type=\"{branch.TypeName}\" cannot be a static class.");
-                failedMatchBranches.Add((branch.TemplateLine, branch.TemplateColumn));
-                hasError = true;
-                continue;
-            }
-            if (resolved.IsRefLikeType)
-            {
-                ReportMatch(scope, branch.TypeAttribute, $"tx:When Type=\"{branch.TypeName}\" cannot be a ref struct.");
-                failedMatchBranches.Add((branch.TemplateLine, branch.TemplateColumn));
-                hasError = true;
-                continue;
-            }
-            if (resolved.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
-            {
-                ReportMatch(scope, branch.TypeAttribute, $"tx:When Type=\"{branch.TypeName}\" cannot be Nullable<T>; match the underlying type instead.");
+                ReportMatch(scope, branch.TypeAttribute, $"tx:When Type=\"{branch.TypeName}\" {reason}");
                 failedMatchBranches.Add((branch.TemplateLine, branch.TemplateColumn));
                 hasError = true;
                 continue;
@@ -260,7 +239,7 @@ internal sealed partial class WpfNativeControlFlow
 
             resolvedMatchBranchTypes[(branch.TemplateLine, branch.TemplateColumn)] = resolved;
 
-            if (!hasConverter && unwrappedValueType is not null && !CanEverMatch(unwrappedValueType, resolved))
+            if (!hasConverter && unwrappedValueType is not null && !CanEverMatch(compilation, unwrappedValueType, resolved))
             {
                 ReportMatch(scope, branch.TypeAttribute,
                     $"tx:When Type=\"{branch.TypeName}\" is incompatible with tx:Match Value type '{unwrappedValueType.Name}'.");
@@ -277,8 +256,8 @@ internal sealed partial class WpfNativeControlFlow
                     shadowed = true;
                     break;
                 }
-                if (IsAssignableTo(resolved, earlier) ||
-                    (!hasConverter && unwrappedValueType is not null && IsAssignableTo(unwrappedValueType, earlier)))
+                if (IsAssignableTo(compilation, resolved, earlier) ||
+                    (!hasConverter && unwrappedValueType is not null && IsAssignableTo(compilation, unwrappedValueType, earlier)))
                 {
                     ReportMatch(scope, branch.TypeAttribute,
                         $"Unreachable tx:When Type=\"{branch.TypeName}\" inside tx:Match because broader type '{earlier.Name}' appeared earlier.");
@@ -590,41 +569,19 @@ internal sealed partial class WpfNativeControlFlow
         return TypeResolver.ResolveTypeToken(trimmed, context) as INamedTypeSymbol;
     }
 
-    private static ITypeSymbol MapToCompilation(ITypeSymbol type, Compilation target)
+    private static string? InvalidMatchTypeReason(Compilation compilation, INamedTypeSymbol type)
     {
-        if (type is IArrayTypeSymbol array)
-        {
-            var elem = MapToCompilation(array.ElementType, target);
-            return ReferenceEquals(elem, array.ElementType) ? type : target.CreateArrayTypeSymbol(elem, array.Rank);
-        }
-        if (type is not INamedTypeSymbol named) return type;
-        if (SymbolEqualityComparer.Default.Equals(named.ContainingAssembly, target.Assembly)) return type;
-        if (!string.Equals(named.ContainingAssembly?.Name, target.Assembly.Name, StringComparison.Ordinal)) return type;
-
-        INamedTypeSymbol? mappedDef = null;
-        var def = named.OriginalDefinition;
-        foreach (var syntaxRef in def.DeclaringSyntaxReferences)
-        {
-            if (!target.SyntaxTrees.Any(tree => ReferenceEquals(tree, syntaxRef.SyntaxTree))) continue;
-            if (target.GetSemanticModel(syntaxRef.SyntaxTree).GetDeclaredSymbol(syntaxRef.GetSyntax()) is INamedTypeSymbol rebound)
-            {
-                mappedDef = rebound.OriginalDefinition;
-                break;
-            }
-        }
-        mappedDef ??= target.GetTypeByMetadataName(GetMetadataName(def));
-        if (mappedDef is null) return type;
-        if (named.TypeArguments.IsDefaultOrEmpty) return mappedDef;
-        var args = named.TypeArguments.Select(a => MapToCompilation(a, target)).ToArray();
-        return mappedDef.Arity == args.Length ? mappedDef.Construct(args) : mappedDef;
-
-        static string GetMetadataName(INamedTypeSymbol symbol)
-        {
-            if (symbol.ContainingType is { } parent)
-                return GetMetadataName(parent) + "+" + symbol.MetadataName;
-            var ns = symbol.ContainingNamespace;
-            return ns is null || ns.IsGlobalNamespace ? symbol.MetadataName : ns.ToDisplayString() + "." + symbol.MetadataName;
-        }
+        if (type.TypeKind == TypeKind.Error || WpfTypeObjectBinder.HasOpenTypeParameters(type))
+            return "must be a closed type.";
+        if (type.SpecialType == SpecialType.System_Void) return "cannot be System.Void.";
+        if (type.IsStatic) return "cannot be a static class.";
+        if (type.IsRefLikeType) return "cannot be a ref struct.";
+        if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+            return "cannot be Nullable<T>; match the underlying type instead.";
+        // The emitted control-flow helper is a separate top-level class.
+        if (!compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
+            return "is inaccessible from the generated match helper.";
+        return null;
     }
 
     private static ITypeSymbol? UnwrapNullable(ITypeSymbol? type) =>
@@ -632,43 +589,30 @@ internal sealed partial class WpfNativeControlFlow
             ? nullable.TypeArguments[0]
             : type;
 
-    private static bool IsAssignableTo(ITypeSymbol from, ITypeSymbol to)
+    private static bool IsAssignableTo(CSharpCompilation compilation, ITypeSymbol from, ITypeSymbol to)
     {
-        if (SymbolEqualityComparer.Default.Equals(from, to)) return true;
-        if (to.SpecialType == SpecialType.System_Object) return true;
-        if (from is INamedTypeSymbol fromNamed && to is INamedTypeSymbol toNamed)
-        {
-            if (toNamed.TypeKind == TypeKind.Interface)
-                return fromNamed.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, toNamed));
-            return TypeMemberFinder.IsSameOrDerivedFrom(fromNamed, toNamed);
-        }
-        if (from is IArrayTypeSymbol fromArray)
-        {
-            if (to.SpecialType == SpecialType.System_Array) return true;
-            if (to is INamedTypeSymbol toIface && toIface.TypeKind == TypeKind.Interface)
-                return fromArray.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, toIface));
-        }
-        if (from is ITypeParameterSymbol fromParam)
-        {
-            foreach (var constraint in fromParam.ConstraintTypes)
-                if (IsAssignableTo(constraint, to)) return true;
-            if (fromParam.HasValueTypeConstraint && to.SpecialType == SpecialType.System_ValueType) return true;
-        }
-        return false;
+        // Match tests the existing boxed value. Variance applies, numeric and
+        // user-defined conversions would require changing the value first.
+        var conversion = compilation.ClassifyConversion(from, to);
+        return conversion.IsIdentity || conversion.IsImplicit && (conversion.IsReference || conversion.IsBoxing);
     }
 
-    private static bool CanEverMatch(ITypeSymbol source, INamedTypeSymbol target)
+    internal static bool CanEverMatch(CSharpCompilation compilation, ITypeSymbol source, INamedTypeSymbol target)
     {
-        if (IsAssignableTo(target, source) || IsAssignableTo(source, target))
+        if (source.TypeKind == TypeKind.Dynamic)
+            return true;
+        if (IsAssignableTo(compilation, target, source) || IsAssignableTo(compilation, source, target))
             return true;
         if (source is ITypeParameterSymbol typeParam)
         {
-            if (typeParam.HasValueTypeConstraint && target.IsReferenceType && target.TypeKind != TypeKind.Interface)
+            // A struct-constrained argument may be an enum, boxed as System.Enum at the match host.
+            if (typeParam.HasValueTypeConstraint && target.IsReferenceType &&
+                target.TypeKind != TypeKind.Interface && target.SpecialType != SpecialType.System_Enum)
                 return false;
             if (typeParam.HasReferenceTypeConstraint && target.IsValueType)
                 return false;
             foreach (var constraint in typeParam.ConstraintTypes)
-                if (!CanEverMatch(constraint, target)) return false;
+                if (!CanEverMatch(compilation, constraint, target)) return false;
             return true;
         }
         var sourceIsInterface = source.TypeKind == TypeKind.Interface;
@@ -682,9 +626,17 @@ internal sealed partial class WpfNativeControlFlow
         return false;
     }
 
-    private static bool HasConverter(string value) =>
-        new MarkupExpressionParser().TryParseMarkupExtension(value, out var markup) &&
-        markup.Arguments.Any(argument => argument is { IsNamed: true, Name: "Converter" });
+    private static bool HasConverter(string value, BindingContext scope)
+    {
+        var parser = new MarkupExpressionParser();
+        if (!parser.TryParseMarkupExtension(value, out var markup) ||
+            !markup.NamedArguments.TryGetValue("Converter", out var converter))
+            return false;
+
+        // The trigger binder already validated the option. An explicit x:Null leaves the source type intact.
+        return !parser.TryParseMarkupExtension(XamlQuotedValueSemantics.TrimAndUnquote(converter), out var nested) ||
+            WpfMarkupExtensionSemantics.Classify(nested.Name, scope) != XamlMarkupExtensionKind.Null;
+    }
 
     private static void ReportMatch(BindingContext context, XObject location, string message)
     {

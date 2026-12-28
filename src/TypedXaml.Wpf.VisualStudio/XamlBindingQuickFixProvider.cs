@@ -130,7 +130,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var selected = await GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
         if (selected is not { } scope) return null;
         var (input, compilation, generatorOptions, dictionary) = scope;
-        if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions) is { } import)
+        var editor36 = SupportsEditor36(project);
+        if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions, editor36) is { } import)
             return import;
         if (XamlTemplatePartEditor.Find(project, input, compilation, generatorOptions, selection, token)?.Fix(text) is { } part)
             return part;
@@ -143,18 +144,24 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             project, token) is { } compact)
             return compact;
         var implicitExtensions = UsesImplicitExtensions(project);
+        var implicitProperties = UsesImplicitProperties(project);
         var conversion = dictionary ? null :
             WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, implicitExtensions, token);
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
-            namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: UsesImplicitProperties(project), token)
-            ?? WpfBindingMigrationService.FindLocalizationKeyFix(input, compilation, selection, generatorOptions,
-                namespaceOnly: dictionary, implicitExtensions: implicitExtensions, token);
+            namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token);
+        if (editor36)
+            fix ??= WpfBindingMigrationService.FindLocalizationKeyFix(input, compilation, selection, generatorOptions,
+                namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token);
         if (fix is not null || dictionary ||
             !WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlValidateBindings"))
             return fix;
 
         return WpfBindingMigrationService.FindOrdinaryTypoFix(input, compilation, selection, generatorOptions, token);
     }
+
+    internal static bool SupportsEditor36(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "_TypedXamlSupportsEditor36");
 
     internal static bool SupportsSelectionShorthand(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,

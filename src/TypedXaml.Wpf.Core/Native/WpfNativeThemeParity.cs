@@ -66,7 +66,16 @@ public static class WpfNativeThemeParity
         IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources,
         Compilation compilation,
         ImmutableHashSet<string>? resourceConstants = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        AnalyzeCore(documents, referencedResources, compilation, resourceConstants, cancellationToken, targetGroup: null);
+
+    private static ImmutableArray<DiagnosticInfo> AnalyzeCore(
+        IReadOnlyList<XamlDocumentModel> documents,
+        IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources,
+        Compilation compilation,
+        ImmutableHashSet<string>? resourceConstants,
+        CancellationToken cancellationToken,
+        string? targetGroup)
     {
         if (documents is null || documents.Count < 2 || compilation is null)
             return ImmutableArray<DiagnosticInfo>.Empty;
@@ -78,7 +87,8 @@ public static class WpfNativeThemeParity
         foreach (var document in documents)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (GetThemeGroup(document) is not { } groupName) continue;
+            if (GetThemeGroup(document) is not { } groupName || targetGroup is not null && groupName != targetGroup)
+                continue;
             var identity = NormalizePath(document.FilePath);
             if (identity.Length != 0 && !seenPaths.Add(groupName + "|" + identity)) continue;
 
@@ -158,7 +168,9 @@ public static class WpfNativeThemeParity
         }
         if (!hasPeer) return ImmutableArray<DiagnosticInfo>.Empty;
         if (!replaced) combined.Add(targetDocument);
-        var all = Analyze(combined, referencedResources, compilation, resourceConstants, cancellationToken);
+        // A page only reports diagnostics for its own group. Retain the full
+        // document list for merged dictionaries, including other groups.
+        var all = AnalyzeCore(combined, referencedResources, compilation, resourceConstants, cancellationToken, groupName);
         if (all.IsEmpty) return all;
 
         var filtered = ImmutableArray.CreateBuilder<DiagnosticInfo>();
@@ -186,7 +198,7 @@ public static class WpfNativeThemeParity
         CancellationToken cancellationToken)
     {
         var allKeys = new List<ResourceKeyId>();
-        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        var seenKeys = new HashSet<KeyIdentity>();
         foreach (var theme in themes)
         {
             foreach (var key in theme.OrderedKeys)
@@ -207,7 +219,8 @@ public static class WpfNativeThemeParity
             {
                 if (!theme.Entries.TryGetValue(key.CanonicalId, out var entry)) continue;
                 firstDeclaring ??= theme;
-                if (typeBaselineEntry is null && entry.HasKnownType)
+                if (entry.HasKnownType && (typeBaselineEntry is null ||
+                    (typeBaselineEntry.TypeSymbol is null && entry.TypeSymbol is not null)))
                 {
                     typeBaselineTheme = theme;
                     typeBaselineEntry = entry;
@@ -248,70 +261,151 @@ public static class WpfNativeThemeParity
         }
     }
 
-    private static (Dictionary<string, KeyedEntry> Entries, List<ResourceKeyId> OrderedKeys) CollectEntries(
+    private static (Dictionary<KeyIdentity, KeyedEntry> Entries, List<ResourceKeyId> OrderedKeys) CollectEntries(
         XamlDocumentModel rootDocument,
         WpfNativeResourceLookup lookup,
         BindingContext rootContext,
         MarkupExpressionParser parser,
         CancellationToken cancellationToken)
     {
-        var entries = new Dictionary<string, KeyedEntry>(StringComparer.Ordinal);
+        var entries = new Dictionary<KeyIdentity, KeyedEntry>();
         var orderedKeys = new List<ResourceKeyId>();
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var completed = new Dictionary<string, List<(ResourceKeyId Key, KeyedEntry Entry)>>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (key, entry) in CollectDictionary(rootDocument, rootDocument.RootObject, assemblyName: null, isRoot: true))
-        {
-            if (!entries.ContainsKey(key.CanonicalId))
-                orderedKeys.Add(key);
-            entries[key.CanonicalId] = entry;
-        }
+        var visitedPrimary = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visitedMerges = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectDictionary(rootDocument, rootDocument.RootObject, assemblyName: null);
         return (entries, orderedKeys);
 
-        List<(ResourceKeyId Key, KeyedEntry Entry)> CollectDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string? assemblyName, bool isRoot)
+        // Walk in WPF lookup order. The first occurrence wins, so a repeated
+        // merge (including a diamond of Source links) never needs to be expanded twice.
+        void CollectDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string? assemblyName,
+            bool primary = true, bool merges = true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (dictionary.Condition is not null) return [];
-            var visitKey = (assemblyName ?? "") + "|" + NormalizePath(document.FilePath) + "|" + dictionary.Line + ":" + dictionary.Column;
-            if (!isRoot && completed.TryGetValue(visitKey, out var cached))
-                return cached;
-            if (!visited.Add(visitKey)) return [];
-            var collected = new List<(ResourceKeyId Key, KeyedEntry Entry)>();
-            try
+            if (dictionary.Condition is not null) return;
+            var visitKey = (assemblyName ?? "") + "|" + NormalizePath(document.FilePath) + "|" +
+                NormalizePath(document.TargetPath) + "|" + dictionary.Line + ":" + dictionary.Column;
+            primary = primary && visitedPrimary.Add(visitKey);
+            merges = merges && visitedMerges.Add(visitKey);
+            if (!primary && !merges) return;
+
+            if (primary)
             {
-                if (lookup.TryGetDictionaryLinks(dictionary, out var merged, out var source))
-                {
-                    if (source is not null &&
-                        lookup.TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly))
-                    {
-                        collected.AddRange(CollectDictionary(target, target.RootObject, targetAssembly, isRoot: false));
-                    }
-
-                    foreach (var child in merged)
-                        collected.AddRange(CollectDictionary(document, child, assemblyName, isRoot: false));
-                }
-
-                var seenLocal = new HashSet<string>(StringComparer.Ordinal);
+                var isRoot = ReferenceEquals(dictionary, rootDocument.RootObject);
                 foreach (var entry in dictionary.ChildObjects)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (entry.Condition is not null || entry.Key is not { } raw) continue;
-                    if (TryReadKey(raw, entry.XmlNamespaces, assemblyName, lookup, rootContext, parser) is not { } key)
-                        continue;
-                    if (!seenLocal.Add(key.CanonicalId)) continue;
-
+                    if (entry.Condition is not null) continue;
                     var hasKnownType = lookup.TryGetResourceType(entry, assemblyName, out var symbol);
-                    collected.Add((key, new KeyedEntry(document, entry, IsDirect: isRoot, hasKnownType, symbol)));
+                    var candidate = entry.Key is { } raw
+                        ? TryReadKey(raw, entry.XmlNamespaces, assemblyName, lookup, rootContext, parser)
+                        : hasKnownType && symbol is INamedTypeSymbol type
+                            ? TryReadImplicitKey(entry, type, assemblyName, lookup, rootContext, parser)
+                            : null;
+                    if (candidate is not { } key || entries.ContainsKey(key.CanonicalId)) continue;
+                    orderedKeys.Add(key);
+                    entries.Add(key.CanonicalId, new KeyedEntry(document, entry, isRoot, hasKnownType, symbol));
                 }
             }
-            finally
+
+            if (!lookup.TryGetDictionaryLinks(dictionary, out var merged, out var source)) return;
+            if (source is not null &&
+                lookup.TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly))
             {
-                visited.Remove(visitKey);
+                // Appended merges sit between the sourced primary and its merges.
+                if (!merges || merged.IsEmpty)
+                {
+                    CollectDictionary(target, target.RootObject, targetAssembly, primary, merges);
+                    return;
+                }
+                if (primary)
+                    CollectDictionary(target, target.RootObject, targetAssembly, merges: false);
+                CollectMerged();
+                CollectDictionary(target, target.RootObject, targetAssembly, primary: false);
             }
-            if (!isRoot)
-                completed[visitKey] = collected;
-            return collected;
+            else if (merges)
+            {
+                CollectMerged();
+            }
+
+            void CollectMerged()
+            {
+                for (var i = merged.Length - 1; i >= 0; i--)
+                    CollectDictionary(document, merged[i], assemblyName);
+            }
         }
+    }
+
+    private static ResourceKeyId? TryReadImplicitKey(
+        XamlObjectNode entry, INamedTypeSymbol type, string? assemblyName,
+        WpfNativeResourceLookup lookup, BindingContext rootContext, MarkupExpressionParser parser)
+    {
+        // Infer only the stock dictionary-key properties. A custom template may
+        // supply a different key (e.g. ItemContainerTemplateKey).
+        if (type.Name is not ("Style" or "DataTemplate" or "HierarchicalDataTemplate") ||
+            !IsStockType(type, rootContext) ||
+            entry.ChildObjects.Any(child => child.XmlNamespace == WpfXmlNamespaces.Xaml && child.XmlTypeName == "Key"))
+            return null;
+
+        entry = WpfNativeCompactStyles.NormalizeOwner(entry, implicitProperties: false);
+        var context = rootContext.WithXmlNamespaces(QualifyNamespaces(entry.XmlNamespaces, assemblyName));
+        // Property and object nodes carry a complete namespace snapshot. Keep any
+        // private clr-namespace mappings relative to the dictionary's assembly.
+        if (assemblyName is not null && !entry.PropertyElements.IsDefaultOrEmpty)
+            entry = entry with
+            {
+                PropertyElements = entry.PropertyElements.Select(property => property with
+                {
+                    XmlNamespaces = QualifyNamespaces(property.XmlNamespaces, assemblyName),
+                    ObjectValues = property.ObjectValues.Select(value => value with
+                    {
+                        XmlNamespaces = QualifyNamespaces(value.XmlNamespaces, assemblyName)
+                    }).ToImmutableArray()
+                }).ToImmutableArray()
+            };
+
+        if (type.Name == "Style")
+        {
+            var target = WpfNativeMarkupRewriter.ResolveTargetType(entry, type, context, "System.Windows", "Style");
+            return target is null ? null : TypeKey(target);
+        }
+
+        // WPF DataType is an object. A bare attribute value names XML data, even
+        // if the same spelling also names a CLR type. x:DataType is a compiler hint.
+        var attributes = entry.PropertyAssignments.Where(a => IsDataType(a.PropertyName, a.XmlNamespace, context)).ToArray();
+        var properties = entry.PropertyElements.Where(p => IsDataType(p.PropertyName, p.XmlNamespace,
+            context.WithXmlNamespaces(p.XmlNamespaces))).ToArray();
+        if (attributes.Length + properties.Length != 1) return null;
+        if (attributes.Length == 1)
+            return attributes[0].Condition is null
+                ? TryReadKey(attributes[0].Value, entry.XmlNamespaces, assemblyName, lookup, rootContext, parser, template: true)
+                : null;
+        var property = properties[0];
+        if (property.Condition is not null || !property.Attributes.IsDefaultOrEmpty) return null;
+        if (property.ObjectValues.IsDefaultOrEmpty && property.TextContent is { Length: > 0 } name)
+            return StringKey(name, template: true);
+        var model = WpfNativeTemplateSourceType.Infer(entry.DataType is null ? entry : entry with { DataType = null }, type, context);
+        return model is null ? null : TypeKey(model, template: true);
+
+        bool IsDataType(string name, string ns, BindingContext scope) =>
+            WpfNativeMarkupRewriter.IsCanonicalProperty(name, ns, entry.XmlNamespace, type, scope,
+                "System.Windows", "DataTemplate", "DataType", respectExplicitOwner: true);
+    }
+
+    private static bool IsStockType(INamedTypeSymbol type, BindingContext context) =>
+        WpfKnownTypeResolver.TryResolve("System.Windows", type.Name, context.Compilation, out var stock) &&
+        SymbolEqualityComparer.Default.Equals(type, stock);
+
+    private static string TypeIdentity(INamedTypeSymbol type) =>
+        type.ContainingAssembly.Identity + "|" + type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+    private static ResourceKeyId StringKey(string text, bool template) =>
+        template ? new(new("template:s", text), "DataTemplateKey(\"" + text + "\")") : new(new("s", text), text);
+
+    private static ResourceKeyId TypeKey(INamedTypeSymbol type, bool template = false)
+    {
+        var display = "{x:Type " + type.Name + "}";
+        return new ResourceKeyId(new KeyIdentity(template ? "template:type" : "type", TypeIdentity(type)),
+            template ? "DataTemplateKey(" + display + ")" : display);
     }
 
     private static ResourceKeyId? TryReadKey(
@@ -320,11 +414,12 @@ public static class WpfNativeThemeParity
         string? assemblyName,
         WpfNativeResourceLookup lookup,
         BindingContext rootContext,
-        MarkupExpressionParser parser)
+        MarkupExpressionParser parser,
+        bool template = false)
     {
         var (text, _) = lookup.ReadStringKey(raw, namespaces, assemblyName);
         if (text is not null)
-            return new ResourceKeyId("s:" + text, text);
+            return StringKey(text, template);
 
         if (!parser.TryParseMarkupExtension(raw, out var markup))
             return null;
@@ -336,30 +431,56 @@ public static class WpfNativeThemeParity
             WpfNativeMarkupRewriter.TryResolveTypeQName(staticMember.Owner, scoped, out _, out _, out var ownerType) &&
             ownerType is not null)
         {
-            var constField = ownerType.GetMembers(staticMember.Name)
-                .OfType<IFieldSymbol>()
-                .FirstOrDefault(field => field.IsConst && field.HasConstantValue && field.ConstantValue is string);
-            if (constField?.ConstantValue is string constText)
-                return new ResourceKeyId("s:" + constText, constText);
+            var member = FindStaticMember(ownerType, staticMember.Name);
+            if (member is IFieldSymbol { ConstantValue: string constText })
+                return StringKey(constText, template);
+            if (template) return null;
 
-            var canonical = "static:" + ownerType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + staticMember.Name;
             var display = ownerType.Name + "." + staticMember.Name;
-            return new ResourceKeyId(canonical, display);
+            // Enum aliases have equal keys. Roslyn boxes the underlying number,
+            // so retain its declared type to distinguish different enums and integers.
+            if (member is IFieldSymbol { ConstantValue: { } value, Type: INamedTypeSymbol valueType })
+                return new ResourceKeyId(new KeyIdentity("constant:" + TypeIdentity(valueType), value), display);
+            var declaringType = member?.ContainingType ?? ownerType;
+            return new ResourceKeyId(new KeyIdentity("static:" + TypeIdentity(declaringType), staticMember.Name), display);
         }
 
         if (WpfMarkupExtensionSemantics.Classify(markup.Name, scoped) == XamlMarkupExtensionKind.Type)
         {
-            var typeArg = markup.Arguments.FirstOrDefault(argument => !argument.IsNamed || argument.Name == "TypeName").Value;
-            if (!string.IsNullOrWhiteSpace(typeArg) &&
-                TypeResolver.ResolveTypeToken(XamlQuotedValueSemantics.TrimAndUnquote(typeArg), scoped) is INamedTypeSymbol targetType)
-            {
-                var canonical = "type:" + targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                var display = "{x:Type " + targetType.Name + "}";
-                return new ResourceKeyId(canonical, display);
-            }
+            var target = WpfNativeMarkupRewriter.ResolveTypeValue(raw, scoped);
+            return target is null ? null : TypeKey(target, template);
+        }
+
+        if (!template && markup.Arguments.Length == 1 && markup.Arguments[0] is not { IsNamed: true, Name: not "DataType" } &&
+            WpfNativeMarkupRewriter.TryResolveTypeQName(markup.Name, scoped, out _, out _, out var extension) &&
+            extension is { Name: "DataTemplateKey" } && IsStockType(extension, scoped))
+        {
+            var arg = markup.Arguments[0];
+            if (arg.RawValue is { } rawArg && XamlQuotedValueSemantics.IsWrapped(rawArg.Trim()))
+                return StringKey(arg.Value, template: true);
+            return TryReadKey(XamlQuotedValueSemantics.TrimAndUnquote(arg.Value), namespaces,
+                assemblyName, lookup, rootContext, parser, template: true);
         }
 
         return null;
+    }
+
+    private static ISymbol? FindStaticMember(INamedTypeSymbol owner, string name)
+    {
+        // WPF's x:Static searches public fields throughout the hierarchy before
+        // trying properties. A derived property does not hide an inherited field.
+        IPropertySymbol? property = null;
+        for (var type = owner; type is not null; type = type.BaseType)
+        {
+            foreach (var member in type.GetMembers(name))
+            {
+                if (!member.IsStatic || member.DeclaredAccessibility != Accessibility.Public) continue;
+                if (member is IFieldSymbol field) return field;
+                if (member is IPropertySymbol { GetMethod.DeclaredAccessibility: Accessibility.Public } candidate)
+                    property ??= candidate;
+            }
+        }
+        return property;
     }
 
     private static ImmutableDictionary<string, string>? QualifyNamespaces(
@@ -370,9 +491,11 @@ public static class WpfNativeThemeParity
         var builder = namespaces.ToBuilder();
         foreach (var pair in namespaces)
         {
-            if (pair.Value.StartsWith("clr-namespace:", StringComparison.Ordinal) &&
-                pair.Value.IndexOf(";assembly=", StringComparison.OrdinalIgnoreCase) < 0)
+            if (!pair.Value.StartsWith("clr-namespace:", StringComparison.Ordinal)) continue;
+            if (pair.Value.IndexOf(';') < 0)
                 builder[pair.Key] = pair.Value + ";assembly=" + assemblyName;
+            else if (pair.Value.EndsWith(";assembly=", StringComparison.OrdinalIgnoreCase))
+                builder[pair.Key] = pair.Value + assemblyName;
         }
         return builder.ToImmutable();
     }
@@ -471,7 +594,9 @@ public static class WpfNativeThemeParity
 
     private static string OnOneLine(string text) => text.Replace("\r", "\\r").Replace("\n", "\\n");
 
-    private readonly record struct ResourceKeyId(string CanonicalId, string DisplayName);
+    private readonly record struct KeyIdentity(string Kind, object Value);
+
+    private readonly record struct ResourceKeyId(KeyIdentity CanonicalId, string DisplayName);
 
     private sealed record KeyedEntry(
         XamlDocumentModel Document,
@@ -482,7 +607,7 @@ public static class WpfNativeThemeParity
 
     private sealed class ThemeDictionary
     {
-        internal ThemeDictionary(XamlDocumentModel document, (Dictionary<string, KeyedEntry> Entries, List<ResourceKeyId> OrderedKeys) collected)
+        internal ThemeDictionary(XamlDocumentModel document, (Dictionary<KeyIdentity, KeyedEntry> Entries, List<ResourceKeyId> OrderedKeys) collected)
         {
             Document = document;
             Entries = collected.Entries;
@@ -491,7 +616,7 @@ public static class WpfNativeThemeParity
         }
 
         internal XamlDocumentModel Document { get; }
-        internal Dictionary<string, KeyedEntry> Entries { get; }
+        internal Dictionary<KeyIdentity, KeyedEntry> Entries { get; }
         internal List<ResourceKeyId> OrderedKeys { get; }
         internal string DisplayName { get; set; }
     }

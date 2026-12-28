@@ -8,6 +8,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
@@ -31,7 +32,8 @@ internal sealed class WpfNativeLocalization
     private readonly int? locSourceLine;
     private readonly INamedTypeSymbol? sourceType;
     private readonly bool hasLocSourceError;
-    private readonly List<(int Line, int Column, string Key)> usages = new();
+    private readonly List<(int Line, int Column, IPropertySymbol Property)> usages = new();
+    private readonly CancellationToken cancellationToken;
     private string? typeName;
 
     internal int Count => usages.Count;
@@ -51,6 +53,7 @@ internal sealed class WpfNativeLocalization
     {
         this.root = root;
         this.context = context;
+        this.cancellationToken = cancellationToken;
 
         foreach (var element in root.DescendantsAndSelf())
         {
@@ -108,8 +111,7 @@ internal sealed class WpfNativeLocalization
 
             var rootContext = context.WithXmlNamespaces(context.Document.RootObject.XmlNamespaces);
             var resolved = ResolveSourceType(token, rootContext);
-            if (resolved is null || resolved.TypeKind == TypeKind.Error || resolved.Arity != 0 ||
-                !context.Compilation.IsSymbolAccessibleWithin(resolved, context.Compilation.Assembly))
+            if (resolved is null)
             {
                 Report(locSourceAttribute, $"Cannot resolve tx:LocSource type '{token}'.");
                 hasLocSourceError = true;
@@ -181,10 +183,10 @@ internal sealed class WpfNativeLocalization
             return true;
         }
 
-        if (valueContext.NativePathQuery is { Members: { } queryMembers, ProbeMember: { } marker } query &&
+        if (valueContext.NativePathQuery is { SupportsEditor36: true, Members: { } queryMembers, ProbeMember: { } marker } query &&
             string.Equals(key, marker, StringComparison.Ordinal))
         {
-            foreach (var candidate in EnumeratePublicStaticStringProperties(sourceType))
+            foreach (var candidate in EnumeratePublicStaticStringProperties(sourceType, context.Compilation))
             {
                 if (candidate.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
                     queryMembers.Add(candidate);
@@ -192,17 +194,17 @@ internal sealed class WpfNativeLocalization
             return true;
         }
 
-        if (FindPublicStaticStringProperty(sourceType, key) is { } property)
+        if (FindPublicStaticProperty(sourceType, key, context.Compilation) is { Type.SpecialType: SpecialType.System_String } property)
         {
             valueContext.NativePathQuery?.RecordLocalization?.Invoke(assignment, rawToken, sourceType, property);
-            usages.Add((assignment.Line, assignment.Column, key));
+            usages.Add((assignment.Line, assignment.Column, property));
             return true;
         }
 
         var spelling = new WpfPropertySpelling(key);
         string? prefixMatch = null;
         var prefixTied = false;
-        foreach (var candidate in EnumeratePublicStaticStringProperties(sourceType))
+        foreach (var candidate in EnumeratePublicStaticStringProperties(sourceType, context.Compilation))
         {
             spelling.Consider(candidate);
             if (key.Length >= 2 && candidate.Length > key.Length &&
@@ -228,12 +230,13 @@ internal sealed class WpfNativeLocalization
         return true;
     }
 
-    internal void Apply(string prefix, bool isDesignerPreview)
+    internal void Apply(string prefix, bool isDesignerPreview,
+        IReadOnlyDictionary<(int Line, int Column), XAttribute[]>? attributes)
     {
         locSourceAttribute?.Remove();
         if (usages.Count == 0) return;
 
-        var attributes = root.DescendantsAndSelf().Attributes()
+        attributes ??= root.DescendantsAndSelf().Attributes()
             .Where(attribute => !attribute.IsNamespaceDeclaration)
             .GroupBy(Location)
             .ToDictionary(group => group.Key, group => group.ToArray());
@@ -247,9 +250,10 @@ internal sealed class WpfNativeLocalization
                 root.SetAttributeValue(XNamespace.Xmlns + prefix, clrNamespace);
         }
 
-        foreach (var (line, column, key) in usages)
+        foreach (var (line, column, property) in usages)
         {
-            if (!attributes.TryGetValue((line, column), out var matches) || matches.Length != 1)
+            if (!attributes.TryGetValue((line, column), out var matches) || matches.Length != 1 ||
+                matches[0].Document != root.Document)
             {
                 context.Diagnostics.Add(new DiagnosticInfo(DiagnosticId,
                     "Cannot identify exactly one original XAML attribute for this tx:Loc value.",
@@ -258,8 +262,8 @@ internal sealed class WpfNativeLocalization
             }
 
             matches[0].Value = isDesignerPreview
-                ? key
-                : "{" + prefix + ":" + TypeName + " Key=" + key + "}";
+                ? property.Name
+                : "{" + prefix + ":" + TypeName + " Key=" + property.Name + "}";
         }
     }
 
@@ -274,6 +278,8 @@ internal sealed class WpfNativeLocalization
             : string.Join(".", classNamespace.Split('.').Select(CodeGenUtilities.EscapeIdentifier));
         var sourceTypeName = sourceType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var name = TypeName;
+        var resourceNames = EmitResourceNames(sourceType);
+        var lookup = resourceNames is null ? "key" : "ResourceName(key)";
 
         var body = $$"""
             public sealed class {{name}} : global::System.Windows.Data.Binding
@@ -315,8 +321,8 @@ internal sealed class WpfNativeLocalization
                             catch (global::System.InvalidOperationException) { locCulture = null; }
                         }
                         if (locCulture == null) locCulture = culture;
-                        var manager = {{sourceTypeName}}.ResourceManager;
-                        var text = manager == null ? null : manager.GetString(key, locCulture);
+                        global::System.Resources.ResourceManager manager = {{sourceTypeName}}.ResourceManager;
+                        var text = manager == null ? null : manager.GetString({{lookup}}, locCulture);
                         return text != null ? text : key;
                     }
 
@@ -324,6 +330,8 @@ internal sealed class WpfNativeLocalization
                     {
                         return global::System.Windows.Data.Binding.DoNothing;
                     }
+
+            {{resourceNames}}
                 }
             }
             """;
@@ -331,6 +339,82 @@ internal sealed class WpfNativeLocalization
         return string.IsNullOrEmpty(escapedNamespace)
             ? "// <auto-generated/>\n" + body + "\n"
             : "// <auto-generated/>\nnamespace " + escapedNamespace + "\n{\n" + body + "\n}\n";
+    }
+
+    // ResGen can expose "Save.Button" as Save_Button. Keep XAML and editor spans
+    // on the property name, and use the underlying key only for ResourceManager.
+    private string? EmitResourceNames(INamedTypeSymbol type)
+    {
+        var manager = FindPublicStaticProperty(type, "ResourceManager", context.Compilation);
+        if (manager is null) return null;
+        var cases = new List<string>();
+        SemanticModel? model = null;
+        foreach (var property in usages.Select(u => u.Property).Distinct<IPropertySymbol>(SymbolEqualityComparer.Default))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ResourceKey(property, manager, ref model) is { } key && key != property.Name)
+                cases.Add("case " + CodeGenUtilities.EscapeStringLiteral(property.Name) +
+                    ": return " + CodeGenUtilities.EscapeStringLiteral(key) + ";");
+        }
+        if (cases.Count == 0) return null;
+        return $$"""
+                    private static string ResourceName(string key)
+                    {
+                        switch (key)
+                        {
+                            {{string.Join("\n                ", cases)}}
+                            default: return key;
+                        }
+                    }
+            """;
+    }
+
+    // Only follow a single source-visible GetString call on this exact
+    // manager. Never run a getter or infer a resource name from underscores.
+    private string? ResourceKey(IPropertySymbol property, IPropertySymbol manager, ref SemanticModel? model)
+    {
+        var expression = GetterExpression(property, cancellationToken);
+        ExpressionSyntax? fallback = null;
+        while (expression is not null)
+        {
+            switch (expression)
+            {
+                case ParenthesizedExpressionSyntax parentheses:
+                    expression = parentheses.Expression;
+                    continue;
+                case PostfixUnaryExpressionSyntax suppressed when suppressed.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                    expression = suppressed.Operand;
+                    continue;
+                case BinaryExpressionSyntax coalesce when fallback is null && coalesce.IsKind(SyntaxKind.CoalesceExpression):
+                    fallback = coalesce.Right;
+                    expression = coalesce.Left;
+                    continue;
+            }
+            break;
+        }
+        if (expression is not InvocationExpressionSyntax call || !context.Compilation.ContainsSyntaxTree(call.SyntaxTree))
+            return null;
+        // Most generated properties already use their CLR name verbatim.
+        if (call.ArgumentList.Arguments.FirstOrDefault() is
+                { NameColon: null, Expression: LiteralExpressionSyntax { Token.Value: string literal } } && literal == property.Name)
+            return null;
+        // Designer properties normally share a single generated .cs file.
+        if (model?.SyntaxTree != call.SyntaxTree)
+            model = context.Compilation.GetSemanticModel(call.SyntaxTree);
+        // A second lookup or computed fallback may select a different resource.
+        if (fallback is not null && model.GetConstantValue(fallback, cancellationToken) is not { HasValue: true, Value: string })
+            return null;
+        if (model.GetOperation(call, cancellationToken) is not
+                IInvocationOperation { TargetMethod.Name: "GetString", Instance: IPropertyReferenceOperation receiver } invocation ||
+            !SymbolEqualityComparer.Default.Equals(receiver.Property, manager))
+            return null;
+        var method = invocation.TargetMethod;
+        while (method.OverriddenMethod is { } parent) method = parent;
+        if (!SymbolEqualityComparer.Default.Equals(method.ContainingType,
+                context.Compilation.GetTypeByMetadataName("System.Resources.ResourceManager")))
+            return null;
+        return invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0)?.Value.ConstantValue is
+            { HasValue: true, Value: string name } ? name : null;
     }
 
     private bool ContainsNestedExplicitLoc(MarkupExtensionInfo markup, BindingContext valueContext)
@@ -362,6 +446,7 @@ internal sealed class WpfNativeLocalization
 
     private static INamedTypeSymbol? ResolveSourceType(string token, BindingContext rootContext)
     {
+        INamedTypeSymbol? resolved;
         if (XamlTokenSplitSemantics.TrySplitAtFirstSeparator(token, ':', out var prefix, out var localName))
         {
             if (!string.Equals(token, prefix + ":" + localName, StringComparison.Ordinal) ||
@@ -369,31 +454,34 @@ internal sealed class WpfNativeLocalization
                 !rootContext.XmlNamespaces.TryGetValue(prefix, out var xmlNamespace))
                 return null;
 
-            return TypeResolver.ResolveTypeSymbol(xmlNamespace, localName, ImmutableArray<string>.Empty, rootContext);
+            resolved = TypeResolver.ResolveTypeSymbol(xmlNamespace, localName, ImmutableArray<string>.Empty, rootContext);
+        }
+        else
+        {
+            resolved = TypeResolver.ResolveTypeToken(token, rootContext) as INamedTypeSymbol;
         }
 
-        return TypeResolver.ResolveTypeToken(token, rootContext) as INamedTypeSymbol;
+        if (resolved is null || resolved.TypeKind == TypeKind.Error || resolved.IsGenericType ||
+            !rootContext.Compilation.IsSymbolAccessibleWithin(resolved, rootContext.Compilation.Assembly))
+            return null;
+        for (var current = resolved; current is not null; current = current.ContainingType)
+            if (current.IsFileLocal || IsObsoleteError(current))
+                return null;
+        return resolved;
     }
 
     private static bool HasPublicStaticResourceManager(INamedTypeSymbol type, Compilation compilation)
     {
-        var resourceManagerType = compilation.GetTypeByMetadataName("System.Resources.ResourceManager");
-        if (resourceManagerType is null) return false;
-
-        for (var current = type; current is not null; current = current.BaseType)
-        {
-            foreach (var property in current.GetMembers("ResourceManager").OfType<IPropertySymbol>())
-            {
-                if (property.IsStatic && !property.IsIndexer &&
-                    property.DeclaredAccessibility == Accessibility.Public &&
-                    property.GetMethod is { DeclaredAccessibility: Accessibility.Public } &&
-                    property.Type is INamedTypeSymbol propertyType &&
-                    TypeMemberFinder.IsSameOrDerivedFrom(propertyType, resourceManagerType))
-                    return true;
-            }
-        }
-        return false;
+        var manager = FindPublicStaticProperty(type, "ResourceManager", compilation);
+        return manager is { Type: INamedTypeSymbol propertyType, GetMethod: { } getter } &&
+            !IsObsoleteError(manager) && !IsObsoleteError(getter) &&
+            compilation.GetTypeByMetadataName("System.Resources.ResourceManager") is { } resourceManagerType &&
+            TypeMemberFinder.IsSameOrDerivedFrom(propertyType, resourceManagerType);
     }
+
+    private static bool IsObsoleteError(ISymbol symbol) =>
+        symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute" &&
+            a.ConstructorArguments.Length == 2 && a.ConstructorArguments[1].Value is true);
 
     internal static INamedTypeSymbol? TryResolveSourceType(XElement root, BindingContext rootContext)
     {
@@ -404,30 +492,34 @@ internal sealed class WpfNativeLocalization
         var token = declarations[0].Value.Trim();
         if (token.Length == 0) return null;
         var resolved = ResolveSourceType(token, rootContext);
-        if (resolved is null || resolved.TypeKind == TypeKind.Error || resolved.Arity != 0 ||
-            !rootContext.Compilation.IsSymbolAccessibleWithin(resolved, rootContext.Compilation.Assembly) ||
-            !HasPublicStaticResourceManager(resolved, rootContext.Compilation))
-            return null;
-        return resolved;
+        return resolved is not null && HasPublicStaticResourceManager(resolved, rootContext.Compilation) ? resolved : null;
     }
 
-    internal static IPropertySymbol? FindPublicStaticStringProperty(INamedTypeSymbol type, string key)
+    // First resolve the name as seen from generated code, then check its shape.
+    // An accessible field or wrong-typed property hides a base key. A private member does not.
+    private static bool VisibleInLookup(ISymbol member, Compilation compilation) =>
+        member.CanBeReferencedByName && member is not INamedTypeSymbol { Arity: > 0 } &&
+        compilation.IsSymbolAccessibleWithin(member, compilation.Assembly);
+
+    private static IPropertySymbol? PublicStaticProperty(ISymbol member) =>
+        member is IPropertySymbol
+        {
+            IsStatic: true, IsIndexer: false, IsAbstract: false, IsVirtual: false,
+            DeclaredAccessibility: Accessibility.Public, GetMethod.DeclaredAccessibility: Accessibility.Public
+        } property ? property : null;
+
+    private static IPropertySymbol? FindPublicStaticProperty(INamedTypeSymbol type, string name, Compilation compilation)
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
-            foreach (var property in current.GetMembers(key).OfType<IPropertySymbol>())
-            {
-                if (property.IsStatic && !property.IsIndexer &&
-                    property.DeclaredAccessibility == Accessibility.Public &&
-                    property.GetMethod is { DeclaredAccessibility: Accessibility.Public } &&
-                    property.Type.SpecialType == SpecialType.System_String)
-                    return property;
-            }
+            foreach (var member in current.GetMembers(name))
+                if (VisibleInLookup(member, compilation))
+                    return PublicStaticProperty(member);
         }
         return null;
     }
 
-    internal static string? TryExtractDefaultLiteral(IPropertySymbol property, CancellationToken cancellationToken)
+    private static ExpressionSyntax? GetterExpression(IPropertySymbol property, CancellationToken cancellationToken)
     {
         if (property.DeclaringSyntaxReferences.Length != 1) return null;
         if (property.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken) is not PropertyDeclarationSyntax declaration)
@@ -444,7 +536,12 @@ internal sealed class WpfNativeLocalization
                 expression = ret.Expression;
         }
 
-        if (expression is null) return null;
+        return expression;
+    }
+
+    internal static string? TryExtractDefaultLiteral(IPropertySymbol property, CancellationToken cancellationToken)
+    {
+        var expression = GetterExpression(property, cancellationToken);
         if (expression is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.StringLiteralExpression))
             return literal.Token.ValueText;
         if (expression is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression, Right: LiteralExpressionSyntax fallback } &&
@@ -453,19 +550,16 @@ internal sealed class WpfNativeLocalization
         return null;
     }
 
-    internal static IEnumerable<string> EnumeratePublicStaticStringProperties(INamedTypeSymbol type)
+    internal static IEnumerable<string> EnumeratePublicStaticStringProperties(INamedTypeSymbol type, Compilation compilation)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var current = type; current is not null; current = current.BaseType)
         {
-            foreach (var property in current.GetMembers().OfType<IPropertySymbol>())
+            foreach (var member in current.GetMembers())
             {
-                if (property.IsStatic && !property.IsIndexer &&
-                    property.DeclaredAccessibility == Accessibility.Public &&
-                    property.GetMethod is { DeclaredAccessibility: Accessibility.Public } &&
-                    property.Type.SpecialType == SpecialType.System_String &&
-                    seen.Add(property.Name))
-                    yield return property.Name;
+                if (VisibleInLookup(member, compilation) && seen.Add(member.Name) &&
+                    PublicStaticProperty(member)?.Type.SpecialType == SpecialType.System_String)
+                    yield return member.Name;
             }
         }
     }

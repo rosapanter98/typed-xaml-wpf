@@ -161,6 +161,109 @@ public sealed class NativeLocalizationTests
     }
 
     [Fact]
+    public void Localized_designer_key_follows_the_resource_name_used_by_the_property()
+    {
+        const string designer = """
+            namespace NativePrepareFixture
+            {
+                public class Designer
+                {
+                    private const string Greeting = "Grüße & \"{label}\"\tA\\B\n👋";
+                    public static ResourceManager ResourceManager { get; } = new InMemoryResourceManager(new()
+                    {
+                        ["de-DE"] = new() { ["Save.Button"] = "Speichern", [Greeting] = "Hallo" },
+                        ["nb-NO"] = new() { ["Save.Button"] = "Lagre", [Greeting] = "Hei" },
+                    });
+                    public static string Save_Button
+                    {
+                        get { return ResourceManager.GetString("Save.Button", null)!; }
+                    }
+                    public static string Greeting_Label => ResourceManager.GetString(culture: null, name: Greeting) ?? "Hi";
+                    public static string Missing_Label => ResourceManager.GetString("Missing.Label", null)!;
+                }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+                <Button x:Name="Label" Content="{wx:Loc Save_Button}" ToolTip="{wx:Loc Key=Greeting_Label}" />
+                <TextBlock x:Name="Missing" Text="{wx:Loc Missing_Label}" />
+            </StackPanel>
+            """, declarations: """wx:LocSource="local:Designer" """, extraSource: StringsSource + "\n" + designer);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (_, view) = LoadLiveView(fixture);
+            var label = Assert.IsType<Button>(view.FindName("Label"));
+            Assert.Equal("Missing_Label", Assert.IsType<TextBlock>(view.FindName("Missing")).Text);
+            view.Language = XmlLanguage.GetLanguage("de-DE");
+            Assert.Equal("Speichern", label.Content);
+            Assert.Equal("Hallo", label.ToolTip);
+            view.Language = XmlLanguage.GetLanguage("nb-NO");
+            Assert.Equal("Lagre", label.Content);
+            Assert.Equal("Hei", label.ToolTip);
+        });
+    }
+
+    [Fact]
+    public void Localized_properties_never_run_opaque_getters_or_infer_keys_from_other_managers()
+    {
+        const string source = """
+            namespace NativePrepareFixture
+            {
+                public class Custom
+                {
+                    public static ResourceManager ResourceManager => Strings.ResourceManager;
+                    private static string OtherKey => "CancelButton";
+                    public static string SaveButton => Strings.ResourceManager.GetString("CancelButton", null)!;
+                    public static string CancelToolTip => ResourceManager.GetString(OtherKey, null)!;
+                    public static string CancelButton => throw new System.Exception("must not run");
+                }
+            }
+            """;
+        AssertPropertyNameFallback(source);
+    }
+
+    [Fact]
+    public void Localized_composite_getters_keep_the_property_key()
+    {
+        const string source = """
+            namespace NativePrepareFixture
+            {
+                public class Custom
+                {
+                    public static ResourceManager ResourceManager => Strings.ResourceManager;
+                    public static string SaveButton => ResourceManager.GetString("Optional.Save", null)
+                        ?? ResourceManager.GetString(nameof(SaveButton), null)!;
+                    public static string CancelButton => ResourceManager.GetString("Optional.Cancel", null)
+                        ?? Strings.CancelButton;
+                    public static string CancelToolTip => new InMemoryResourceManager(new()).GetString("Other", null)!;
+                }
+            }
+            """;
+        AssertPropertyNameFallback(source);
+    }
+
+    private static void AssertPropertyNameFallback(string source)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+                <Button x:Name="Save" Content="{wx:Loc SaveButton}" />
+                <Button x:Name="Cancel" Content="{wx:Loc CancelButton}" ToolTip="{wx:Loc CancelToolTip}" />
+            </StackPanel>
+            """, declarations: """wx:LocSource="local:Custom" """, extraSource: StringsSource + "\n" + source);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (_, view) = LoadLiveView(fixture);
+            view.Language = XmlLanguage.GetLanguage("de-DE");
+            Assert.Equal("Speichern", Assert.IsType<Button>(view.FindName("Save")).Content);
+            var cancel = Assert.IsType<Button>(view.FindName("Cancel"));
+            Assert.Equal("Abbrechen", cancel.Content);
+            Assert.Equal("Änderungen verwerfen", cancel.ToolTip);
+        });
+    }
+
+    [Fact]
     public void Coexists_with_compiled_bindings_and_direct_bindings_on_same_view()
     {
         var fixture = Prepare("""
@@ -237,6 +340,50 @@ public sealed class NativeLocalizationTests
     }
 
     [Theory]
+    [InlineData("public class Derived : Strings { public new static int ResourceManager => 1; }")]
+    [InlineData("public class Derived : Strings { internal new static int ResourceManager = 1; }")]
+    [InlineData("public class Derived : Strings { public new static ResourceManager ResourceManager { private get; set; } = null!; }")]
+    [InlineData("public class Derived : Strings { [System.Obsolete(\"Removed\", true)] public new static ResourceManager ResourceManager => null!; }")]
+    [InlineData("[System.Obsolete(\"Removed\", true)] public class Derived : Strings { }")]
+    [InlineData("public interface Derived { static abstract ResourceManager ResourceManager { get; } static string SaveButton => \"Save\"; }")]
+    public void Unusable_manager_reports_tx0243_instead_of_emitting_invalid_CSharp(string declaration)
+    {
+        var fixture = NativeTestSchema.Prepare(
+            """<TextBlock Text="{wx:Loc SaveButton}" />""",
+            declarations: """wx:LocSource="local:Derived" """,
+            extraSource: StringsSource + "\nnamespace NativePrepareFixture { " + declaration + " }");
+        fixture.AssertFailure("TX0243");
+    }
+
+    [Fact]
+    public void Accessible_inherited_keys_and_managers_keep_the_ResourceManager_contract()
+    {
+        const string derived = """
+            namespace NativePrepareFixture
+            {
+                public class CustomManager : ResourceManager
+                {
+                    public new int GetString(string key, CultureInfo culture) => 1;
+                }
+
+                public class CustomStrings : Strings
+                {
+                    public new static CustomManager ResourceManager => new();
+                }
+
+                public class Derived : CustomStrings
+                {
+                    private new static int ResourceManager => 1;
+                    private new static int SaveButton => 1;
+                }
+            }
+            """;
+        NativeTestSchema.Prepare("""<TextBlock Text="{wx:Loc SaveButton}" />""",
+            declarations: """wx:LocSource="local:Derived" """,
+            extraSource: StringsSource + "\n" + derived).AssertSuccess(1);
+    }
+
+    [Theory]
     [InlineData("""<StackPanel wx:LocSource="local:Strings"><TextBlock Text="Hi" /></StackPanel>""")]
     [InlineData("""<wx:LocSource>local:Strings</wx:LocSource>""")]
     [InlineData("""<TextBlock Text="{wx:Loc}" />""")]
@@ -249,6 +396,19 @@ public sealed class NativeLocalizationTests
     {
         var fixture = Prepare(body);
         fixture.AssertFailure("TX0243");
+    }
+
+    [Fact]
+    public void Nested_implicit_loc_reports_tx0243_only_when_implicit_extensions_are_enabled()
+    {
+        const string body = """<TextBlock Text="{Binding Name, FallbackValue={Loc SaveButton}}" />""";
+        var fixture = Prepare(body, implicitExtensions: true);
+        fixture.AssertFailure("TX0243");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, d => d.Id == "TX0243");
+        Assert.Contains("nested", diagnostic.Message, StringComparison.Ordinal);
+
+        var explicitOnly = Prepare(body, implicitExtensions: false);
+        Assert.DoesNotContain(explicitOnly.Result.Diagnostics, d => d.Id == "TX0243");
     }
 
     [Fact]

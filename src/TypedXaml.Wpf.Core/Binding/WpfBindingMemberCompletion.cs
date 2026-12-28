@@ -22,7 +22,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     // live compilation, excluding the probe word but including its position and all other text.
     // Import edits and replacement spans always belong to the current snapshot.
     private sealed record Probe(XamlFileInput Input, int Start, GeneratorOptions Options, bool Dictionary,
-        bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, bool SupportsGrid35,
+        bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, bool SupportsGrid35, bool SupportsEditor36,
         WpfBindingMigrationEdit? Import);
     private sealed record Candidates(Probe Probe, string Prefix, ImmutableArray<string> Members);
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Candidates?>> LastProbe = new();
@@ -59,14 +59,14 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     // The VSIX can serve older packages. Include the project capability in each cached probe.
     internal static WpfBindingMemberCompletion? Find(XamlFileInput input, Compilation compilation, GeneratorOptions options,
         bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
-        bool implicitExtensions, bool supportsGrid35)
+        bool implicitExtensions, bool supportsGrid35, bool supportsEditor36 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || caret < 0 || caret > input.Text.Length ||
             input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
             return null;
 
-        if (attributeName && WpfTypedXamlSyntaxCompletion.TryComplete(input, compilation, options, namespaceOnly,
+        if (attributeName && supportsEditor36 && WpfTypedXamlSyntaxCompletion.TryComplete(input, compilation, options, namespaceOnly,
                 caret, cancellationToken) is { } syntaxCompletion)
             return syntaxCompletion;
 
@@ -75,25 +75,28 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         while (start > 0 && SyntaxFacts.IsIdentifierPartCharacter(input.Text[start - 1])) start--;
         if (start > 0 && input.Text[start - 1] == '@') start--;
         while (end < input.Text.Length && SyntaxFacts.IsIdentifierPartCharacter(input.Text[end])) end++;
+        if (!attributeName && supportsEditor36)
+            ExpandEncodedLocKey(input.Text, ref start, ref end);
         var span = TextSpan.FromBounds(start, end);
         var prefix = input.Text.Substring(start, caret - start).TrimStart('@');
+        if (prefix.IndexOf('&') >= 0) prefix = System.Net.WebUtility.HtmlDecode(prefix);
         // Resolve the receiver through the same Roslyn lookup as a typed binding, even when the
         // authored word is empty or already names a property. The editor buffer is never modified.
-        var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span, options);
+        var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span, options, supportsEditor36);
         var key = new Probe(input with { Text = input.Text.Remove(start, span.Length) }, start, options,
-            namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, import?.Edits[0]);
+            namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, supportsEditor36, import?.Edits[0]);
         var slot = LastProbe.GetOrCreateValue(compilation);
         var candidates = Volatile.Read(ref slot.Value);
         if (candidates?.Probe != key || !prefix.StartsWith(candidates.Prefix, StringComparison.OrdinalIgnoreCase))
         {
             var marker = "__TypedXamlCompletion_" + Guid.NewGuid().ToString("N");
-            var probe = attributeName ? CompleteAttribute(input.Text, span.End, marker) :
-                CloseIncompleteCall(input.Text, span, marker, implicitExtensions);
+            var probe = attributeName ? CompleteAttribute(input.Text, span.End, marker) : marker;
             var text = key.Input.Text.Insert(start, probe);
+            if (!attributeName) text = CloseIncompleteCall(text, start, marker, implicitExtensions);
             if (import is not null)
             {
                 var importStart = import.Edits[0].Start;
-                if (importStart > start) importStart += probe.Length - span.Length;
+                if (importStart > start) importStart += text.Length - input.Text.Length;
                 text = text.Insert(importStart, import.Edits[0].NewText);
             }
             // Native parsing owns prefix resolution (including project prefixes), typed scopes
@@ -101,7 +104,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             var members = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
             var query = new WpfNativePathQuery
             {
-                ProbeMember = marker, Prefix = prefix, Members = members, SupportsGrid35 = supportsGrid35
+                ProbeMember = marker, Prefix = prefix, Members = members, SupportsGrid35 = supportsGrid35,
+                SupportsEditor36 = supportsEditor36
             };
             WpfNativeBindingCompiler.CollectPathMembers(input with { Text = text }, compilation, options, namespaceOnly,
                 query, cancellationToken, implicitProperties, implicitExtensions);
@@ -113,6 +117,45 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         var matches = prefix.Length == candidates.Prefix.Length ? candidates.Members : candidates.Members
             .Where(name => name.TrimStart('@').StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToImmutableArray();
         return matches.IsEmpty ? null : new WpfBindingMemberCompletion(span, matches) { Import = import };
+    }
+
+    // The parser sees a decoded key, while VS commits a span in the authored
+    // XML. Keep numeric references inside the key and quotes outside it.
+    private static void ExpandEncodedLocKey(string text, ref int start, ref int end)
+    {
+        if ((start == 0 || text[start - 1] != ';') && (end == text.Length || text[end] != '&'))
+            return;
+        var open = start - 1;
+        while (open >= 0 && text[open] is not ('{' or '}' or '<' or '>')) open--;
+        if (open < 0 || text[open] != '{') return;
+        var next = open + 1;
+        while (next < start && !char.IsWhiteSpace(text[next])) next++;
+        var name = text.Substring(open + 1, next - open - 1);
+        if (name != "Loc" && !name.EndsWith(":Loc", StringComparison.Ordinal)) return;
+
+        while (start > 0 && text[start - 1] == ';')
+        {
+            var amp = text.LastIndexOf('&', start - 1, start - open);
+            if (!IsIdentifierEntity(amp, start - 1)) break;
+            start = amp;
+            while (start > 0 && SyntaxFacts.IsIdentifierPartCharacter(text[start - 1])) start--;
+        }
+        while (end + 1 < text.Length && text[end] == '&' && text[end + 1] == '#')
+        {
+            var semi = end + 2;
+            if (semi < text.Length && text[semi] == 'x') semi++;
+            while (semi < text.Length && Uri.IsHexDigit(text[semi])) semi++;
+            if (semi == text.Length || text[semi] != ';' || !IsIdentifierEntity(end, semi)) break;
+            end = semi + 1;
+            while (end < text.Length && SyntaxFacts.IsIdentifierPartCharacter(text[end])) end++;
+        }
+
+        bool IsIdentifierEntity(int amp, int semi)
+        {
+            if (amp < 0 || semi < amp + 3 || text[amp + 1] != '#' || text[amp + 2] == 'X') return false;
+            var decoded = System.Net.WebUtility.HtmlDecode(text.Substring(amp, semi - amp + 1));
+            return decoded.Length == 1 && SyntaxFacts.IsIdentifierPartCharacter(decoded[0]);
+        }
     }
 
     // Complete the probe as a valid XML attribute without replacing the user's value.
@@ -434,31 +477,55 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
 
     // List Members also runs immediately after '(', ',' or '{tx:Loc ' before the user has
     // finished the expression. Complete delimiters only in the probe copy.
-    private static string CloseIncompleteCall(string source, TextSpan span, string marker, bool implicitExtensions)
+    private static string CloseIncompleteCall(string source, int start, string marker, bool implicitExtensions)
     {
-        var end = span.End;
+        var end = start + marker.Length;
         while (end < source.Length && char.IsWhiteSpace(source[end])) end++;
-        if (end == source.Length || source[end] is not ('}' or '"' or '\'')) return marker;
-        var open = source.LastIndexOf('{', Math.Max(0, span.Start - 1));
-        if (open < 0 || open >= span.Start) return marker;
-        var head = source.Substring(open + 1, span.Start - open - 1);
+        if (end == source.Length || source[end] is not ('}' or '"' or '\'' or '&')) return source;
+        var open = source.LastIndexOf('{', Math.Max(0, start - 1));
+        if (open < 0 || open >= start) return source;
+        var head = source.Substring(open + 1, start - open - 1);
         var space = head.IndexOfAny([' ', '\t', '\r', '\n']);
-        if (space <= 0) return marker;
+        if (space <= 0) return source;
         var name = head.Substring(0, space);
         var isCall = name.EndsWith(":Call", StringComparison.Ordinal) || (implicitExtensions && name == "Call");
         var isLoc = name.EndsWith(":Loc", StringComparison.Ordinal) || (implicitExtensions && name == "Loc");
-        if (!isCall && !isLoc) return marker;
+        if (!isCall && !isLoc) return source;
+        var suffix = "";
         if (isCall)
         {
             var expression = head.Substring(space) + marker;
             if (SyntaxFactory.ParseExpression(expression) is InvocationExpressionSyntax { ArgumentList.CloseParenToken.IsMissing: true })
-                marker += ")";
+                suffix = ")";
         }
-        if (source[end] == '}') return marker;
-        // If we are inside an inner quote (e.g. Text="{tx:Loc 'Sav'}"), check whether '}' follows the inner quote.
-        var afterQuote = end + 1;
-        while (afterQuote < source.Length && char.IsWhiteSpace(source[afterQuote])) afterQuote++;
-        if (afterQuote < source.Length && source[afterQuote] == '}') return marker;
-        return marker + "}";
+        else if (System.Net.WebUtility.HtmlDecode(head).TrimEnd() is { Length: > 0 } before &&
+                 before[before.Length - 1] is '\'' or '"')
+        {
+            // Decode only to recognize the key's delimiter. Keep offsets in the
+            // original XML and leave the outer attribute quote in place.
+            var quote = before[before.Length - 1];
+            if (source[end] == '&')
+            {
+                var semi = source.IndexOf(';', end);
+                if (semi < 0 || System.Net.WebUtility.HtmlDecode(source.Substring(end, semi - end + 1)) != quote.ToString())
+                    return source;
+                end = semi + 1;
+            }
+            else if (source[end] == quote && !IsOuterAttributeQuote(source, open, quote))
+                end++;
+            else
+                suffix = quote == '"' ? "&quot;" : "&apos;";
+            while (end < source.Length && char.IsWhiteSpace(source[end])) end++;
+        }
+        if (end >= source.Length || source[end] is not ('}' or '"' or '\'')) return source;
+        if (source[end] != '}') suffix += "}";
+        return suffix.Length == 0 ? source : source.Insert(end, suffix);
+
+        static bool IsOuterAttributeQuote(string text, int openIndex, char q)
+        {
+            var i = openIndex - 1;
+            while (i >= 0 && char.IsWhiteSpace(text[i])) i--;
+            return i >= 0 && text[i] == q;
+        }
     }
 }

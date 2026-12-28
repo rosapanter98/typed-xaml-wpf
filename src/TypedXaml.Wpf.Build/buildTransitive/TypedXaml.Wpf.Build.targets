@@ -23,6 +23,7 @@
     <!-- Compile-time checks for ordinary typed Binding paths; native execution is retained. -->
     <TypedXamlValidateBindings Condition="'$(TypedXamlValidateBindings)' == ''">false</TypedXamlValidateBindings>
     <TypedXamlValidateResourceKeys Condition="'$(TypedXamlValidateResourceKeys)' == ''">false</TypedXamlValidateResourceKeys>
+    <TypedXamlCheckTranslations Condition="'$(TypedXamlCheckTranslations)' == ''">false</TypedXamlCheckTranslations>
 
     <!-- Only C# WPF projects are supported. -->
     <TypedXamlTargetLanguage Condition="'$(TypedXamlTargetLanguage)' == ''">CSharp</TypedXamlTargetLanguage>
@@ -168,6 +169,23 @@
   <UsingTask TaskName="TypedXaml.Wpf.Build.Tasks.WxsgSortResourceMembership"
              AssemblyFile="$(_WxsgSourceTaskAssembly)"
              Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+
+  <UsingTask TaskName="TypedXaml.Wpf.Build.Tasks.WxsgCheckTranslations"
+             AssemblyFile="$(_WxsgPackagedTaskAssembly)"
+             Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="TypedXaml.Wpf.Build.Tasks.WxsgCheckTranslations"
+             AssemblyFile="$(_WxsgSourceTaskAssembly)"
+             Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+
+  <!-- Recheck the SDK's current set on incremental builds, including linked files and removals. -->
+  <Target Name="_WxsgCheckTranslations" AfterTargets="CoreResGen"
+          Condition="'$(TypedXamlCheckTranslations)' == 'true' and '$(TypedXamlEnabled)' == 'true' and
+                     '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and
+                     '$(IsCrossTargetingBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and '@(EmbeddedResource)' != ''">
+    <TypedXaml.Wpf.Build.Tasks.WxsgCheckTranslations
+        Resources="@(EmbeddedResource)" NoWarn="$(NoWarn)" TreatWarningsAsErrors="$(TreatWarningsAsErrors)"
+        WarningsAsErrors="$(WarningsAsErrors)" WarningsNotAsErrors="$(WarningsNotAsErrors)" />
+  </Target>
 
   <!-- Native WPF resource generation tracks timestamps of current inputs. A removed
        resource leaves no newer input, so invalidate its cache when membership changes. -->

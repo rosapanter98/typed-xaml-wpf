@@ -30,13 +30,17 @@ dotnet add package TypedXaml.Wpf.Controls --version 3.6.0
 
 ## What's new in 3.6
 
-- **Zero-allocation direct DataGrid cells** — With `TypedXamlDirectBindings` enabled, eligible compact `<Column Bind="..." />` columns generate a direct `DataGridTextColumn` subclass that updates cell `TextBlock`s via weak `INotifyPropertyChanged` listeners with no per-cell WPF `BindingExpression`. See [direct DataGrid cells](#direct-datagrid-cells-and-datatriggers-in-36) and [DataGrid editing](GridEditing.md#zero-allocation-direct-cells).
-- **Compiled direct `DataTrigger`s inside `DataTemplate`s** — With `TypedXamlDirectBindings` enabled, inline `<Style.Triggers>` containing literal-setter `<DataTrigger>`s inside a `DataTemplate` lower to generated C# trigger binders with cached frozen brushes and zero per-row trigger allocations. See [direct DataGrid cells and DataTriggers](#direct-datagrid-cells-and-datatriggers-in-36).
-- **Type-switching `<tx:Match>` control flow** — Dispatch on a value's runtime CLR type with `<tx:Match Value="{Bind Page}">`, `<tx:When Type="...">`, and optional `<tx:Default>`, with automatic per-branch `DataContext` type narrowing and compile-time reachability checks (`TX0218`). See [conditional and repeated content](ControlFlow.md#match-on-a-runtime-type).
-- **Theme dictionary parity (`tx:ThemeGroup`)** — Tag theme `ResourceDictionary` files with `tx:ThemeGroup="AppTheme"` to catch missing keys or incompatible resource types across Light/Dark/High-Contrast themes at build time (`TX0242`). See [theme parity](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup).
-- **Compile-time checked localization (`tx:LocSource` / `{tx:Loc}`)** — Validate `.resx` resource keys at build time (`TX0243` with spelling suggestions) and react automatically to `Language` changes at runtime. See [compile-time localization](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc).
-- **Typed parameterized `{Call ...}`** — Pass literals, unqualified enum arguments matching the parameter type, named arguments, and null-safe multi-hop property chains in `{Call ...}` on commands, events, and shortcuts. See [method calls](SimpleXaml.md#call-a-view-model-method-from-a-command).
-- **Performance & allocation analyzer (`analyze --perf`)** — Run `dotnet typed-xaml analyze MyApp.sln --perf [--json]` to flag unvirtualized lists, `DataTrigger`s, `DynamicResource`s, `MultiBinding`s/converters, and uncompiled bindings inside `DataTemplate`s (`PERF001`–`PERF005`) without running a full build. See [performance analysis](Migration.md#analyze-performance-and-allocations).
+- **[Direct DataGrid cells](GridEditing.md#direct-display-cells)** follow eligible paths such as `Name` and `Customer.Name`. The display cell tracks changes to the customer and its name.
+- **[Compiled trigger conditions](#direct-datagrid-cells-and-datatriggers-in-36)** support `DataTrigger` and `MultiDataTrigger` in inline styles and on named children of a data template.
+- **[`tx:Match`](ControlFlow.md#match-on-a-runtime-type)** selects a branch by CLR type. Each `tx:When` narrows the data context. The compiler checks whether the branch can run.
+- **[Theme parity](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup)** compares explicit keys, implicit control styles and implicit data templates across dictionaries in the same `tx:ThemeGroup` (`TX0242`).
+- **[Localization](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc)** checks `{Loc SaveButton}` against `tx:LocSource` (`TX0243`). Keep using the C# designer property name even when the underlying key contains spaces or punctuation. Enable `TypedXamlCheckTranslations` to warn about missing strings in existing satellite files (`TX0244`).
+- **Parameterized calls** can pass literals, enum members, named arguments and nested properties, for example `{Call Export('csv', true)}`.
+- **[Performance analysis](Migration.md#analyze-performance-and-allocations)** checks virtualization, template bindings and resources. Run `dotnet typed-xaml analyze MyApp.sln --perf --json`. These are source-level findings. Measure the effect in your own application.
+
+Visual Studio offers completions for the new syntax, suggests corrections for
+localization keys and navigates typed properties in grid paths and trigger
+conditions. Editor support follows the capabilities of the referenced compiler.
 
 ### Check an existing grid
 
@@ -212,48 +216,59 @@ both options and rebuild to restore one dispatcher callback per matching event.
 
 ### Direct DataGrid cells and DataTriggers in 3.6
 
-When `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` is enabled on a
-class-backed Native view, 3.6 extends zero-allocation updates to two hot
-recycling paths without any XAML changes:
+Enable `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in a project
+with class-backed native views. The setting remains opt-in. Use
+`TypedXamlDirectBindingsReport` to see the route for each binding (`TX0241`).
 
-- **Direct compact DataGrid cells** — Eligible compact `<Column Bind="..." />`
-  definitions (single-hop `string`, `bool`, enum without a custom
-  `TypeConverter`, numeric, or `Format`-formatted numeric/date/time properties
-  that do not use a `Lookup`, custom `Editor`, checkbox column, or automatic
-  column editor) lower to a generated `DataGridTextColumn` subclass. Each
-  realized cell binds its `TextBlock` directly to the row via a weak
-  `INotifyPropertyChanged` listener, follows `ElementStyle`, column font and
-  foreground properties, and refreshes culture-sensitive values when the cell's
-  `Language` changes.
-- **Compiled direct `DataTrigger`s inside `DataTemplate`s** — Inline
-  `<Style.Triggers>` on a `FrameworkElement` inside a `<DataTemplate>` or
-  `<HierarchicalDataTemplate>` lower to a generated C# trigger binder when all
-  conditions bind a single row property (`{Bind Prop}` / `{tx:Bind Prop}`)
-  against a literal `bool`, `string`, `int`, `long`, or enum (or nullable
-  equivalent) and all setters assign supported literals for `Foreground`,
-  `Background`, `Opacity`, `Visibility`, `FontWeight`, `FontStyle`,
-  `TextDecorations`, or `IsEnabled`. Frozen brushes and decorations are cached
-  statically, WPF's last-matching-trigger precedence and `ClearValue` reset
-  behavior are preserved, and any unsupported trigger (such as `DynamicResource`,
-  `EnterActions`, `BasedOn`, multi-hop paths, or conflicting local values)
-  stays on stock WPF triggers automatically.
+A compact `<Column Bind="Customer.Name" />` can update its display through
+generated property accessors. The cell follows `INotifyPropertyChanged` at
+each notifying level, drops old subscriptions on replacement and shows an
+empty value for a missing customer. Editing and the clipboard keep their WPF
+bindings. If your app replaces the column's `Binding` in code, WPF also
+handles display for that column. See [eligibility and fallback](GridEditing.md#direct-display-cells).
+
+In a typed `DataTemplate` or `HierarchicalDataTemplate`, generated C# can
+evaluate a `DataTrigger` or a `MultiDataTrigger` with two or more conditions.
+An ordinary WPF property trigger applies the setters, so clearing a local
+value or binding restores the active trigger immediately.
+Put the trigger in an inline `Style.Triggers` on the child, or use
+`DataTemplate.Triggers` with a named target in the template. Here the label
+dims only while the loan is overdue and the record remains active.
 
 ```xml
-<DataTemplate>
-    <TextBlock Text="{Bind Name}">
-        <TextBlock.Style>
-            <Style TargetType="TextBlock">
-                <Style.Triggers>
-                    <DataTrigger Binding="{Bind IsOverdue}" Value="True">
-                        <Setter Property="Foreground" Value="#C42B1C" />
-                        <Setter Property="FontWeight" Value="SemiBold" />
-                    </DataTrigger>
-                </Style.Triggers>
-            </Style>
-        </TextBlock.Style>
-    </TextBlock>
+<DataTemplate DataType="{x:Type local:Loan}">
+    <TextBlock x:Name="Label" Text="{Bind Title}" />
+    <DataTemplate.Triggers>
+        <MultiDataTrigger>
+            <MultiDataTrigger.Conditions>
+                <Condition Binding="{Bind IsOverdue}" Value="True" />
+                <Condition Binding="{Bind IsArchived}" Value="False" />
+            </MultiDataTrigger.Conditions>
+            <Setter TargetName="Label" Property="Opacity" Value="0.5" />
+        </MultiDataTrigger>
+    </DataTemplate.Triggers>
 </DataTemplate>
 ```
+
+Each condition reads one simple row property (`{Bind Name}` or `{tx:Bind Name}`)
+and compares it to a literal. Supported types include `bool`, `string`,
+`int`, `long`, enums and nullable forms of the value types. Setters can
+assign literal values to `Foreground`, `Background`, `Opacity`, `Visibility`,
+`FontWeight`, `FontStyle`, `TextDecorations` and `IsEnabled`. Later matching
+setters win. A named template setter can override a literal on its target.
+An inline style trigger that competes with a local value stays on WPF, as
+do bindings on the affected property, complex paths in conditions, actions
+and dynamic resources. A misspelled typed path still produces a compile error.
+
+Raise `PropertyChanged` for each condition whose value changed. If `IsOverdue`
+is computed from `Due`, changing the date should also notify `IsOverdue`.
+A direct trigger reuses the last value of any condition that did not notify.
+When WPF disconnects a recycled item, the trigger drops queued updates
+from the previous row and evaluates the new row on reconnection.
+If you replace a child's inline style, its trigger stops listening.
+Reusing that style on another child makes it follow that child's
+`DataContext`. Named template triggers continue to follow the template item.
+See the [direct cell and trigger measurements](BindingComparison.md#direct-cells-and-triggers-in-36).
 
 ### Select by nullable value in 3.2
 

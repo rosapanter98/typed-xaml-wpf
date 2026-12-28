@@ -5,22 +5,32 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf Reference (Compact 2.10 / 3.0 - 3.5)
+        # TypedXaml.Wpf 3.6 reference
 
-        This WPF project uses `TypedXaml.Wpf` (compile-time checked XAML bindings, zero runtime DLLs).
+        This WPF project uses `TypedXaml.Wpf` for compile-time checked XAML. Declare `xmlns:tx="urn:typed-xaml"` on the root for the qualified forms below.
 
         ## Bindings & Expressions
-        - Set `DataType="local:MyViewModel"` on the root `Window` or `UserControl` (or, in 3.0, use `[Component]` on the code-behind class).
+        - Set `DataType="local:MyViewModel"` on the root `Window` or `UserControl`, or use `[Component]` on the code-behind class.
         - `{Bind Path}` — compile-time checked binding (`TX0215` catches typos). Supports `Mode=OneWay|TwoWay|OneTime`, `Debounce=250`, `StringFormat`, `FallbackValue`, `TargetNullValue`, `BindBack=ParseMethod`.
-        - `{= CSharpExpr}` — inline typed expression (zero converters): `Text='{= Count > 0 ? $"{Count} items" : "Empty"}'`.
+        - Use inline typed expressions such as `Text='{= Count > 0 ? $"{Count} items" : "Empty"}'`.
         - `{Visible BoolProp}` / `{tx:Not BoolProp}` — Boolean-to-Visibility / negated Boolean without converters.
-        - `{tx:Error Prop}` — binds the first validation error message for `Prop`; pair with `{tx:Not HasError(Prop)}` or `Form.FocusFirstError`.
-        - `{Call Method(arg), When='CanRun'}` — typed `ICommand` / event call directly to ViewModel methods (`Parent.Method(Item)` inside templates).
-        - `Background="{tx:Resource AccentBrush}"` checks a literal key at build time (`TX0227`). Keep the `tx:` prefix and declare `xmlns:tx="urn:typed-xaml"` on the root.
-        - 3.x uses WPF bindings by default. Enable `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` for eligible displays. Use `TypedXamlDirectBindingsReport` for TX0241 coverage and fallback reasons. In 3.5 direct interpolation follows the target's `Language`. Pass an explicit culture to `string.Format` for consistent output across binding paths.
-        - Experimental worker batching can skip intermediate reads. Enable `TypedXamlBatchWorkerText` for eligible one-way text, or `TypedXamlSharedDispatcherQueue` (3.5) to share dispatcher callbacks across views. The shared queue takes precedence. Keep both off if delivery order matters.
+        - `{tx:Error Prop}` binds the first validation error message for `Prop`. Pair it with `{tx:Not HasError(Prop)}` or `Form.FocusFirstError`.
+        - Call typed methods from commands or events with `{Call Export('csv', true), When='CanRun'}`. Arguments can include paths such as `Customer.Address.City` or enum members such as `Options.Mode.Fast`. Use `{Call Parent.Method(Item)}` inside templates.
+
+        ## Resources and localization
+        - `Background="{tx:Resource AccentBrush}"` checks a literal key at build time (`TX0227`). Keep the `tx:` prefix even in compact XAML.
+        - Put the same `tx:ThemeGroup="AppTheme"` on each theme's root `ResourceDictionary`. Check `TX0242` for missing or incompatible resources, including implicit `Style.TargetType` and `DataTemplate.DataType` keys.
+        - Set `tx:LocSource="res:Strings"` on the view root and `Text="{tx:Loc WelcomeTitle}"` directly on a control. Map `res:` to the resource class namespace. `TX0243` checks the key. Changing `Language` refreshes the text.
+        - Enable `<TypedXamlCheckTranslations>true</TypedXamlCheckTranslations>` to warn when a culture-specific `.resx` file lacks a neutral string key (`TX0244`).
+
+        ## Direct bindings and performance
+        - WPF bindings are the default. Enable `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` for eligible displays in class-backed Native views. Direct interpolation follows the target's `Language`. Pass an explicit culture to `string.Format` for consistent output across binding paths.
+        - In typed templates, use `DataTrigger` or `MultiDataTrigger` with simple `{Bind Property}` conditions and literal setters. Eligible inline `Style.Triggers` and `DataTemplate.Triggers` can compile directly. For template setters, use `TargetName` to identify a named child.
+        - Experimental worker batching can skip intermediate reads. Enable `TypedXamlBatchWorkerText` for eligible one-way text, or `TypedXamlSharedDispatcherQueue` to share dispatcher callbacks across views. The shared queue takes precedence. Keep both off if delivery order matters.
         - Edits use WPF unless `TypedXamlDirectTwoWayBindings` is enabled alongside direct bindings. Eligible edits include `TextBox` with `Debounce`, toggles, sliders, single selection, `DatePicker.SelectedDate` and `Expander.IsExpanded`. WPF handles `Popup.IsOpen`, validation and custom converters.
-        - In 3.1 with reporting enabled, use `dotnet typed-xaml fix MyApp.csproj --json` to inspect `build.diagnostics` for the source range, `engine`, `reasonCode` and optional `suggestion` of each binding. A WPF decision can preserve selection or validation and requires no repair.
+        - Enable `TypedXamlDirectBindingsReport` and run `dotnet typed-xaml fix MyApp.csproj --json` to inspect `TX0241` coverage and fallback reasons in `build.diagnostics`. A WPF decision can preserve selection or validation and requires no repair.
+        - Run `dotnet typed-xaml analyze MyApp.sln --perf --json` for static review. `PERF001` checks visible `ItemsPanel` resources in the same file. Declare static keys before use and check local styles for dynamic overrides.
+        - `PERF004` flags `MultiBinding`, `PriorityBinding` and converters in templates. Preserve fallback behavior when changing bindings and measure the result.
 
         ## Layout, Forms & Inline State Setters
         - `<Grid Rows="Auto,*" Columns="*,Auto" Spacing="10">` and child `Row="1" Column="0" Grid.ColumnSpan="2"`.
@@ -29,7 +39,7 @@ internal static class AiRules
         - Use `Shortcut="Ctrl+S"` on `Button` or `MenuItem` and `Placeholder="..."` or `Submit="{Call ...}"` on `TextBox`.
         - Track unsaved input with `tx:Form.IsDirty="{Bind IsDirty}"` on a form container. Bind to a writable, non-nullable `bool` property on a notifying view model. Set it to `false` after saving to accept the current values.
 
-        ## DataGrid Columns, Editing, Lookups & Layout (3.5)
+        ## DataGrid columns, editing, lookups and layout
         ```xml
         <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False" Virtualize="True"
                   Search="{Bind Search}" RememberLayout="App.Loans" ShowValidation="True">
@@ -41,23 +51,25 @@ internal static class AiRules
         ```
 
         - `Bind` names a row property. `Search`, `QuantityFilter` and `Suppliers` come from the grid view model. With shorthand disabled, use `tx:DataGrid.RememberLayout`, `tx:DataGrid.ShowValidation`, `tx:Items.Search`, `tx:Items.Virtualize`, `<tx:Column>` and `{tx:Bind ...}`.
+        - With direct bindings enabled, eligible display columns such as `<Column Bind="Address.City" />` follow replacements and nulls along a dotted path. Raise `PropertyChanged` when either `Address` or `City` changes. Lookups and custom editors keep their WPF behavior.
         - Use `Searchable="True"` on direct string properties. Use `Editable="True"` on writable values, including enums, dates, times and nested paths such as `Address.City`. On editable numbers, dates and times, `Format` controls display and copy. The editor starts with the unformatted value. Generated single-line text is vertically centered. Use `Editor="{StaticResource MyEditor}"` for a custom editing template.
         - `Summary="Count"` counts filtered rows and ignores `Format`. Use `Sum`, `Avg` or `Average` for numbers and `Min` or `Max` for comparable values. These summaries skip nulls and use the column format. Omit `HeaderTemplate` when using a summary.
-        - Typed column `Filter="{Bind ...}"` supports string columns (case-insensitive trimmed substring), key-backed string lookups (exact match), and enum, Boolean, or scalar columns including key-backed lookups (exact match when non-null; `null` shows all rows).
-        - Lookup columns: `<Column Bind="SupplierId" Lookup="{Bind Suppliers}" SelectedValuePath="Id" DisplayMemberPath="Name" />` (or `Lookup="{StaticResource ...}"`, omitting `SelectedValuePath` to bind whole items).
+        - `Filter="{Bind ...}"` uses a case-insensitive trimmed substring for string columns. Key-backed lookups, enums, Booleans and other scalars use exact matches. A `null` filter shows all rows.
+        - Use `Lookup="{Bind Suppliers}"` or `Lookup="{StaticResource ...}"`. Omit `SelectedValuePath` to bind whole items.
         - A bound lookup such as `Lookup="{Bind Suppliers}"` copies its displayed label. A `Format` column copies its formatted text. Set `ClipboardContentBinding="{Bind SupplierId}"` on the lookup column to copy the key instead.
 
-        ## Control Flow (Zero Runtime DLLs)
+        ## Control flow
         - `<tx:If When="{Bind Flag}"><Main/><tx:Else><Fallback/></tx:Else></tx:If>` or `tx:Load="{Bind Flag}"` on a visual child. The subtree is recreated on each load.
         - `<tx:Switch Value="{Bind EnumProp}"><tx:Case Is="Ready"><Main/></tx:Case><tx:Default><Fallback/></tx:Default></tx:Switch>` (enum `Is` values validated at compile time).
+        - Use `<tx:Match Value="{Bind Page}">` with `<tx:When Type="local:OrdersVm"><TextBlock Text="{Bind OrderTitle}" /></tx:When>` to bind against a runtime subtype. Put derived types first and an optional `<tx:Default>` last. `TX0218` reports incompatible or unreachable branches.
         - `<tx:For Each="{Bind Items}"><Row/><tx:Empty><EmptyView/></tx:Empty></tx:For>`.
         - `<tx:Await Task="{Bind LoadTask}"><tx:Loading>...</tx:Loading><tx:Error>...</tx:Error><tx:Loaded><TextBlock Text="{Bind ResultProp}"/></tx:Loaded></tx:Await>` (`<tx:Loaded>` infers `T` from `Task<T>`).
 
-        ## Reactive components (3.0)
+        ## Reactive components
         - Import `TypedXaml.Wpf`. `[Component]` on `partial class MyCard : UserControl` auto-implements `INotifyPropertyChanged`, sets the content DataContext to the component while preserving the parent context on the control, and auto-infers root XAML `DataType` (no `DataType="..."` attribute needed).
         - `[Observable]` (or `[State]`) on private fields or partial properties generates notifying properties and **auto-tracks** get-only computed properties (`public string Summary => $"{Count}";`) without `[NotifyPropertyChangedFor]`.
         - `[Prop]` on `partial` properties generates WPF `DependencyProperty` + computed-property notifications.
-        - Collection-aware: `[Observable]`/`[Prop]` collections implementing `INotifyCollectionChanged` automatically notify dependent computed properties & command `CanExecute` when items are added/removed.
+        - When items are added or removed, `[Observable]` and `[Prop]` collections implementing `INotifyCollectionChanged` notify dependent computed properties and command `CanExecute`.
         - `[Command(CanExecute = nameof(CanSave))]` on `Save` or `SaveAsync` generates `SaveCommand` with automatic `CanExecuteChanged`. If the guard reads something untracked (`TX2509`), call the generated private `RefreshSaveCommand()`. Use `void` for synchronous work and `Task` for asynchronous work. Only a returned task lets the command block repeat execution while pending. An `async void` command can run twice.
         - Task commands expose `IsRunning` and `ExecutionTask`. Use `tx:Button.ShowBusy="True"`. Add a trailing `CancellationToken` and `[Command(Cancelable = true)]` to generate `SaveCancelCommand` for `SaveAsync`.
         - For validation use `[State, Required] public partial string? Email { get; set; }` with DataAnnotations. Depend on `!HasErrors` in a computed guard. Add `[DependsOn(nameof(Email))]` to a computed property if a helper hides its dependency.

@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
     [Parameter(Mandatory)][string]$OutputRoot,
-    [ValidateSet('1.5.0','2.10.2','3.0.0-rc.1','3.0.0','3.3.0')][string]$Baseline = '2.10.2'
+    [ValidateSet('1.5.0','2.10.2','3.0.0-rc.1','3.0.0','3.3.0','3.5.0')][string]$Baseline = '2.10.2',
+    [ValidateNotNullOrEmpty()][string]$BaselineVerificationRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +26,24 @@ if ($verified.Passed -ne $true -or $verified.PackageId -cne 'TypedXaml.Wpf' -or
     ($candidate.Split('-')[0] -eq $Baseline.Split('-')[0] -and (!$Baseline.Contains('-') -or $candidate.Contains('-'))) -or
     (Get-FileHash -LiteralPath $archive).Hash -cne $verified.PackageSHA256) {
     throw "Expected a verified TypedXaml.Wpf package newer than $baseline."
+}
+
+$baselineFeed = 'https://api.nuget.org/v3/index.json'
+$baselineHash = $null
+if ($BaselineVerificationRoot) {
+    $previousRoot = (Resolve-Path -LiteralPath $BaselineVerificationRoot).ProviderPath.TrimEnd('\','/')
+    if ($run.StartsWith($previousRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Use an OutputRoot outside BaselineVerificationRoot.'
+    }
+    $receipt = Get-Content -LiteralPath (Join-Path $previousRoot 'result.json') -Raw | ConvertFrom-Json
+    $previousArchive = [string]$receipt.PackagePath
+    if ($receipt.Passed -ne $true -or $receipt.PackageId -cne 'TypedXaml.Wpf' -or
+        $receipt.PackageVersion -cne $Baseline -or $receipt.SmokeResult -cne 'Native package smoke: 12 checks passed.' -or
+        (Get-FileHash -LiteralPath $previousArchive).Hash -cne $receipt.PackageSHA256) {
+        throw "Expected a verified TypedXaml.Wpf $Baseline baseline package."
+    }
+    $baselineFeed = Split-Path -LiteralPath $previousArchive
+    $baselineHash = $receipt.PackageSHA256
 }
 
 . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
@@ -52,6 +71,9 @@ function Test-ConsumerVersion([string]$Version, [string]$Feed) {
     $hash = (Get-FileHash -LiteralPath $cached).Hash
     if ($Version -ceq $candidate -and $hash -cne $verified.PackageSHA256) {
         throw 'The upgraded package differs from the verified archive.'
+    }
+    if ($Version -ceq $Baseline -and $baselineHash -and $hash -cne $baselineHash) {
+        throw 'The restored baseline differs from the verified archive.'
     }
 
     $publication = Read-WxsgPublication (Join-Path $source 'obj/Release/net10.0-windows/wxsg')
@@ -100,14 +122,13 @@ try {
     }
     $sdk = (& dotnet --version | Out-String).Trim()
     if ($LASTEXITCODE -or $sdk -notmatch '^10\.0\.\d+$') { throw "Expected a .NET 10 SDK, found $sdk." }
-    $nuget = 'https://api.nuget.org/v3/index.json'
-    $before = Test-ConsumerVersion $Baseline $nuget
+    $before = Test-ConsumerVersion $Baseline $baselineFeed
     $after = Test-ConsumerVersion $candidate (Split-Path -LiteralPath $archive)
     if ($before.InputSignature -ceq $after.InputSignature) {
         throw 'The Native compiler reused the earlier package publication after the upgrade.'
     }
     # The downgrade must discard the candidate's generated files without deleting bin or obj.
-    $rollback = Test-ConsumerVersion $Baseline $nuget
+    $rollback = Test-ConsumerVersion $Baseline $baselineFeed
     if ($rollback.PackageSHA256 -cne $before.PackageSHA256 -or $rollback.InputSignature -ceq $after.InputSignature) {
         throw "Rollback did not restore the original $Baseline package and invalidate the candidate publication."
     }

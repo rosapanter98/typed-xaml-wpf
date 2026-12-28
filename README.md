@@ -65,7 +65,9 @@ dotnet add package TypedXaml.Wpf
 
 Add `DataType="local:MyViewModel"` on a `Window` or `UserControl` — no extra `xmlns` required in compact mode (explicit `tx:` prefix still works everywhere). See the [Quickstart](docs/Quickstart.md) or [Annotated Checkout Window](docs/CheckoutView.md).
 
-**[New in 3.5.0](CHANGELOG.md#350)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+**[New in 3.6.0](CHANGELOG.md#360)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+
+In 3.6, check [theme dictionaries](docs/SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup) and [satellite translations](docs/SimpleXaml.md#check-satellite-translations-at-build-time) at build time. The optional direct engine now follows [nested grid columns and template trigger conditions](docs/Upgrade3.md#direct-datagrid-cells-and-datatriggers-in-36).
 
 Use the core package to [edit grid rows and summarize filtered results](docs/GridEditing.md) or [track unsaved changes in stock WPF inputs](docs/Forms.md#track-unsaved-input). WPF still handles bindings by default. [Direct bindings](docs/Upgrade3.md#1-opt-in-direct-bindings) and [reactive components](docs/Upgrade3.md#2-reactive-component-authoring) are opt-in.
 
@@ -163,7 +165,7 @@ dotnet typed-xaml analyze .\MyApp.sln --summary --json
 - **[Interactive Examples & Docs Site](https://rosapanter98.github.io/typed-xaml-wpf/)** — side-by-side comparisons and guides
 - **[Quickstart](docs/Quickstart.md)** · **[Syntax Index](docs/README.md)** · **[Annotated Window](docs/CheckoutView.md)**
 - **[Controls Library](docs/Controls.md)** · **[Responsive Forms](docs/ResponsiveForms.md)** · **[Component Authoring](docs/Components.md)**
-- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 3.5](docs/Upgrade3.md)** · **[Upgrade from 1.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
+- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 3.6](docs/Upgrade3.md)** · **[Upgrade from 1.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
 
 ---
 

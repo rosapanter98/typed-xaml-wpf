@@ -1,12 +1,26 @@
 # Typed XAML for WPF roadmap
 
-Read the [3.5 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
+Read the [3.6 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
-## 3.5.0 · Grids, forms and direct binding compatibility (release candidate)
+## 3.6.0 · Typed templates, resources and tooling
 
-The candidate combines the 3.4 editing work below with typed filters,
+The [3.6 guide](Upgrade3.md#whats-new-in-36) covers runtime type matching,
+parameterized calls, theme and localization checks, direct grid cells,
+compiled trigger conditions and the performance analyzer. WPF binding
+remains the default. Satellite translation checks are also opt-in.
+
+For release verification, exercise nested row replacement and recycling,
+named and multi-condition triggers, and editor compatibility with older
+compiler packages. Compare the verified package with stock WPF using
+[`Measure-WpfBindings.ps1 -DirectTemplates`](../eng/Measure-WpfBindings.ps1).
+The [250,000-row comparison](BindingComparison.md#direct-cells-and-triggers-in-36)
+checks both routes and displayed values before reporting timings.
+
+## 3.5.0 · Grids, forms and direct binding compatibility
+
+This milestone combines the 3.4 editing work below with typed filters,
 [column summaries](GridEditing.md#summarize-the-filtered-rows), formatted
 clipboard values and [dirty tracking for stock WPF inputs](Forms.md#track-unsaved-input).
 Generated text is vertically centered, and a formatted numeric column edits

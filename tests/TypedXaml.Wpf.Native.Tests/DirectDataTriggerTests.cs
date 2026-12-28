@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,6 +13,7 @@ using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -30,7 +32,7 @@ public sealed class DirectDataTriggerTests
 
         namespace NativePrepareFixture;
 
-        public enum LoanStatus { Normal, Urgent, Closed }
+        public enum LoanStatus { Normal, Urgent, Closed, [Obsolete("Retired status", true)] Retired }
 
         public sealed class LoanRow : INotifyPropertyChanged
         {
@@ -70,9 +72,20 @@ public sealed class DirectDataTriggerTests
                 set { Volatile.Write(ref title, value); Raise(nameof(Title)); }
             }
 
+            public bool ThrowOnOverdueRead { get; set; }
+            public Action? OnNextOverdueRead { get; set; }
+            public int OverdueReads { get; private set; }
+
             public bool IsOverdue
             {
-                get => Volatile.Read(ref isOverdue);
+                get
+                {
+                    OverdueReads++;
+                    var callback = OnNextOverdueRead;
+                    OnNextOverdueRead = null;
+                    callback?.Invoke();
+                    return ThrowOnOverdueRead ? throw new InvalidOperationException("Unavailable") : Volatile.Read(ref isOverdue);
+                }
                 set { Volatile.Write(ref isOverdue, value); Raise(nameof(IsOverdue)); }
             }
 
@@ -111,6 +124,11 @@ public sealed class DirectDataTriggerTests
             }
 
             public void RaiseAll() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+            public void NotifyOverdue(bool value)
+            {
+                isOverdue = value;
+                Raise("isoverdue");
+            }
 
             private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         }
@@ -126,6 +144,897 @@ public sealed class DirectDataTriggerTests
             ];
         }
         """;
+
+    private const string TemplateBody = """
+        <ItemsControl x:Name="List" ItemsSource="{Bind Loans}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="{x:Type local:LoanRow}">
+                    <Border x:Name="Badge" Opacity="1">
+                        <TextBlock x:Name="StatusText">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="Black" />
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Border>
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Bind IsOverdue}" Value="True">
+                            <Setter TargetName="StatusText" Property="Foreground" Value="Red" />
+                        </DataTrigger>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{wx:Bind Path=IsOverdue}" Value="True" />
+                                <Condition Binding="{Bind IsArchived}" Value="False" />
+                                <Condition Binding="{Bind Status}" Value="Urgent" />
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="StatusText" Property="Foreground" Value="Purple" />
+                            <Setter TargetName="Badge" Property="Opacity" Value="0.5" />
+                        </MultiDataTrigger>
+                    </DataTemplate.Triggers>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Named_template_triggers_preserve_WPF_precedence_and_follow_worker_edits_on_every_condition(bool direct)
+    {
+        var fixture = NativeTestSchema.Prepare(TemplateBody, dataType: "local:LoanListVm", extraSource: ModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: direct, directBindingsReport: direct);
+        fixture.AssertSuccess(5);
+        Assert.Equal(direct, fixture.Result.PreparedXaml.Contains("__WXSG_DirectTriggers_", StringComparison.Ordinal));
+        Assert.Equal(!direct, HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        Assert.Equal(!direct, HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        if (direct)
+        {
+            var triggers = fixture.Result.BindingExplanations.Where(e => e.ReasonCode == "direct-data-trigger").ToArray();
+            Assert.Equal(new[] { "{Bind IsOverdue}", "{wx:Bind Path=IsOverdue}", "{Bind IsArchived}", "{Bind Status}" },
+                triggers.Select(e => fixture.Input.Text.Substring(e.Span.Start, e.Span.Length)));
+            Assert.Contains("Opacity", triggers[3].Message);
+        }
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic urgent = Enum.Parse(asm.GetType("NativePrepareFixture.LoanStatus", true)!, "Urgent");
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("NamedTriggers") { WindowStyle = 0, Width = 400, Height = 260 });
+            host.RootVisual = view;
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+            var list = (ItemsControl)view.FindName("List");
+            var label = FindTextBlock(list, 0);
+            var badge = Assert.IsType<Border>(VisualTreeHelper.GetParent(label));
+            void Check(Color color, double opacity)
+            {
+                Pump();
+                Assert.Equal(color, ((SolidColorBrush)label.Foreground).Color);
+                Assert.Equal(opacity, badge.Opacity);
+            }
+
+            Check(Colors.Black, 1);
+            if (direct) Assert.Equal(1, (int)vm.Loans[0].SubscriberCount);
+            vm.Loans[0].NotifyOverdue(true);
+            Check(Colors.Red, 1);
+            vm.Loans[0].Status = urgent;
+            Check(Colors.Purple, .5);
+            Task.Run(() => { vm.Loans[0].IsArchived = true; }).GetAwaiter().GetResult();
+            Check(Colors.Red, 1);
+            vm.Loans[0].IsArchived = false;
+            Check(Colors.Purple, .5);
+            vm.Loans[0].IsOverdue = false;
+            Check(Colors.Black, 1);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)FindTextBlock(list, 1).Foreground).Color);
+
+            // A template trigger observes the item, even when a child has a different context.
+            label.DataContext = vm.Loans[1];
+            Check(Colors.Black, 1);
+            vm.Loans[0].IsOverdue = true;
+            Check(Colors.Purple, .5);
+
+            // Neither deactivation nor a new trigger match may erase application locals.
+            label.Foreground = Brushes.Green;
+            vm.Loans[0].IsOverdue = false;
+            Check(Colors.Green, 1);
+            label.SetBinding(TextBlock.ForegroundProperty, new Binding(".") { Source = Brushes.Blue });
+            vm.Loans[0].IsOverdue = true;
+            Check(Colors.Blue, .5);
+            Assert.True(BindingOperations.IsDataBound(label, TextBlock.ForegroundProperty));
+            BindingOperations.ClearBinding(label, TextBlock.ForegroundProperty);
+            Check(Colors.Purple, .5);
+            Assert.Equal(BaseValueSource.ParentTemplateTrigger,
+                DependencyPropertyHelper.GetValueSource(label, TextBlock.ForegroundProperty).BaseValueSource);
+            host.RootVisual = null;
+            Pump();
+            if (direct) Assert.Equal(0, (int)vm.Loans[0].SubscriberCount);
+        });
+    }
+
+    [Fact]
+    public void Updating_one_condition_does_not_reread_or_reset_unrelated_conditions()
+    {
+        var fixture = PrepareDirect(TemplateBody);
+        fixture.AssertSuccess(5);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic row = vm.Loans[1];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = row, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            Color CurrentColor()
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                return ((SolidColorBrush)label.Foreground).Color;
+            }
+
+            Assert.Equal(Colors.Red, CurrentColor());
+            // A later failure reading IsOverdue must affect only a fresh IsOverdue notification.
+            int reads = row.OverdueReads;
+            row.ThrowOnOverdueRead = true;
+            dynamic urgent = Enum.Parse(asm.GetType("NativePrepareFixture.LoanStatus", true)!, "Urgent");
+            row.Status = urgent;
+            Assert.Equal(Colors.Purple, CurrentColor());
+            Task.Run(() =>
+            {
+                row.IsArchived = true;
+                row.Status = urgent;
+            }).GetAwaiter().GetResult();
+            Assert.Equal(Colors.Red, CurrentColor());
+            Assert.Equal(reads, (int)row.OverdueReads);
+            row.RaiseAll();
+            Assert.Equal(Colors.Black, CurrentColor());
+            // The same getter feeds two comparisons. Evaluate it only once per refresh.
+            Assert.Equal(reads + 1, (int)row.OverdueReads);
+            row.ThrowOnOverdueRead = false;
+            Task.Run(() =>
+            {
+                row.NotifyOverdue(true);
+                row.IsArchived = false;
+            }).GetAwaiter().GetResult();
+            Assert.Equal(Colors.Purple, CurrentColor());
+            Assert.Equal(reads + 2, (int)row.OverdueReads);
+        });
+    }
+
+    [Fact]
+    public void Case_insensitive_notifications_still_read_distinct_CLR_getters_and_compare_each_literal()
+    {
+        var model = ModelSource.Replace("public bool IsOverdue", """
+            public bool ISOVERDUE { get; set; }
+            public bool IsOverdue
+            """, StringComparison.Ordinal);
+        var body = TemplateBody.Replace("</DataTemplate.Triggers>", """
+                <DataTrigger Binding="{Bind ISOVERDUE}" Value="True">
+                    <Setter TargetName="StatusText" Property="FontStyle" Value="Italic" />
+                </DataTrigger>
+                <DataTrigger Binding="{Bind IsOverdue}" Value="False">
+                    <Setter TargetName="StatusText" Property="FontWeight" Value="Bold" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+            """, StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:LoanListVm", extraSource: model,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(7);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic row = vm.Loans[1];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = row, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            Assert.Equal(FontStyles.Normal, label.FontStyle);
+            Assert.Equal(FontWeights.Normal, label.FontWeight);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)label.Foreground).Color);
+            int reads = row.OverdueReads;
+            row.ISOVERDUE = true;
+            row.NotifyOverdue(false);
+            Assert.Equal(FontStyles.Italic, label.FontStyle);
+            Assert.Equal(FontWeights.Bold, label.FontWeight);
+            Assert.Equal(Colors.Black, ((SolidColorBrush)label.Foreground).Color);
+            Assert.Equal(reads + 1, (int)row.OverdueReads);
+        });
+    }
+
+    [Fact]
+    public void Queued_worker_notifications_do_not_reread_a_replaced_or_reconnected_row()
+    {
+        var fixture = PrepareDirect(TemplateBody);
+        fixture.AssertSuccess(5);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic old = vm.Loans[0];
+            dynamic row = vm.Loans[1];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = old, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+            Task.Run(() => { old.IsOverdue = true; }).GetAwaiter().GetResult();
+            presenter.DataContext = row;
+            int reads = row.OverdueReads;
+            Task.Run(() => { row.Title = "An unrelated change"; }).GetAwaiter().GetResult();
+            Pump();
+            Assert.Equal(reads, (int)row.OverdueReads);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)label.Foreground).Color);
+
+            Task.Run(() => { row.IsOverdue = false; }).GetAwaiter().GetResult();
+            presenter.DataContext = BindingOperations.DisconnectedSource;
+            presenter.DataContext = row;
+            reads = row.OverdueReads;
+            Pump();
+            Assert.Equal(reads, (int)row.OverdueReads);
+            Assert.Equal(Colors.Black, ((SolidColorBrush)label.Foreground).Color);
+            Task.Run(() => { row.IsOverdue = true; }).GetAwaiter().GetResult();
+            Pump();
+            Assert.Equal(reads + 1, (int)row.OverdueReads);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)label.Foreground).Color);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, 0)] // Removing A restores A.
+    [InlineData(false, 2)] // Removing A selects C.
+    [InlineData(true, 2)]  // Adding B selects C.
+    [InlineData(true, 1)]  // Adding B selects C and then B again.
+    public void Reentrant_subscription_changes_leave_only_the_current_template_row_active(bool duringAdd, int finalIndex)
+    {
+        var model = ModelSource.Replace("public event PropertyChangedEventHandler? PropertyChanged;", """
+            private PropertyChangedEventHandler? handlers;
+            public Action? OnNextSubscriptionChange { get; set; }
+            public event PropertyChangedEventHandler? PropertyChanged
+            {
+                add { ChangeSubscription(); handlers += value; }
+                remove { handlers -= value; ChangeSubscription(); }
+            }
+            private void ChangeSubscription()
+            {
+                var callback = OnNextSubscriptionChange;
+                OnNextSubscriptionChange = null;
+                callback?.Invoke();
+            }
+            """, StringComparison.Ordinal).Replace("PropertyChanged?.", "handlers?.", StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(TemplateBody, dataType: "local:LoanListVm", extraSource: model,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(5);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic old = vm.Loans[0];
+            dynamic requested = vm.Loans[1];
+            dynamic current = vm.Loans[finalIndex];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = old, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+            Task.Run(() => { old.RaiseAll(); }).GetAwaiter().GetResult();
+            dynamic hook = duringAdd ? requested : old;
+            hook.OnNextSubscriptionChange = (Action)(() =>
+            {
+                if (finalIndex == 1) presenter.DataContext = vm.Loans[2];
+                presenter.DataContext = current;
+            });
+            presenter.DataContext = requested;
+            Pump();
+            Assert.Same((object)current, presenter.DataContext);
+            Assert.Equal(finalIndex == 1 ? Colors.Red : Colors.Black, ((SolidColorBrush)label.Foreground).Color);
+            if (finalIndex != 1) Assert.Equal(0, (int)requested.OverdueReads);
+            for (var i = 0; i < 3; i++)
+                Assert.Equal(i == finalIndex ? 1 : 0, (int)vm.Loans[i].SubscriberCount);
+
+            Task.Run(() => { current.IsOverdue = finalIndex != 1; }).GetAwaiter().GetResult();
+            Pump();
+            var expected = finalIndex switch { 0 => Colors.Red, 1 => Colors.Black, _ => Colors.Purple };
+            Assert.Equal(expected, ((SolidColorBrush)label.Foreground).Color);
+        });
+    }
+
+    [Fact]
+    public void Replacing_a_never_loaded_template_releases_the_old_target_and_its_row_listener()
+    {
+        var fixture = PrepareDirect("""
+            <UserControl.Resources>
+                <DataTemplate x:Key="Empty"><TextBlock /></DataTemplate>
+            </UserControl.Resources>
+            """ + TemplateBody);
+        fixture.AssertSuccess(5);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            var presenter = new ContentPresenter { Content = vm.Loans[1] };
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var empty = (DataTemplate)view.Resources["Empty"];
+
+            // A detached presenter can replace its visual tree without ever raising Unloaded.
+            var discarded = ShowTarget(presenter, template);
+            Assert.False(presenter.IsLoaded);
+            Assert.Equal(1, (int)vm.Loans[1].SubscriberCount);
+            presenter.ContentTemplate = empty;
+            presenter.ApplyTemplate();
+            Assert.Equal(0, (int)vm.Loans[1].SubscriberCount);
+            presenter.Content = vm.Loans[0];
+            presenter.ApplyTemplate();
+            Assert.Equal(0, (int)vm.Loans[0].SubscriberCount);
+            for (var i = 0; i < 6 && discarded.IsAlive; i++)
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+            Assert.False(discarded.IsAlive, "The presenter retained its discarded trigger target.");
+
+            presenter.ContentTemplate = template;
+            presenter.ApplyTemplate();
+            Assert.Equal(1, (int)vm.Loans[0].SubscriberCount);
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            Assert.Equal(Colors.Black, ((SolidColorBrush)label.Foreground).Color);
+            vm.Loans[0].IsOverdue = true;
+            Assert.Equal(Colors.Red, ((SolidColorBrush)label.Foreground).Color);
+        });
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference ShowTarget(ContentPresenter presenter, DataTemplate template)
+        {
+            presenter.ContentTemplate = template;
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)label.Foreground).Color);
+            return new WeakReference(label);
+        }
+    }
+
+    [Fact]
+    public void Hiding_the_first_named_target_keeps_the_other_template_setters_live()
+    {
+        var body = TemplateBody.Replace("""<TextBlock x:Name="StatusText">""", """
+            <TabControl x:Name="Tabs" SelectedIndex="0">
+                <TabItem Header="Status">
+                    <TextBlock x:Name="StatusText">
+            """, StringComparison.Ordinal).Replace("</TextBlock>", """
+                    </TextBlock>
+                </TabItem>
+                <TabItem Header="Other"><TextBlock /></TabItem>
+            </TabControl>
+            """, StringComparison.Ordinal);
+        var fixture = PrepareDirect(body);
+        fixture.AssertSuccess(5);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic row = vm.Loans[2];
+            row.IsOverdue = true;
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = row, ContentTemplate = template };
+            using var host = new HwndSource(new HwndSourceParameters("TabbedTriggers") { WindowStyle = 0, Width = 400, Height = 260 });
+            host.RootVisual = presenter;
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+            var tabs = (TabControl)template.FindName("Tabs", presenter);
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            var badge = (Border)template.FindName("Badge", presenter);
+            Assert.True(label.IsLoaded);
+            Assert.Equal(.5, badge.Opacity);
+
+            tabs.SelectedIndex = 1;
+            Pump();
+            Assert.False(label.IsLoaded);
+            Assert.True(badge.IsLoaded);
+            row.IsOverdue = false;
+            Pump();
+            Assert.Equal(1, badge.Opacity);
+            tabs.SelectedIndex = 0;
+            Pump();
+            Assert.Equal(Colors.Black, ((SolidColorBrush)label.Foreground).Color);
+            Assert.Equal(1, (int)row.SubscriberCount);
+            host.RootVisual = null;
+            Pump();
+            Assert.Equal(0, (int)row.SubscriberCount);
+        });
+    }
+
+    private static NativeFixture PrepareInlineAndTemplateTriggers()
+    {
+        var body = TemplateBody.Replace("</Style>", """
+                <Style.Triggers>
+                    <DataTrigger Binding="{Bind IsOverdue}" Value="True">
+                        <Setter Property="FontWeight" Value="Bold" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+            """, StringComparison.Ordinal);
+        var fixture = PrepareDirect(body);
+        fixture.AssertSuccess(6);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        return fixture;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Sharing_an_inline_style_moves_its_listener_and_preserves_the_template_owner(bool direct)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <ItemsControl x:Name="List" ItemsSource="{Bind Loans}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:LoanRow}">
+                        <StackPanel>
+                            <TextBlock x:Name="First">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Setters>
+                                            <Setter Property="FontWeight" Value="Normal"/>
+                                        </Style.Setters>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Bind IsOverdue}" Value="True">
+                                                <Setter Property="FontWeight" Value="Bold"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock x:Name="Second"/>
+                        </StackPanel>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Bind IsArchived}" Value="True">
+                                <Setter TargetName="Second" Property="Opacity" Value="0.5"/>
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """, dataType: "local:LoanListVm", extraSource: ModelSource, implicitProperties: true,
+            implicitExtensions: true, directBindings: direct);
+        fixture.AssertSuccess(3);
+        Assert.Equal(!direct, HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic row = vm.Loans[1], other = vm.Loans[0];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = row, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var first = (TextBlock)template.FindName("First", presenter);
+            var second = (TextBlock)template.FindName("Second", presenter);
+            var shared = first.Style;
+            Assert.Equal(FontWeights.Bold, first.FontWeight);
+            first.Style = null;
+            if (direct) Assert.Equal(1, (int)row.SubscriberCount);
+            second.Style = shared;
+            Assert.Equal(FontWeights.Bold, second.FontWeight);
+            Assert.Equal(1, second.Opacity);
+            second.DataContext = other;
+            Assert.Equal(FontWeights.Normal, second.FontWeight);
+            row.IsArchived = true;
+            Assert.Equal(.5, second.Opacity);
+            Assert.Equal(FontWeights.Normal, second.FontWeight);
+            other.IsOverdue = true;
+            Assert.Equal(FontWeights.Bold, second.FontWeight);
+            second.Style = null;
+            if (direct) Assert.Equal(0, (int)other.SubscriberCount);
+            Assert.Equal(.5, second.Opacity);
+            row.IsArchived = false;
+            Assert.Equal(1, second.Opacity);
+            first.ClearValue(FrameworkElement.StyleProperty);
+            Assert.Equal(FontWeights.Bold, first.FontWeight);
+            row.IsOverdue = false;
+            Assert.Equal(FontWeights.Normal, first.FontWeight);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Discarding_a_never_mounted_template_removes_both_handlers_from_a_silent_row(bool idleBeforeDrop)
+    {
+        var fixture = PrepareInlineAndTemplateTriggers();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic row = vm.Loans[1];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var (presenter, label) = Discard(template, (object)row, idleBeforeDrop);
+            for (var i = 0; i < 6 && (presenter.IsAlive || label.IsAlive); i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            }
+            Assert.False(presenter.IsAlive);
+            Assert.False(label.IsAlive);
+
+            DirectBindingTests.ScheduleWeakListenerCleanup();
+            if (row.SubscriberCount != 0)
+            {
+                var frame = new DispatcherFrame();
+                var timeout = 50;
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+                timer.Tick += (_, _) =>
+                {
+                    if (--timeout > 0 && row.SubscriberCount != 0) return;
+                    timer.Stop();
+                    frame.Continue = false;
+                };
+                timer.Start();
+                Dispatcher.PushFrame(frame);
+            }
+            Assert.Equal(0, (int)row.SubscriberCount);
+            GC.KeepAlive((object)row);
+        });
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static (WeakReference Presenter, WeakReference Label) Discard(DataTemplate template, object row, bool idleBeforeDrop)
+        {
+            var presenter = new ContentPresenter { Content = row, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            // WPF's registration-time cleanup may run before the template is discarded.
+            if (idleBeforeDrop)
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.False(presenter.IsLoaded);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)label.Foreground).Color);
+            Assert.Equal(FontWeights.Bold, label.FontWeight);
+            Assert.Equal(2, (int)((dynamic)row).SubscriberCount);
+            return (new WeakReference(presenter), new WeakReference(label));
+        }
+    }
+
+    [Fact]
+    public void Disconnected_template_and_inline_triggers_drop_listeners_and_ignore_queued_worker_updates()
+    {
+        var fixture = PrepareInlineAndTemplateTriggers();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic old = vm.Loans[1];
+            dynamic next = vm.Loans[0];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = old, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            void Check(bool overdue)
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(overdue ? Colors.Red : Colors.Black, ((SolidColorBrush)label.Foreground).Color);
+                Assert.Equal(overdue ? FontWeights.Bold : FontWeights.Normal, label.FontWeight);
+            }
+
+            Check(true);
+            Assert.Equal(2, (int)old.SubscriberCount);
+            Task.Run(() => { old.IsOverdue = false; }).GetAwaiter().GetResult();
+            // WPF suppresses DataContextChanged for this sentinel, even while still mounted.
+            presenter.DataContext = BindingOperations.DisconnectedSource;
+            Assert.Equal(0, (int)old.SubscriberCount);
+            Check(true);
+            old.RaiseAll();
+            Check(true);
+            presenter.DataContext = null;
+            Check(false);
+            presenter.DataContext = next;
+            Assert.Equal(2, (int)next.SubscriberCount);
+            next.IsOverdue = true;
+            Check(true);
+        });
+    }
+
+    [Fact]
+    public void Enum_names_differing_only_by_case_use_WPF_literal_resolution()
+    {
+        var model = ModelSource.Replace("Normal, Urgent, Closed", "Normal, Urgent = 4, URGENT = 3, Closed = 5",
+            StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(TemplateBody, dataType: "local:LoanListVm", extraSource: model,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(5);
+        Assert.True(HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            var enumType = asm.GetType("NativePrepareFixture.LoanStatus", true)!;
+            vm.Loans[1].Status = (dynamic)new System.ComponentModel.EnumConverter(enumType).ConvertFromInvariantString("Urgent")!;
+            var presenter = new ContentPresenter
+            {
+                Content = vm.Loans[1],
+                ContentTemplate = ((ItemsControl)view.FindName("List")).ItemTemplate
+            };
+            presenter.ApplyTemplate();
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var label = (TextBlock)presenter.ContentTemplate.FindName("StatusText", presenter);
+            Assert.Equal(Colors.Purple, ((SolidColorBrush)label.Foreground).Color);
+        });
+    }
+
+    [Fact]
+    public void Named_trigger_uses_the_item_when_the_target_style_supplies_a_null_context()
+    {
+        var body = TemplateBody.Replace("""<Style TargetType="TextBlock">""", """
+            <Style TargetType="TextBlock">
+                <Setter Property="DataContext" Value="{x:Null}" />
+            """, StringComparison.Ordinal);
+        CheckOverdueSetter(PrepareDirect(body), 5);
+    }
+
+    [Fact]
+    public void Qualified_template_setter_targets_the_dependency_property_even_with_a_hidden_CLR_wrapper()
+    {
+        var body = TemplateBody.Replace("<TextBlock x:Name", "<local:HiddenLabel x:Name", StringComparison.Ordinal)
+            .Replace("</TextBlock>", "</local:HiddenLabel>", StringComparison.Ordinal)
+            .Replace("""TargetName="StatusText" Property="Foreground" """,
+                """TargetName="StatusText" Property="TextBlock.Foreground" """, StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:LoanListVm", extraSource: ModelSource + """
+
+            public sealed class HiddenLabel : System.Windows.Controls.TextBlock
+            {
+                public new System.Windows.Media.Brush Foreground { get; set; }
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        CheckOverdueSetter(fixture, 5);
+    }
+
+    [Fact]
+    public void Dependency_property_condition_updates_even_if_the_row_also_implements_INPC()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <ItemsControl x:Name="List" ItemsSource="{Binding Loans}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:LoanRow}">
+                        <TextBlock x:Name="StatusText" />
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Bind IsOverdue}" Value="True">
+                                <Setter TargetName="StatusText" Property="Foreground" Value="Red" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """, dataType: "local:LoanListVm", extraSource: """
+            using System.ComponentModel;
+            using System.Windows;
+            namespace NativePrepareFixture;
+            public sealed class LoanListVm { public LoanRow[] Loans { get; } = [new LoanRow()]; }
+            public sealed class LoanRow : DependencyObject, INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler PropertyChanged { add { } remove { } }
+                public static readonly DependencyProperty IsOverdueProperty =
+                    DependencyProperty.Register(nameof(IsOverdue), typeof(bool), typeof(LoanRow));
+                public bool IsOverdue
+                {
+                    get => (bool)GetValue(IsOverdueProperty);
+                    set => SetValue(IsOverdueProperty, value);
+                }
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        CheckOverdueSetter(fixture, 1);
+    }
+
+    private static void CheckOverdueSetter(NativeFixture fixture, int bindings)
+    {
+        fixture.AssertSuccess(bindings);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("OverdueSetter") { WindowStyle = 0, Width = 400, Height = 260 });
+            host.RootVisual = view;
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+            var label = FindTextBlock((ItemsControl)view.FindName("List"), 0);
+            var initial = label.Foreground;
+            vm.Loans[0].IsOverdue = true;
+            Pump();
+            Assert.Equal(Colors.Red, ((SolidColorBrush)label.Foreground).Color);
+            vm.Loans[0].IsOverdue = false;
+            Pump();
+            Assert.Equal(initial, label.Foreground);
+        });
+    }
+
+    [Fact]
+    public void An_obsolete_enum_literal_does_not_break_generated_CSharp()
+    {
+        var fixture = PrepareDirect(TemplateBody.Replace("Value=\"Urgent\"", "Value=\"Retired\"", StringComparison.Ordinal));
+        fixture.AssertSuccess(5);
+    }
+
+    [Fact]
+    public void MultiDataTrigger_in_an_inline_style_uses_the_same_compiled_tests_and_a_single_listener()
+    {
+        var fixture = PrepareDirect("""
+            <ItemsControl x:Name="List" ItemsSource="{Bind Loans}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:LoanRow}">
+                        <TextBlock>
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Bind Priority}" Value="3" />
+                                                <Condition Binding="{Bind Tag}" Value="VIP" />
+                                            </MultiDataTrigger.Conditions>
+                                            <MultiDataTrigger.Setters>
+                                                <Setter Property="FontWeight" Value="Bold" />
+                                            </MultiDataTrigger.Setters>
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """);
+        fixture.AssertSuccess(3);
+        Assert.DoesNotContain("MultiDataTrigger", fixture.Result.PreparedXaml);
+        Assert.Contains("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("MultiTriggers") { WindowStyle = 0, Width = 400, Height = 260 });
+            host.RootVisual = view;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            var label = FindTextBlock((ItemsControl)view.FindName("List"), 0);
+            Assert.Equal(1, (int)vm.Loans[0].SubscriberCount);
+            vm.Loans[0].Tag = "VIP";
+            Assert.Equal(FontWeights.Normal, label.FontWeight);
+            vm.Loans[0].Priority = 3;
+            Assert.Equal(FontWeights.Bold, label.FontWeight);
+            vm.Loans[0].Tag = "";
+            Assert.Equal(FontWeights.Normal, label.FontWeight);
+
+            host.RootVisual = null;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            label.DataContext = vm.Loans[1];
+            vm.Loans[1].Tag = "VIP";
+            vm.Loans[1].Priority = 3;
+            Assert.Equal(0, (int)vm.Loans[1].SubscriberCount);
+            host.RootVisual = view;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(FontWeights.Bold, label.FontWeight);
+        });
+    }
+
+    [Theory]
+    [InlineData("Binding=\"{Bind Status}\"", "Binding=\"{Binding Status}\"", 4)]
+    [InlineData("x:Name=\"Badge\"", "x:Name=\"Badge\" DataContext=\"{Binding}\"", 5)]
+    [InlineData("Value=\"Purple\"", "Value=\"{DynamicResource Accent}\"", 5)]
+    [InlineData("TargetName=\"Badge\"", "TargetName=\"Missing\"", 5)]
+    [InlineData("Binding=\"{Bind Status}\"", "Binding=\"{Bind Status, Mode=OneWay}\"", 5)]
+    public void Unsupported_member_keeps_the_entire_template_collection_in_WPF(string from, string to, int bindings)
+    {
+        var fixture = PrepareDirect(TemplateBody.Replace(from, to, StringComparison.Ordinal));
+        fixture.AssertSuccess(bindings);
+        Assert.Contains("DataTemplate.Triggers", fixture.Result.PreparedXaml);
+        Assert.Contains("MultiDataTrigger.Conditions", fixture.Result.PreparedXaml);
+        Assert.DoesNotContain("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml);
+    }
+
+    [Fact]
+    public void Invalid_typed_multi_condition_is_still_diagnosed()
+    {
+        var fixture = PrepareDirect(TemplateBody.Replace("{Bind Status}", "{Bind Statuz}", StringComparison.Ordinal));
+        fixture.AssertFailure("TX0215");
+    }
+
+    [Fact]
+    public void Template_setters_win_over_competing_inline_style_triggers_and_restore_the_style()
+    {
+        var fixture = PrepareDirect(TemplateBody.Replace("<Setter Property=\"Foreground\" Value=\"Black\" />", """
+            <Setter Property="Foreground" Value="Black" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Bind IsArchived}" Value="True">
+                    <Setter Property="Foreground" Value="Blue" />
+                </DataTrigger>
+            </Style.Triggers>
+            """, StringComparison.Ordinal));
+        fixture.AssertSuccess(6);
+        Assert.Contains("Style.Triggers", fixture.Result.PreparedXaml);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        Assert.Contains("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("TriggerPrecedence") { WindowStyle = 0, Width = 400, Height = 260 });
+            host.RootVisual = view;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            var label = FindTextBlock((ItemsControl)view.FindName("List"), 0);
+            Color Foreground()
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                return ((SolidColorBrush)label.Foreground).Color;
+            }
+            Assert.Equal(Colors.Black, Foreground());
+            vm.Loans[0].IsArchived = true;
+            Assert.Equal(Colors.Blue, Foreground());
+            vm.Loans[0].IsOverdue = true;
+            Assert.Equal(Colors.Red, Foreground());
+            vm.Loans[0].ThrowOnOverdueRead = true;
+            vm.Loans[0].RaiseAll();
+            Assert.Equal(Colors.Blue, Foreground());
+            vm.Loans[0].ThrowOnOverdueRead = false;
+            vm.Loans[0].RaiseAll();
+            Assert.Equal(Colors.Red, Foreground());
+            vm.Loans[0].IsOverdue = false;
+            Assert.Equal(Colors.Blue, Foreground());
+            vm.Loans[0].IsArchived = false;
+            Assert.Equal(Colors.Black, Foreground());
+        });
+    }
+
+    [Theory]
+    [InlineData(" {}{Bind IsOverdue}")]
+    [InlineData(" {Bind IsOverdue}")]
+    [InlineData("{}{Bind IsOverdue}")]
+    public void Literal_trigger_values_are_never_claimed_as_markup(string value)
+    {
+        var fixture = PrepareDirect(TemplateBody.Replace("{Bind IsOverdue}", value, StringComparison.Ordinal));
+        fixture.AssertSuccess(4);
+        Assert.Contains("DataTemplate.Triggers", fixture.Result.PreparedXaml);
+        Assert.DoesNotContain("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml);
+    }
+
+    [Fact]
+    public void A_rebound_Bind_extension_on_a_condition_never_becomes_a_direct_trigger()
+    {
+        var body = TemplateBody.Replace("<Condition Binding=\"{Bind Status}\"", """
+            <p:Condition xmlns:p="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns="clr-namespace:NativePrepareFixture" Binding="{Bind Status}"
+            """, StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:LoanListVm", extraSource: ModelSource + """
+
+            public sealed class BindExtension : System.Windows.Markup.MarkupExtension
+            {
+                public BindExtension(string name) { }
+                public override object ProvideValue(System.IServiceProvider provider) => new System.Windows.Data.Binding("Status");
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(4);
+        Assert.Contains("{Bind Status}", fixture.Result.PreparedXaml);
+        Assert.DoesNotContain("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml);
+    }
+
+    [Fact]
+    public void Trigger_binder_compiles_with_a_keyword_in_the_view_namespace()
+    {
+        var fixture = PrepareDirect(TemplateBody);
+        var input = fixture.Input with { Text = fixture.Input.Text.Replace("NativePrepareFixture.View", "Shop.event.View", StringComparison.Ordinal) };
+        var compilation = fixture.Compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText("namespace Shop.@event { public partial class View : System.Windows.Controls.UserControl { } }"));
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: true, implicitExtensions: true) { DirectBindings = true };
+        var result = compiler.Prepare(input, compilation, fixture.Options, TestContext.Current.CancellationToken);
+        new NativeFixture(compilation, input, fixture.Options, result).AssertSuccess(5);
+        Assert.Contains("__WXSG_DirectTriggers_", result.PreparedXaml);
+    }
 
     [Fact]
     public void Direct_DataTriggers_lower_out_of_DataTemplate_and_update_live_on_UI_and_worker_threads()
@@ -161,13 +1070,8 @@ public sealed class DirectDataTriggerTests
 
         // 1 ItemsSource + 1 Text + 3 DataTrigger bindings = 5
         fixture.AssertSuccess(5);
-        Assert.DoesNotContain("<DataTrigger", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("Style.Triggers", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
         Assert.Contains("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.Contains("Slot=\"0\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.Contains("CreateFrozenBrush(255, 211, 47, 47)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
-        Assert.Contains("static readonly global::System.Windows.Media.SolidColorBrush", fixture.Result.GeneratedSource, StringComparison.Ordinal);
-        Assert.Contains("static readonly global::System.Windows.FontWeight", fixture.Result.GeneratedSource, StringComparison.Ordinal);
 
         RunOnSta(() =>
         {
@@ -201,6 +1105,13 @@ public sealed class DirectDataTriggerTests
             Assert.Equal(1.0, tb1.Opacity);
 
             // Row 2: Initially Urgent -> #D32F2F + Opacity 0.85
+            Assert.Equal(Color.FromRgb(0xD3, 0x2F, 0x2F), ((SolidColorBrush)tb2.Foreground).Color);
+            Assert.True(tb2.Foreground.IsFrozen);
+            Assert.All(tb2.Style.Triggers.Cast<TriggerBase>(), trigger => Assert.IsType<Trigger>(trigger));
+            Assert.Equal(BaseValueSource.StyleTrigger,
+                DependencyPropertyHelper.GetValueSource(tb2, TextBlock.ForegroundProperty).BaseValueSource);
+            tb2.Foreground = Brushes.Green;
+            tb2.ClearValue(TextBlock.ForegroundProperty);
             Assert.Equal(Color.FromRgb(0xD3, 0x2F, 0x2F), ((SolidColorBrush)tb2.Foreground).Color);
             Assert.Equal(FontWeights.Normal, tb2.FontWeight);
             Assert.Equal(0.85, tb2.Opacity);
@@ -294,7 +1205,7 @@ public sealed class DirectDataTriggerTests
             """);
 
         fixture.AssertSuccess(4);
-        Assert.DoesNotContain("<DataTrigger", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
 
         RunOnSta(() =>
         {
@@ -319,6 +1230,13 @@ public sealed class DirectDataTriggerTests
 
             Assert.Equal(Colors.Black, ((SolidColorBrush)tb.Foreground).Color);
             Assert.Equal(FontWeights.Normal, tb.FontWeight);
+
+            // Reading the old row can itself change the active item. Its result must not win.
+            rowNormal.OnNextOverdueRead = (Action)(() => tb.DataContext = rowUrgent);
+            rowNormal.IsOverdue = true;
+            Assert.Same((object)rowUrgent, tb.DataContext);
+            Assert.Equal(Colors.DarkOrange, ((SolidColorBrush)tb.Foreground).Color);
+            Assert.Equal(0.7, tb.Opacity);
 
             // Simulate virtualizing container recycle: DisconnectedSource -> rowOverdue
             tb.DataContext = BindingOperations.DisconnectedSource;
@@ -406,12 +1324,11 @@ public sealed class DirectDataTriggerTests
 
         // 1 ItemsSource + 1 Text + 3 DataTrigger bindings = 5
         fixture.AssertSuccess(5);
-        Assert.DoesNotContain("<DataTrigger", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        // Styles with NO base setters are removed completely!
-        Assert.DoesNotContain("<Border.Style", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("<TextBlock.Style", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.Contains("Slot=\"0\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.Contains("Slot=\"1\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        // An explicit style must keep suppressing implicit styles, even with no base setters.
+        Assert.True(HasElement(fixture.Result.PreparedXaml, "Border.Style"));
+        Assert.True(HasElement(fixture.Result.PreparedXaml, "TextBlock.Style"));
+        Assert.Contains("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
 
         RunOnSta(() =>
         {
@@ -513,7 +1430,7 @@ public sealed class DirectDataTriggerTests
         // 1 ItemsSource + 3 Text + 3 stock DataTrigger bindings = 7
         fixture.AssertSuccess(7);
         Assert.DoesNotContain("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.Contains("<DataTrigger", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
         Assert.Contains("DataTrigger.EnterActions", fixture.Result.PreparedXaml, StringComparison.Ordinal);
         Assert.Contains("{DynamicResource AccentBrush}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
     }
@@ -549,7 +1466,7 @@ public sealed class DirectDataTriggerTests
             implicitProperties: true, implicitExtensions: true, directBindings: false);
         nonDirect.AssertSuccess(3);
         Assert.DoesNotContain("__WXSG_DirectTriggers_", nonDirect.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.Contains("<DataTrigger", nonDirect.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(nonDirect.Result.PreparedXaml, "DataTrigger"));
 
         // 2. Designer Preview (CompactPreviewLine on <Grid Rows="*"> at line 2)
         var previewCompiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: true,
@@ -560,7 +1477,7 @@ public sealed class DirectDataTriggerTests
         Assert.Equal(0, previewResult.BindingCount);
         Assert.Empty(previewResult.GeneratedSource);
         Assert.DoesNotContain("__WXSG_DirectTriggers_", previewResult.PreparedXaml, StringComparison.Ordinal);
-        Assert.Contains("<DataTrigger", previewResult.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(previewResult.PreparedXaml, "DataTrigger"));
     }
 
     [Fact]
@@ -618,6 +1535,9 @@ public sealed class DirectDataTriggerTests
             fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
     }
+
+    private static bool HasElement(string xaml, string localName) =>
+        XElement.Parse(xaml).Descendants(XName.Get(localName, NativeTestSchema.Presentation)).Any();
 
     private static NativeFixture PrepareDirect(string body) =>
         NativeTestSchema.Prepare(body, dataType: "local:LoanListVm", extraSource: ModelSource,

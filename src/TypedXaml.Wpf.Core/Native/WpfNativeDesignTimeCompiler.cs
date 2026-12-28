@@ -213,7 +213,7 @@ public sealed class WpfNativeDesignTimeCompiler
             var controlFlow = !isRoot && WpfNativeControlFlow.IsDeclaration(node);
             if (controlFlow)
             {
-                // Only the generated host of If/For can declare a view field. Direct Load
+                // Only a generated control-flow host can declare a view field. Direct Load
                 // moves the named element itself into the private template scope.
                 if (!WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) || node.XmlTypeName is not ("If" or "For" or "Switch" or "Await" or "Match")) return;
                 node = node with

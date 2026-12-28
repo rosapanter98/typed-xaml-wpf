@@ -1,12 +1,118 @@
 using System;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Interop;
+using System.Windows.Threading;
 using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
 
 public sealed partial class DirectBindingTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Mixed_case_INPC_matches_WPF_for_flat_shared_and_independent_paths(bool direct, bool sharedQueue)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+                <TextBlock x:Name="Flat" Text="{Bind Title}" />
+                <TextBlock x:Name="Lower" Text="{Bind title}" />
+                <TextBlock x:Name="First" Text="{Bind Current.Name}" />
+                <TextBlock x:Name="Second" Text="{Bind Current.name}" />
+                <TextBlock x:Name="Unrelated" Text="{Bind Current.Code}" />
+                <TextBlock x:Name="Independent" Text="{Bind Original.Name}" />
+                <TextBlock x:Name="StockFlat" Text="{Binding Title}" />
+                <TextBlock x:Name="StockLower" Text="{Binding title}" />
+                <TextBlock x:Name="StockFirst" Text="{Binding Current.Name}" />
+                <TextBlock x:Name="StockSecond" Text="{Binding Current.name}" />
+                <TextBlock x:Name="StockUnrelated" Text="{Binding Current.Code}" />
+                <TextBlock x:Name="StockIndependent" Text="{Binding Original.Name}" />
+            </StackPanel>
+            """, dataType: "local:CaseVm", extraSource: """
+            using System.ComponentModel;
+            namespace NativePrepareFixture;
+            public sealed class CaseChild : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged;
+                public string Name { get; private set; } = "First";
+                public string name { get; private set; } = "Second";
+                public string Code { get; private set; } = "Original";
+                public void Rename(string value)
+                {
+                    Name = value;
+                    name = value + " lower";
+                    Code = "No notification";
+                    PropertyChanged?.Invoke(this, new("nAmE"));
+                }
+            }
+            public sealed class CaseVm : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged;
+                public string Title { get; private set; } = "Title";
+                public string title { get; private set; } = "Lower";
+                public CaseChild Original { get; } = new();
+                public CaseChild Current { get; private set; }
+                public CaseVm() => Current = Original;
+                public void ChangeTitle()
+                {
+                    Title = "Changed";
+                    title = "Also changed";
+                    PropertyChanged?.Invoke(this, new("TITLE"));
+                }
+                public void Replace()
+                {
+                    Current = new();
+                    PropertyChanged?.Invoke(this, new("current"));
+                }
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: direct);
+        if (sharedQueue)
+            fixture = fixture with { Result = fixture.Result with
+                { GeneratedSource = "#define TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE\n" + fixture.Result.GeneratedSource } };
+        fixture.AssertSuccess(6);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.CaseVm", true)!)!;
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("NotificationCase")
+                { WindowStyle = 0, Width = 400, Height = 400 });
+            host.RootVisual = view;
+            void Pump() => view.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            void Check(string target, string expected)
+            {
+                var stock = (TextBlock)view.FindName("Stock" + target);
+                var typed = (TextBlock)view.FindName(target);
+                Assert.Equal(!direct, BindingOperations.IsDataBound(typed, TextBlock.TextProperty));
+                Assert.Equal(expected, stock.Text);
+                Assert.Equal(stock.Text, typed.Text);
+            }
+            Pump();
+            vm.ChangeTitle();
+            vm.Current.Rename("Live");
+            Check("Flat", "Changed");
+            Check("Lower", "Also changed");
+            Check("First", "Live");
+            Check("Second", "Live lower");
+            Check("Unrelated", "Original");
+            Check("Independent", "Live");
+            Task.Run(() => { vm.Replace(); }).GetAwaiter().GetResult();
+            Pump();
+            Check("First", "First");
+            Check("Second", "Second");
+            Task.Run(() => { vm.Original.Rename("Old"); vm.Current.Rename("New"); }).GetAwaiter().GetResult();
+            Pump();
+            Check("Independent", "Old");
+            Check("First", "New");
+            Check("Second", "New lower");
+            Check("Unrelated", "Original");
+        });
+    }
+
     [Theory]
     [InlineData("Mode=")]
     [InlineData("Mode=''")]

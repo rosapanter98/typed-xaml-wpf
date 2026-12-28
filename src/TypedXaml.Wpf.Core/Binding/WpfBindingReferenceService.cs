@@ -41,14 +41,15 @@ public static class WpfBindingReferenceService
         var localizations = ImmutableArray.CreateBuilder<WpfLocalizationReference>();
         _ = FindPropertyReferences(input, compilation, options, cancellationToken, directOnly: false,
             implicitExtensions: implicitExtensions, localizations: localizations);
-        return localizations.ToImmutable();
+        return localizations.Distinct().OrderBy(item => item.KeySpan.Start).ToImmutableArray();
     }
 
     internal static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
         Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken, bool directOnly,
         bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false,
         bool includeDeferredImages = false, ImmutableArray<WpfBindingExplanation>.Builder? explanations = null,
-        bool directTwoWayBindings = false, ImmutableArray<WpfLocalizationReference>.Builder? localizations = null)
+        bool directTwoWayBindings = false, ImmutableArray<WpfLocalizationReference>.Builder? localizations = null,
+        bool supportsEditor36 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -65,12 +66,13 @@ public static class WpfBindingReferenceService
         var query = new WpfNativePathQuery
         {
             Explanations = explanations,
+            SupportsEditor36 = supportsEditor36,
             DirectTwoWayBindings = directTwoWayBindings,
             RecordPathProperty = RecordPath,
             // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.
             RecordImageProperty = includeDeferredImages ? RecordImage : null,
             RecordExpressionProperty = directOnly ? null : RecordExpression,
-            RecordLocalization = localizations is not null ? RecordLocalization : null
+            RecordLocalization = supportsEditor36 && localizations is not null ? RecordLocalization : null
         };
         WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken,
             implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
@@ -80,9 +82,9 @@ public static class WpfBindingReferenceService
             IPropertySymbol property)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (authored.FindAttributeValueSpan(assignment, new TextSpan(0, assignment.Value.Length)) is not { } valueSpan)
+            if (authored.FindAttributeValueSpan(assignment, new TextSpan(0, assignment.Value.Length)) is not { } valueSpan ||
+                authored.FindSingleMarkupArgumentSpan(assignment, rawToken, trimKey: true) is not { } keySpan)
                 return;
-            var keySpan = authored.FindSingleMarkupArgumentSpan(assignment, rawToken) ?? valueSpan;
             var defaultValue = WpfNativeLocalization.TryExtractDefaultLiteral(property, cancellationToken);
             localizations!.Add(new WpfLocalizationReference(valueSpan, keySpan, sourceType, property, property.Name, defaultValue));
         }

@@ -90,7 +90,7 @@ internal sealed class WpfBindingMigrationEdits
     }
 
     internal static WpfBindingMigrationQuickFix? TypedImport(string source, TextSpan selection,
-        IReadOnlyDictionary<string, string> prefixes)
+        IReadOnlyDictionary<string, string> prefixes, bool supportsEditor36)
     {
         if (prefixes.ContainsKey("tx") || source.IndexOf("tx:", StringComparison.Ordinal) < 0)
             return null;
@@ -111,10 +111,18 @@ internal sealed class WpfBindingMigrationEdits
             var value = attribute.Value.TrimStart();
             var typedName = attribute.Name.Namespace == TypedXaml &&
                 string.CompareOrdinal(source, start, "tx:", 0, 3) == 0;
-            if (!typedName && !(value.StartsWith("{tx:", StringComparison.Ordinal) &&
-                value.Substring(4).Split(' ', '\t', '\r', '\n', '}', ',')[0] is
-                    "Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or "Error" or "Async" or "TemplateBind" or "Control" or "Loc"))
-                return null;
+            if (typedName)
+            {
+                if (!supportsEditor36 && attribute.Name.LocalName is "ThemeGroup" or "LocSource") return null;
+            }
+            else
+            {
+                if (!value.StartsWith("{tx:", StringComparison.Ordinal)) return null;
+                var kind = value.Substring(4).Split(' ', '\t', '\r', '\n', '}', ',')[0];
+                if (kind is not ("Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or
+                    "Error" or "Async" or "TemplateBind" or "Control") && !(kind == "Loc" && supportsEditor36))
+                    return null;
+            }
             var insertion = xml.NameEnd(xml.Root);
             if (insertion < 0) return null;
             return new WpfBindingMigrationQuickFix(TextSpan.FromBounds(start, end + 1),
@@ -240,7 +248,7 @@ internal sealed class WpfBindingMigrationEdits
 
         var assignment = new XamlPropertyAssignment(attribute.Name.LocalName, attribute.Name.NamespaceName,
             originalValue, true, line, column);
-        if (FindSingleMarkupArgumentSpan(assignment, rawToken) is not { } keySpan)
+        if (FindSingleMarkupArgumentSpan(assignment, rawToken, trimKey: true) is not { } keySpan)
             return null;
         if (string.Equals(oldKey, newKey, StringComparison.Ordinal))
             return null;
@@ -254,7 +262,7 @@ internal sealed class WpfBindingMigrationEdits
     internal TextSpan? FindPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)
         => TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, member, out var span, out _, out _) ? span : null;
 
-    internal TextSpan? FindSingleMarkupArgumentSpan(XamlPropertyAssignment assignment, string token)
+    internal TextSpan? FindSingleMarkupArgumentSpan(XamlPropertyAssignment assignment, string token, bool trimKey = false)
     {
         if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var attribute) ||
             !string.Equals(attribute.Value, assignment.Value, StringComparison.Ordinal) ||
@@ -267,7 +275,16 @@ internal sealed class WpfBindingMigrationEdits
         var beforeClose = value.Substring(0, value.Length - 1).TrimEnd();
         if (!beforeClose.EndsWith(token, StringComparison.Ordinal)) return null;
         var quoteWidth = XamlQuotedValueSemantics.IsWrapped(token) ? 1 : 0;
-        var argument = TextSpan.FromBounds(beforeClose.Length - token.Length + quoteWidth, beforeClose.Length - quoteWidth);
+        var start = beforeClose.Length - token.Length + quoteWidth;
+        var end = beforeClose.Length - quoteWidth;
+        // Loc trims its key after removing the quotes. Keep any padding in the
+        // source when applying a correction, including encoded XML whitespace.
+        if (trimKey)
+        {
+            while (start < end && char.IsWhiteSpace(value[start])) start++;
+            while (end > start && char.IsWhiteSpace(value[end - 1])) end--;
+        }
+        var argument = TextSpan.FromBounds(start, end);
         return TryMapXmlValueSpan(valueStart, valueEnd, assignment.Value, argument, out var span) ? span : null;
     }
 

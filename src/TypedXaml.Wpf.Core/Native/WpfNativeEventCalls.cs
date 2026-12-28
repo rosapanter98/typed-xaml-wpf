@@ -153,7 +153,7 @@ internal sealed class WpfNativeEventCalls
         }
 
         var candidateMethods = FindCandidateMethods(context, parentCall ? parentType : context.DataType,
-            method.Identifier.ValueText, invocation.ArgumentList.Arguments.Count);
+            method.Identifier.ValueText, invocation.ArgumentList.Arguments);
         var expressions = ImmutableArray.CreateBuilder<ArgumentSyntax>();
         for (var index = 0; index < invocation.ArgumentList.Arguments.Count; index++)
         {
@@ -206,7 +206,7 @@ internal sealed class WpfNativeEventCalls
     }
 
     private static IReadOnlyList<IMethodSymbol> FindCandidateMethods(BindingContext context, INamedTypeSymbol? receiver,
-        string methodName, int argumentCount)
+        string methodName, SeparatedSyntaxList<ArgumentSyntax> arguments)
     {
         if (receiver is null) return Array.Empty<IMethodSymbol>();
         var owner = context.Document.ClassFullName is { Length: > 0 } className
@@ -221,15 +221,56 @@ internal sealed class WpfNativeEventCalls
                 if (candidate is not { IsStatic: false, MethodKind: MethodKind.Ordinary } ||
                     !context.Compilation.IsSymbolAccessibleWithin(candidate, within, receiver))
                     continue;
-                var minArgs = candidate.Parameters.Count(parameter => !parameter.IsOptional && !parameter.IsParams);
-                var hasParams = candidate.Parameters.Length > 0 && candidate.Parameters[candidate.Parameters.Length - 1].IsParams;
-                if (argumentCount < minArgs || !hasParams && argumentCount > candidate.Parameters.Length)
-                    continue;
+                if (!AcceptsArguments(candidate, arguments)) continue;
                 methods ??= new List<IMethodSymbol>();
                 methods.Add(candidate);
             }
         }
         return methods ?? (IReadOnlyList<IMethodSymbol>)Array.Empty<IMethodSymbol>();
+    }
+
+    // A name on another argument can disambiguate two enum short names. Check
+    // the parameter list first and leave type conversions and overload ranking to Roslyn.
+    private static bool AcceptsArguments(IMethodSymbol method, SeparatedSyntaxList<ArgumentSyntax> arguments)
+    {
+        var required = method.Parameters.Count(parameter => !parameter.IsOptional && !parameter.IsParams);
+        if (required > arguments.Count) return false;
+        var positionalCount = 0;
+        var reordered = false;
+        HashSet<int>? supplied = null;
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            var argument = arguments[index];
+            var parameter = ArgumentParameter(method, argument, index);
+            if (parameter is null) return false;
+            if (!parameter.IsParams)
+            {
+                supplied ??= new HashSet<int>();
+                if (!supplied.Add(parameter.Ordinal)) return false;
+            }
+            if (argument.NameColon is not null)
+            {
+                if (parameter.Ordinal < positionalCount) return false;
+                reordered |= parameter.Ordinal != index;
+            }
+            else
+            {
+                if (reordered) return false;
+                positionalCount = index + 1;
+            }
+            if (!parameter.IsOptional && !parameter.IsParams) required--;
+        }
+        return required == 0;
+    }
+
+    private static IParameterSymbol? ArgumentParameter(IMethodSymbol method, ArgumentSyntax argument, int position)
+    {
+        if (argument.NameColon is { } named)
+            return method.Parameters.FirstOrDefault(item => item.Name == named.Name.Identifier.ValueText);
+        if (position < method.Parameters.Length)
+            return method.Parameters[position];
+        return method.Parameters.Length > 0 && method.Parameters[method.Parameters.Length - 1].IsParams
+            ? method.Parameters[method.Parameters.Length - 1] : null;
     }
 
     private static IReadOnlyList<INamedTypeSymbol>? CollectCandidateEnumTypes(
@@ -239,16 +280,7 @@ internal sealed class WpfNativeEventCalls
         List<INamedTypeSymbol>? enums = null;
         foreach (var method in methods)
         {
-            IParameterSymbol? parameter;
-            if (argument.NameColon is { } named)
-                parameter = method.Parameters.FirstOrDefault(item => item.Name == named.Name.Identifier.ValueText);
-            else if (position < method.Parameters.Length)
-                parameter = method.Parameters[position];
-            else if (method.Parameters.Length > 0 && method.Parameters[method.Parameters.Length - 1].IsParams)
-                parameter = method.Parameters[method.Parameters.Length - 1];
-            else
-                parameter = null;
-
+            var parameter = ArgumentParameter(method, argument, position);
             if (parameter is null) continue;
             var type = parameter.IsParams && parameter.Type is IArrayTypeSymbol array ? array.ElementType : parameter.Type;
             if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
@@ -296,14 +328,14 @@ internal sealed class WpfNativeEventCalls
         ImmutableArray<string>.Builder checks, ImmutableArray<string>.Builder locals, out string rewritten)
     {
         rewritten = string.Empty;
-        if (expression is not MemberAccessExpressionSyntax leaf) return false;
+        if (Unwrap(expression) is not MemberAccessExpressionSyntax leaf) return false;
 
         var segments = new List<MemberAccessExpressionSyntax>();
         ExpressionSyntax cursor = leaf;
         while (cursor is MemberAccessExpressionSyntax access)
         {
             segments.Add(access);
-            cursor = access.Expression;
+            cursor = Unwrap(access.Expression);
         }
         if (segments.Count < 2 || cursor is not IdentifierNameSyntax root ||
             root.Identifier.ValueText is not ("__context" or "__parent" or "__item" or "__sender" or "__args"))
@@ -334,6 +366,12 @@ internal sealed class WpfNativeEventCalls
         if (!hoisted) return false;
         rewritten = current + "." + segments[segments.Count - 1].Name;
         return true;
+
+        static ExpressionSyntax Unwrap(ExpressionSyntax value)
+        {
+            while (value is ParenthesizedExpressionSyntax group) value = group.Expression;
+            return value;
+        }
     }
 
     // The editor probe is in the same generated invocation the compiler checks.

@@ -50,7 +50,7 @@ function Assert-EditorCapabilities([string]$Config, [string]$Phase) {
     foreach ($name in '_TypedXamlSupportsSelectionShorthand', '_TypedXamlSupportsForms',
         '_TypedXamlSupportsAdvancedForms', '_TypedXamlSupportsCollectionViews', '_TypedXamlSupportsCollections25',
         '_TypedXamlSupportsColumnEditors', '_TypedXamlSupportsEditableColumns', '_TypedXamlSupportsButtonStyles',
-        '_TypedXamlSupportsGrid34', '_TypedXamlSupportsGrid35') {
+        '_TypedXamlSupportsGrid34', '_TypedXamlSupportsGrid35', '_TypedXamlSupportsEditor36') {
         $entries = @($globalLines -match "^build_property\.$name\s*=")
         if ($entries.Count -ne 1 -or $entries[0] -notmatch '=\s*true\s*$') {
             throw "Expected one global build_property.$name = true in the $Phase editorconfig."

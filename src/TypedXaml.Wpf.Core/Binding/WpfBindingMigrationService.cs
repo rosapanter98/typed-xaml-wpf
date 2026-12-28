@@ -23,9 +23,13 @@ public static class WpfBindingMigrationService
     /// <summary>Adds the canonical tx namespace for an unbound typed attribute at the caret.</summary>
     public static WpfBindingMigrationQuickFix? FindNamespaceImport(XamlFileInput input, Compilation compilation,
         TextSpan selection, GeneratorOptions options) =>
+        FindNamespaceImport(input, compilation, selection, options, supportsEditor36: true);
+
+    internal static WpfBindingMigrationQuickFix? FindNamespaceImport(XamlFileInput input, Compilation compilation,
+        TextSpan selection, GeneratorOptions options, bool supportsEditor36) =>
         CanFindFix(input, compilation, selection) && input.Text.IndexOf("tx:", StringComparison.Ordinal) >= 0
             ? WpfBindingMigrationEdits.TypedImport(input.Text, selection,
-                WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes)
+                WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes, supportsEditor36)
             : null;
 
     /// <summary>Finds one eligible binding whose authored attribute contains the caret or selection.</summary>
@@ -108,6 +112,13 @@ public static class WpfBindingMigrationService
                 candidate.IsPrefixCompletion);
         }
 
+        return ValidateCorrection(fix, input, compilation, options, namespaceOnly, implicitExtensions, implicitProperties, cancellationToken);
+    }
+
+    private static WpfBindingMigrationQuickFix? ValidateCorrection(WpfBindingMigrationQuickFix? fix,
+        XamlFileInput input, Compilation compilation, GeneratorOptions options, bool namespaceOnly,
+        bool implicitExtensions, bool implicitProperties, CancellationToken cancellationToken)
+    {
         if (fix is null || !fix.TryApply(input.Text, out var updated))
             return null;
 
@@ -143,7 +154,13 @@ public static class WpfBindingMigrationService
     /// <summary>Finds a compiler-proven key repair or unique prefix completion for a {tx:Loc}/{Loc} key (TX0243).</summary>
     public static WpfBindingMigrationQuickFix? FindLocalizationKeyFix(XamlFileInput input, Compilation compilation,
         TextSpan selection, GeneratorOptions? options = null, bool namespaceOnly = false, bool implicitExtensions = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        FindLocalizationKeyFix(input, compilation, selection, options, namespaceOnly, implicitExtensions,
+            implicitProperties: false, cancellationToken);
+
+    internal static WpfBindingMigrationQuickFix? FindLocalizationKeyFix(XamlFileInput input, Compilation compilation,
+        TextSpan selection, GeneratorOptions? options, bool namespaceOnly, bool implicitExtensions, bool implicitProperties,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!CanFindFix(input, compilation, selection)) return null;
@@ -155,7 +172,7 @@ public static class WpfBindingMigrationService
 
         WpfBindingMigrationQuickFix? fix = null;
         foreach (var candidate in WpfNativeBindingCompiler.FindLocalizationCorrections(input, compilation, options,
-                     namespaceOnly, cancellationToken, implicitExtensions))
+                     namespaceOnly, cancellationToken, implicitExtensions, implicitProperties))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (authored.PlanLocalizationKey(candidate.Line, candidate.Column, candidate.OriginalValue,
@@ -176,35 +193,7 @@ public static class WpfBindingMigrationService
             };
         }
 
-        if (fix is null || !fix.TryApply(input.Text, out var updated))
-            return null;
-
-        var edit = fix.Edits.Single();
-        var updatedAttribute = new TextSpan(fix.AttributeSpan.Start,
-            fix.AttributeSpan.Length + edit.NewText.Length - edit.OldText.Length);
-        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false, implicitProperties: false,
-            implicitExtensions: implicitExtensions);
-        var updatedInput = input with { Text = updated };
-        var repaired = namespaceOnly
-            ? compiler.PrepareResourceDictionary(updatedInput, compilation, options, cancellationToken)
-            : compiler.Prepare(updatedInput, compilation, options, cancellationToken);
-        if (repaired.Success) return fix;
-
-        var lines = SourceText.From(updated).Lines;
-        foreach (var diagnostic in repaired.Diagnostics)
-        {
-            if ((!diagnostic.IsError && WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity != DiagnosticSeverity.Error) ||
-                !string.Equals(diagnostic.FilePath, input.FilePath, StringComparison.OrdinalIgnoreCase) ||
-                diagnostic.Line <= 0 || diagnostic.Line > lines.Count)
-                continue;
-
-            var line = lines[diagnostic.Line - 1];
-            if (diagnostic.Column > 0 && diagnostic.Column <= line.SpanIncludingLineBreak.Length + 1 &&
-                updatedAttribute.Contains(line.Start + diagnostic.Column - 1))
-                return null;
-        }
-
-        return fix;
+        return ValidateCorrection(fix, input, compilation, options, namespaceOnly, implicitExtensions, implicitProperties, cancellationToken);
     }
 
     /// <summary>Finds a verified spelling repair for a stock WPF binding in typed scope.</summary>

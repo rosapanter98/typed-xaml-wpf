@@ -1,5 +1,57 @@
 # Changelog
 
+## [3.6.0]
+
+WPF bindings remain the default. The [upgrade guide](docs/Upgrade3.md#whats-new-in-36)
+shows how to enable the new checks and measure the direct binding engine.
+
+### DataGrid and templates
+
+- Direct display cells can follow `Customer.Name` through changes to either
+  object. A null customer clears the display and blocks editing until a
+  receiver exists. A UI-thread change to `Name` reuses the current customer.
+  Recycling switches subscriptions even when the displayed text stays
+  the same. Replacing the column binding in code switches display and
+  editing to that binding.
+- On modern .NET, repeated numeric notifications can reuse the previous
+  display string. Direct cells also avoid boxing named enum values when
+  the enum has no flags or aliases.
+- Direct `DataTrigger` and `MultiDataTrigger` conditions work in inline styles
+  and in `DataTemplate.Triggers` with named targets. Generated C# evaluates
+  the conditions. WPF property triggers apply the original setters and
+  restore the active value when the application clears a local binding.
+  A change to one condition no longer rereads unrelated properties.
+  Replacing or sharing an inline style moves its trigger listeners with it.
+- Use `tx:Match` and `tx:When` for typed branches, including checks for
+  unreachable cases. Pass literals, enum members, named arguments and
+  nested properties to `{Call ...}`.
+
+In a [250,000-row comparison](docs/BindingComparison.md#direct-cells-and-triggers-in-36),
+100 scroll jumps on `Customer.Name` took 142.17 ms with direct cells and
+150.48 ms with stock WPF. Updating a two-condition trigger across 19 realized
+rows 51 times allocated 76.6 KiB on the UI thread, down from 190.2 KiB.
+
+### Resources and tooling
+
+- `tx:ThemeGroup` checks explicit keys, implicit styles and typed data
+  templates across themes (`TX0242`). Preparing one dictionary checks
+  its group and still resolves merges from other groups.
+- `{Loc Key}` checks the resource class selected by `tx:LocSource` (`TX0243`).
+  A designer property such as `Save_Button` can resolve the original
+  `Save.Button` resource key when its getter is in the project.
+  Set `TypedXamlCheckTranslations` to `true` for warnings about missing
+  string keys in existing satellite files (`TX0244`). Runtime fallback is unchanged.
+- `dotnet typed-xaml analyze --perf` checks virtualization, resources and
+  template binding costs. It resolves scoped item panels and inherited
+  styles, checks grid row virtualization and recognizes `PriorityBinding`.
+- Visual Studio offers localization completions and typo fixes, follows
+  nested column paths and trigger conditions, and checks the compiler
+  version before offering new syntax.
+- The XAML editor can publish highlighting and diagnostics together when
+  both are ready. A pending edit can also pick up a workspace notification
+  without restarting the delay. Changes to project references and linked
+  files refresh the list of projects the editor watches.
+
 ## [3.5.0]
 
 This release includes the DataGrid editing work from the 3.4 milestone.

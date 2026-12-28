@@ -4,6 +4,14 @@ Visual Studio editor support for [TypedXaml.Wpf](https://rosapanter98.github.io/
 
 ![Typed XAML for WPF in Visual Studio](https://rosapanter98.github.io/typed-xaml-wpf/vsix-showcase.jpg)
 
+## What's new in 3.6.0
+
+Use IntelliSense to find localization keys from `tx:LocSource`, or use a
+Quick Action to correct a misspelled key reported by `TX0243`. Quick Info
+and Go to Definition follow the individual members of a dotted column path
+and the properties in `MultiDataTrigger` conditions. The editor checks the
+project's compiler version before offering 3.6 features.
+
 ## What's new in 3.5.0
 
 IntelliSense uses the bound row type to suggest column options. For a writable

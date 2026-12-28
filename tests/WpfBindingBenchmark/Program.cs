@@ -23,6 +23,10 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+#if DIRECT_TEMPLATES
+        if (args is [_, _, _, "direct-templates"])
+            return MeasureDirectTemplates(args);
+#endif
         if (args is ["--direct-probe", ..])
             return DirectBindingProbe.Run(args.Contains("--direct"), args.Contains("--typed-first"), args.Contains("--mounted-updates"));
 

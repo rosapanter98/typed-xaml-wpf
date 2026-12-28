@@ -12,8 +12,6 @@ namespace TypedXaml.Wpf.Build.Tests;
 
 public sealed class PerfAnalyzerTests
 {
-    private static readonly Lazy<string> ToolDllPath = new(ResolveToolDllPath);
-
     [Fact]
     public async Task Perf001_FlagsUnvirtualizedListAndGridControls()
     {
@@ -82,6 +80,525 @@ public sealed class PerfAnalyzerTests
             Assert.Equal([9, 10, 11, 12, 13, 17, 24, 28], lines);
         }
         finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Perf001_ReportsRowVirtualizationAndPropertyElementsButIgnoresColumnOnlySettings()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <DataGrid EnableRowVirtualization="False" />
+                <DataGrid><DataGrid.EnableRowVirtualization>False</DataGrid.EnableRowVirtualization></DataGrid>
+                <DataGrid EnableColumnVirtualization="False" />
+                <DataGrid EnableRowVirtualization="{Binding EnableRows}" />
+                <ListView><VirtualizingStackPanel.IsVirtualizing>False</VirtualizingStackPanel.IsVirtualizing></ListView>
+                <ListBox><VirtualizingPanel.IsVirtualizing>False</VirtualizingPanel.IsVirtualizing></ListBox>
+                <ListView><ListBox.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ListBox.ItemsPanel></ListView>
+                <ItemsControl ItemsSource="{Binding Rows}" />
+                <DataGrid EnableRowVirtualization="True">
+                    <DataGrid.Style><Style TargetType="DataGrid">
+                        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="False" />
+                    </Style></DataGrid.Style>
+                </DataGrid>
+                <DataGrid EnableRowVirtualization="False" VirtualizingPanel.IsVirtualizing="True" />
+            </Grid>
+            """);
+
+        Assert.Equal([2, 3, 6, 7, 8, 9, 15], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f => Assert.Equal("PERF001", f.GetProperty("ruleId").GetString()));
+        Assert.Contains("EnableRowVirtualization", findings[0].GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Virtualize=", findings[5].GetProperty("suggestion").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Perf001_ResolvesConstantStyleFlagsAndRespectsLocalAndConditionalOverrides()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <Style TargetType="DataGrid"><Setter Property="EnableRowVirtualization" Value="False" /></Style>
+                    <Style x:Key="Off" TargetType="ListBox">
+                        <Setter Property="VirtualizingStackPanel.IsVirtualizing" Value="False" />
+                    </Style>
+                    <Style x:Key="Enabled" TargetType="ListBox" BasedOn="{StaticResource Off}">
+                        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+                    </Style>
+                    <Style x:Key="Conditional" TargetType="ListBox" BasedOn="{StaticResource Off}">
+                        <Style.Triggers><Trigger Property="IsEnabled" Value="True">
+                            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+                        </Trigger></Style.Triggers>
+                    </Style>
+                    <Style TargetType="ListView"><Setter Property="ScrollViewer.CanContentScroll" Value="False" /></Style>
+                </Grid.Resources>
+                <DataGrid />
+                <DataGrid EnableRowVirtualization="True" />
+                <DataGrid Virtualize="True" />
+                <ListBox Style="{StaticResource Off}" />
+                <ListBox Style="{StaticResource Off}" VirtualizingPanel.IsVirtualizing="{Binding Allow}" />
+                <ListBox Style="{StaticResource Enabled}" />
+                <ListBox Style="{StaticResource Conditional}" />
+                <ListView />
+                <ListView ScrollViewer.CanContentScroll="True" />
+            </Grid>
+            """);
+
+        Assert.Equal([18, 21, 25], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f => Assert.Contains("style", f.GetProperty("message").GetString(), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PerfRules_UseXmlNamespacesForControlsPanelsAndNestedBindings()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <p:Grid xmlns="urn:custom" xmlns:p="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:vendor="urn:custom">
+                <p:Grid.Resources>
+                    <p:ItemsPanelTemplate x:Key="Rows"><p:WrapPanel /></p:ItemsPanelTemplate>
+                    <p:ItemsPanelTemplate x:Key="Other"><vendor:WrapPanel /></p:ItemsPanelTemplate>
+                    <vendor:DataTemplate x:Key="OtherTemplate"><p:TextBlock Text="{p:Binding Ignored}" /></vendor:DataTemplate>
+                </p:Grid.Resources>
+                <vendor:ItemsControl ItemsSource="{p:Binding Rows}" />
+                <p:ListBox ItemsPanel="{StaticResource Rows}" />
+                <p:ListBox ItemsPanel="{p:StaticResource Other}" />
+                <p:ListBox ItemsPanel="{p:StaticResource Rows}" />
+                <p:ListBox><p:ListBox.ItemTemplate>
+                    <p:DataTemplate>
+                        <p:StackPanel>
+                            <vendor:DataTrigger />
+                            <vendor:DynamicResource />
+                            <vendor:PriorityBinding />
+                            <vendor:Binding />
+                            <vendor:TextBlock Text="{vendor:Binding Name}" Tag="{vendor:DynamicResource Id}" />
+                            <p:TextBlock Text="{vendor:Wrap Value={p:Binding Name}}" />
+                            <p:TextBlock Text="{p:Binding Amount, Converter={p:StaticResource Money}}" />
+                            <p:TextBlock Text="{p:DynamicResource Name}" />
+                        </p:StackPanel>
+                    </p:DataTemplate>
+                </p:ListBox.ItemTemplate></p:ListBox>
+            </p:Grid>
+            """);
+
+        Assert.Equal(["PERF001", "PERF005", "PERF004", "PERF003"],
+            findings.Select(f => f.GetProperty("ruleId").GetString()!).ToArray());
+        Assert.Equal([11, 20, 21, 22], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+    }
+
+    [Fact]
+    public async Task Perf004_NullConvertersArePlainBindingsAndFrameworkPrefixesCanBeRebound()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:t="urn:typed-xaml">
+                <StackPanel>
+                    <TextBlock Text="{Binding Name, Converter={x:Null}}" />
+                    <TextBlock><TextBlock.Text><Binding Path="Name"><Binding.Converter><x:Null /></Binding.Converter></Binding></TextBlock.Text></TextBlock>
+                    <TextBlock Text="{t:Bind Name, Converter={StaticResource Money}}" />
+                    <TextBlock xmlns:t="urn:other" Text="{t:Bind Name, Converter={StaticResource Money}}" />
+                    <TextBlock xmlns:x="urn:other" Text="{Binding Name, Converter={x:Null}}" />
+                </StackPanel>
+            </DataTemplate>
+            """);
+
+        Assert.Equal(["PERF005", "PERF005", "PERF004", "PERF004"],
+            findings.Select(f => f.GetProperty("ruleId").GetString()!).ToArray());
+        Assert.Equal([4, 5, 6, 8], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+    }
+
+    [Fact]
+    public async Task Perf001_StaticItemsSourceSettersCountUnlessTheEffectiveSourceIsNull()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <Style x:Key="Rows" TargetType="ItemsControl">
+                        <Setter Property="ItemsSource" Value="{Binding Rows}" />
+                    </Style>
+                </Grid.Resources>
+                <ItemsControl Style="{StaticResource Rows}" />
+                <ItemsControl Style="{StaticResource Rows}" ItemsSource="{x:Null}" />
+                <ItemsControl><ItemsControl.ItemsSource><x:Null /></ItemsControl.ItemsSource></ItemsControl>
+                <ItemsControl><ItemsControl.ItemsSource><Binding Path="Rows" /></ItemsControl.ItemsSource></ItemsControl>
+            </Grid>
+            """);
+
+        Assert.Equal([7, 10], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f => Assert.Equal("PERF001", f.GetProperty("ruleId").GetString()));
+    }
+
+    [Fact]
+    public async Task Perf005_HierarchicalTemplateItemsSourceUsesTheSameRulesForAttributeAndElementForms()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <TreeView ItemsSource="{Binding Roots}"><TreeView.ItemTemplate>
+                    <HierarchicalDataTemplate ItemsSource="{Binding Children}"><TextBlock /></HierarchicalDataTemplate>
+                </TreeView.ItemTemplate></TreeView>
+                <TreeView ItemsSource="{Binding Roots}"><TreeView.ItemTemplate>
+                    <HierarchicalDataTemplate>
+                        <HierarchicalDataTemplate.ItemsSource><Binding Path="Children" /></HierarchicalDataTemplate.ItemsSource>
+                        <TextBlock />
+                    </HierarchicalDataTemplate>
+                </TreeView.ItemTemplate></TreeView>
+            </Grid>
+            """);
+
+        Assert.Equal([3, 7], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f => Assert.Equal("PERF005", f.GetProperty("ruleId").GetString()));
+    }
+
+    [Fact]
+    public async Task Perf001_ResolvesNearestItemsPanelWithoutLeakingSiblingOrTemplateResources()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <ItemsPanelTemplate x:Key="Outer"><WrapPanel /></ItemsPanelTemplate>
+                    <ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate>
+                    <DataTemplate x:Key="Row">
+                        <DataTemplate.Resources>
+                            <ItemsPanelTemplate x:Key="Rows"><StackPanel /></ItemsPanelTemplate>
+                        </DataTemplate.Resources>
+                        <ListBox ItemsPanel="{StaticResource Rows}" />
+                    </DataTemplate>
+                </Grid.Resources>
+                <StackPanel>
+                    <StackPanel.Resources>
+                        <ItemsPanelTemplate x:Key="Outer"><VirtualizingStackPanel /></ItemsPanelTemplate>
+                        <ItemsPanelTemplate x:Key="Private"><WrapPanel /></ItemsPanelTemplate>
+                    </StackPanel.Resources>
+                    <ItemsControl ItemsSource="{Binding Rows}" ItemsPanel="{DynamicResource Outer}" />
+                    <ListView ItemsPanel="{StaticResource Private}" />
+                </StackPanel>
+                <ItemsControl ItemsSource="{Binding Rows}" ItemsPanel="{DynamicResource Private}" />
+                <ListBox ItemsPanel="{StaticResource Rows}" />
+                <DataGrid ItemsPanel="{StaticResource ResourceKey=Outer}" />
+                <ListView xmlns:tx="urn:typed-xaml" ItemsPanel="{tx:Resource Key='Outer'}" />
+            </Grid>
+            """);
+
+        Assert.All(findings, f => Assert.Equal("PERF001", f.GetProperty("ruleId").GetString()));
+        Assert.Equal([10, 19, 23, 24], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.Contains("<StackPanel>", findings[0].GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Perf001_StaticLookupUsesPriorResourcesWhileDynamicLookupSeesLocalOverrides()
+    {
+        const string local = """<ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate>""";
+        var findings = await AnalyzeXamlAsync($$"""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources><ItemsPanelTemplate x:Key="Rows"><WrapPanel /></ItemsPanelTemplate></Grid.Resources>
+                <ListBox ItemsPanel="{StaticResource Rows}">
+                    <ListBox.Resources>{{local}}</ListBox.Resources>
+                </ListBox>
+                <ListBox ItemsPanel="{DynamicResource Rows}">
+                    <ListBox.Resources>{{local}}</ListBox.Resources>
+                </ListBox>
+                <ListBox>
+                    <ListBox.ItemsPanel><StaticResource ResourceKey="Rows" /></ListBox.ItemsPanel>
+                    <ListBox.Resources>{{local}}</ListBox.Resources>
+                </ListBox>
+                <ListBox>
+                    <ListBox.Resources>{{local}}</ListBox.Resources>
+                    <ListBox.ItemsPanel><StaticResource ResourceKey="Rows" /></ListBox.ItemsPanel>
+                </ListBox>
+                <ListBox ItemsPanel="{StaticResource Rows}">
+                    <ListBox.Resources><ResourceDictionary Source="Theme.xaml" /></ListBox.Resources>
+                </ListBox>
+            </Grid>
+            """);
+
+        Assert.Equal([4, 11, 18], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f => Assert.Contains("<WrapPanel>", f.GetProperty("message").GetString(), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Perf001_RespectsPrimaryAndMergedDictionaryPrecedenceAndUnknownSources()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <ResourceDictionary>
+                        <ResourceDictionary.MergedDictionaries>
+                            <ResourceDictionary>
+                                <ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate>
+                                <ItemsPanelTemplate x:Key="Cards"><WrapPanel /></ItemsPanelTemplate>
+                                <ItemsPanelTemplate x:Key="External"><WrapPanel /></ItemsPanelTemplate>
+                            </ResourceDictionary>
+                            <ResourceDictionary Source="Theme.xaml" />
+                            <ResourceDictionary>
+                                <ItemsPanelTemplate x:Key="Rows"><StackPanel /></ItemsPanelTemplate>
+                                <ItemsPanelTemplate x:Key="Cards"><WrapPanel /></ItemsPanelTemplate>
+                            </ResourceDictionary>
+                        </ResourceDictionary.MergedDictionaries>
+                        <ItemsPanelTemplate x:Key="Cards"><VirtualizingStackPanel /></ItemsPanelTemplate>
+                    </ResourceDictionary>
+                </Grid.Resources>
+                <ItemsControl ItemsSource="{Binding Rows}" ItemsPanel="{StaticResource Cards}" />
+                <ListView ItemsPanel="{StaticResource Rows}" />
+                <ItemsControl ItemsSource="{Binding Rows}" ItemsPanel="{StaticResource External}" />
+                <ListBox>
+                    <ListBox.ItemsPanel>
+                        <StaticResource ResourceKey="Rows" />
+                    </ListBox.ItemsPanel>
+                </ListBox>
+            </Grid>
+            """);
+
+        Assert.Equal([21, 25], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f => Assert.Contains("<StackPanel>", f.GetProperty("message").GetString(), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Perf001_StaticReferencesInsideDictionariesSeeOnlyEarlierEntriesAndMerges()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources><ItemsPanelTemplate x:Key="Rows"><WrapPanel /></ItemsPanelTemplate></Grid.Resources>
+                <StackPanel>
+                    <StackPanel.Resources>
+                        <ResourceDictionary>
+                            <ResourceDictionary.MergedDictionaries>
+                                <ResourceDictionary>
+                                    <ListBox x:Key="Before" ItemsPanel="{StaticResource Rows}" />
+                                    <ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate>
+                                </ResourceDictionary>
+                                <ResourceDictionary>
+                                    <ListBox x:Key="Middle" ItemsPanel="{StaticResource Rows}" />
+                                </ResourceDictionary>
+                                <ResourceDictionary>
+                                    <ItemsPanelTemplate x:Key="Rows"><StackPanel /></ItemsPanelTemplate>
+                                </ResourceDictionary>
+                            </ResourceDictionary.MergedDictionaries>
+                            <ListBox x:Key="After" ItemsPanel="{StaticResource Rows}" />
+                            <ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate>
+                        </ResourceDictionary>
+                    </StackPanel.Resources>
+                    <ListBox ItemsPanel="{StaticResource Rows}" />
+                </StackPanel>
+            </Grid>
+            """);
+
+        Assert.Equal([9, 19], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.Contains("<WrapPanel>", findings[0].GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("<StackPanel>", findings[1].GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Perf001_DynamicResourcesCheckControlAndStyleBeforeParentAndAllowTemplateOverrides()
+    {
+        const string local = """<ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate>""";
+        var findings = await AnalyzeXamlAsync($$"""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <ItemsPanelTemplate x:Key="Rows"><WrapPanel /></ItemsPanelTemplate>
+                    <Style TargetType="ListBox"><Style.Resources>{{local}}</Style.Resources></Style>
+                    <Style TargetType="ListView" x:Key="Named"><Style.Resources>{{local}}</Style.Resources></Style>
+                    <DataTemplate x:Key="Card"><DataGrid ItemsPanel="{DynamicResource Rows}" /></DataTemplate>
+                </Grid.Resources>
+                <ListBox ItemsPanel="{DynamicResource Rows}" />
+                <ListView Style="{StaticResource Named}" ItemsPanel="{DynamicResource Rows}" />
+                <DataGrid ItemsPanel="{DynamicResource Rows}">
+                    <DataGrid.Style><Style TargetType="DataGrid"><Style.Resources>{{local}}</Style.Resources></Style></DataGrid.Style>
+                </DataGrid>
+                <ContentControl ContentTemplate="{StaticResource Card}" Content="Example">
+                    <ContentControl.Resources>{{local}}</ContentControl.Resources>
+                </ContentControl>
+                <ListBox ItemsPanel="{StaticResource Rows}" />
+                <ListBox ItemsPanel="{DynamicResource Rows}">
+                    <ListBox.Resources><ItemsPanelTemplate x:Key="Rows"><StackPanel /></ItemsPanelTemplate></ListBox.Resources>
+                </ListBox>
+            </Grid>
+            """);
+
+        Assert.Equal("PERF003", findings[0].GetProperty("ruleId").GetString());
+        var panels = findings.Where(f => f.GetProperty("ruleId").GetString() == "PERF001").ToArray();
+        Assert.Equal([17, 18], panels.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.Contains("<WrapPanel>", panels[0].GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("<StackPanel>", panels[1].GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Perf001_DynamicReferencesFollowBaseAndAncestorStyleResources()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <ItemsPanelTemplate x:Key="Rows"><WrapPanel /></ItemsPanelTemplate>
+                    <Style TargetType="ListBox" x:Key="Base">
+                        <Style.Resources><ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate></Style.Resources>
+                    </Style>
+                    <Style TargetType="ListBox" x:Key="Derived" BasedOn="{StaticResource Base}" />
+                    <Style TargetType="ListBox" x:Key="Override" BasedOn="{StaticResource Derived}">
+                        <Style.Resources><ItemsPanelTemplate x:Key="Rows"><StackPanel /></ItemsPanelTemplate></Style.Resources>
+                    </Style>
+                </Grid.Resources>
+                <ListBox Style="{StaticResource Derived}" ItemsPanel="{DynamicResource Rows}" />
+                <ListBox Style="{StaticResource Override}" ItemsPanel="{DynamicResource Rows}" />
+                <StackPanel>
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Style.Resources><ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate></Style.Resources>
+                        </Style>
+                    </StackPanel.Style>
+                    <ListBox ItemsPanel="{DynamicResource Rows}" />
+                    <ListBox ItemsPanel="{StaticResource Rows}" />
+                </StackPanel>
+            </Grid>
+            """);
+
+        Assert.Equal([14, 22], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.Contains("<StackPanel>", findings[0].GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("<WrapPanel>", findings[1].GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Perf001_UsesUnconditionalPanelSettersAndPreservesLocalPrecedence()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <ItemsPanelTemplate x:Key="Wrap"><WrapPanel /></ItemsPanelTemplate>
+                    <ItemsPanelTemplate x:Key="Virtual"><VirtualizingStackPanel /></ItemsPanelTemplate>
+                    <Style TargetType="ItemsControl"><Setter Property="ItemsPanel" Value="{StaticResource Virtual}" /></Style>
+                    <Style TargetType="ListBox"><Setter Property="ItemsPanel" Value="{StaticResource Wrap}" /></Style>
+                    <Style x:Key="Base" TargetType="ListBox"><Setter Property="ItemsPanel" Value="{StaticResource Wrap}" /></Style>
+                    <Style x:Key="Named" TargetType="ListBox" BasedOn="{StaticResource Base}" />
+                    <Style x:Key="Override" TargetType="ListBox" BasedOn="{StaticResource Named}">
+                        <Setter Property="ItemsPanel" Value="{StaticResource Virtual}" />
+                    </Style>
+                </Grid.Resources>
+                <ItemsControl ItemsSource="{Binding Rows}" />
+                <ListBox />
+                <ListBox Style="{StaticResource Named}" />
+                <ListBox Style="{StaticResource Override}" />
+                <ListBox ItemsPanel="{StaticResource Virtual}" />
+                <ItemsControl Style="{x:Null}" ItemsSource="{Binding Rows}" />
+                <ListView>
+                    <ListView.Style>
+                        <Style TargetType="ListView">
+                            <Style.Setters>
+                                <Setter xmlns:ui="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Property=" ui:ItemsControl.ItemsPanel ">
+                                    <Setter.Value><ItemsPanelTemplate><StackPanel /></ItemsPanelTemplate></Setter.Value>
+                                </Setter>
+                            </Style.Setters>
+                        </Style>
+                    </ListView.Style>
+                </ListView>
+            </Grid>
+            """);
+
+        Assert.Equal([15, 16, 19, 20], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.Contains("style", findings[0].GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("<WrapPanel>", findings[0].GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("defaults", findings[2].GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("<StackPanel>", findings[3].GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Perf001_StaticSettersCaptureDeclarationResourcesAndDynamicSettersUseTheControl()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <ItemsPanelTemplate x:Key="Rows"><WrapPanel /></ItemsPanelTemplate>
+                    <Style x:Key="Static" TargetType="ListBox">
+                        <Setter><Setter.Property>ItemsPanel</Setter.Property><Setter.Value><StaticResource ResourceKey="Rows" /></Setter.Value></Setter>
+                        <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5" /></Trigger></Style.Triggers>
+                    </Style>
+                    <Style x:Key="Dynamic" TargetType="ListBox"><Setter Property="ItemsPanel" Value="{DynamicResource Rows}" /></Style>
+                    <Style x:Key="Base" TargetType="ListBox">
+                        <Style.Resources><ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate></Style.Resources>
+                    </Style>
+                    <Style x:Key="FromBase" TargetType="ListBox" BasedOn="{StaticResource Base}">
+                        <Setter Property="ItemsPanel" Value="{StaticResource Rows}" />
+                    </Style>
+                </Grid.Resources>
+                <StackPanel>
+                    <StackPanel.Resources><ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate></StackPanel.Resources>
+                    <ListBox Style="{StaticResource Static}" />
+                    <ListBox Style="{StaticResource Dynamic}" />
+                </StackPanel>
+                <ListBox Style="{StaticResource Dynamic}" />
+                <ListBox Style="{StaticResource FromBase}" />
+            </Grid>
+            """);
+
+        Assert.Equal([19, 22], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f => Assert.Contains("<WrapPanel>", f.GetProperty("message").GetString(), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Perf001_LeavesConditionalAmbiguousAndExternalPanelSettersUnclassified()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <ItemsPanelTemplate x:Key="Rows"><WrapPanel /></ItemsPanelTemplate>
+                    <Style x:Key="Conditional" TargetType="ItemsControl">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Wrap}" Value="True">
+                                <Setter Property="ItemsPanel" Value="{StaticResource Rows}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                    <Style TargetType="ItemsControl" BasedOn="{StaticResource Conditional}">
+                        <Setter Property="ItemsPanel" Value="{StaticResource Rows}" />
+                    </Style>
+                    <Style x:Key="Duplicate" TargetType="ListBox">
+                        <Setter Property="ItemsPanel" Value="{StaticResource Rows}" />
+                        <Setter Property="ItemsPanel" Value="{StaticResource Rows}" />
+                    </Style>
+                    <Style x:Key="ExternalPanel" TargetType="ItemsControl">
+                        <Setter Property="ItemsPanel" Value="{DynamicResource AppPanel}" />
+                    </Style>
+                </Grid.Resources>
+                <ItemsControl ItemsSource="{Binding Rows}" />
+                <ItemsControl Style="{StaticResource Conditional}" ItemsSource="{Binding Rows}" />
+                <ItemsControl Style="{DynamicResource AppStyle}" ItemsSource="{Binding Rows}" />
+                <ItemsControl Style="{StaticResource ExternalPanel}" ItemsSource="{Binding Rows}" />
+                <ListBox Style="{StaticResource Duplicate}" />
+            </Grid>
+            """);
+
+        Assert.Empty(findings);
+    }
+
+    [Fact]
+    public async Task Perf001_ResolvesAliasesEscapedAndTypeKeysAndIgnoresDesignerAttributes()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                  xmlns:preview="http://schemas.microsoft.com/expression/blend/2008"
+                  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="preview">
+                <Grid.Resources>
+                    <ItemsPanelTemplate x:Key="{}Rows"><WrapPanel /></ItemsPanelTemplate>
+                    <StaticResource x:Key="Alias" ResourceKey="Rows" />
+                    <ItemsPanelTemplate x:Key="A,B"><StackPanel /></ItemsPanelTemplate>
+                    <ItemsPanelTemplate xmlns:ui="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                        x:Key="{x:Type ui:TextBlock}"><WrapPanel /></ItemsPanelTemplate>
+                    <ItemsPanelTemplate x:Key="Virtual"><VirtualizingStackPanel /></ItemsPanelTemplate>
+                </Grid.Resources>
+                <ListBox ItemsPanel="{StaticResource Alias}" />
+                <ListBox ItemsPanel="{StaticResource A\,B}" />
+                <ListBox ItemsPanel="{StaticResource {x:Type TextBlock}}" />
+                <ListBox preview:ItemsPanel="{StaticResource Rows}" ItemsPanel="{StaticResource Virtual}" />
+                <ItemsControl preview:ItemsSource="{Binding Rows}" />
+            </Grid>
+            """);
+
+        Assert.Equal([13, 14, 15], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
     }
 
     [Fact]
@@ -279,6 +796,50 @@ public sealed class PerfAnalyzerTests
     }
 
     [Fact]
+    public async Task Perf004_FlagsPriorityBindingOncePerCompositeOnlyInsideTemplates()
+    {
+        var findings = await AnalyzeXamlAsync("""
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Grid.Resources>
+                    <DataTemplate x:Key="Row">
+                        <StackPanel>
+                            <TextBlock>
+                                <TextBlock.Text>
+                                    <PriorityBinding>
+                                        <Binding Path="Live" IsAsync="True" />
+                                        <Binding Path="Cached" />
+                                    </PriorityBinding>
+                                </TextBlock.Text>
+                            </TextBlock>
+                            <TextBlock>
+                                <TextBlock.Text>
+                                    <PriorityBinding>
+                                        <PriorityBinding.Bindings>
+                                            <Binding Path="Cached" />
+                                        </PriorityBinding.Bindings>
+                                    </PriorityBinding>
+                                </TextBlock.Text>
+                            </TextBlock>
+                            <TextBlock Text="{PriorityBinding FallbackValue=Loading}" />
+                            <TextBlock Text="{PriorityBindingExtension}" />
+                            <TextBlock Text="{PriorityBinding {Binding Live}, {Binding Cached}}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </Grid.Resources>
+                <TextBlock Text="{PriorityBinding}" />
+            </Grid>
+            """);
+
+        Assert.Equal([8, 16, 23, 24, 25], findings.Select(f => f.GetProperty("line").GetInt32()).ToArray());
+        Assert.All(findings, f =>
+        {
+            Assert.Equal("PERF004", f.GetProperty("ruleId").GetString());
+            Assert.Contains("PriorityBinding", f.GetProperty("message").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task Perf005_FlagsUncompiledBindingInsideDataTemplateAndIgnoresCompiledSyntax()
     {
         var dir = Directory.CreateTempSubdirectory("typed-xaml-perf005-");
@@ -413,6 +974,122 @@ public sealed class PerfAnalyzerTests
     }
 
     [Fact]
+    public async Task SolutionAudit_HonorsInheritedWpfDefaultsAndExplicitPageSelection()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-pages-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "Directory.Build.props"),
+                """<Project><PropertyGroup><UseWPF>true</UseWPF></PropertyGroup></Project>""");
+            var solution = Path.Combine(dir.FullName, "Pages.slnx");
+            File.WriteAllText(solution, """
+                <Solution>
+                    <Project Path="Default/Default.csproj" />
+                    <Project Path="Library/Library.csproj" />
+                    <Project Path="Explicit/Explicit.csproj" />
+                </Solution>
+                """);
+            AddProject("Default", """<ItemGroup><Page Remove="Ignored.xaml" /></ItemGroup>""");
+            AddProject("Library", "<PropertyGroup><UseWPF>false</UseWPF></PropertyGroup>");
+            AddProject("Explicit", """
+                <PropertyGroup><EnableDefaultPageItems>false</EnableDefaultPageItems></PropertyGroup>
+                <ItemGroup><Page Include="Explicit.xaml" /></ItemGroup>
+                """);
+
+            var (exitCode, stdout, stderr) = await RunToolAsync("analyze", solution, "--perf", "--json");
+            Assert.Equal(0, exitCode);
+            Assert.Equal("", stderr);
+            using var doc = JsonDocument.Parse(stdout);
+            var summary = doc.RootElement.GetProperty("summary");
+            Assert.Equal(2, summary.GetProperty("projectsScanned").GetInt32());
+            Assert.Equal(2, summary.GetProperty("xamlFilesScanned").GetInt32());
+            Assert.Equal(["Default.xaml", "Explicit.xaml"], doc.RootElement.GetProperty("findings")
+                .EnumerateArray().Select(f => Path.GetFileName(f.GetProperty("file").GetString()!)).ToArray());
+
+            void AddProject(string name, string settings)
+            {
+                var folder = dir.CreateSubdirectory(name).FullName;
+                File.WriteAllText(Path.Combine(folder, name + ".csproj"),
+                    $"""<Project Sdk="Microsoft.NET.Sdk">{settings}</Project>""");
+                foreach (var file in new[] { name + ".xaml", "Ignored.xaml" })
+                    File.WriteAllText(Path.Combine(folder, file), """<ItemsControl ItemsSource="{Binding Rows}" />""");
+            }
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task SolutionAudit_RespectsInheritedPageDefaultsExclusionsAndApplicationItems()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-excludes-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "Directory.Build.props"), """
+                <Project><PropertyGroup>
+                    <UseWPF>true</UseWPF>
+                    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+                </PropertyGroup></Project>
+                """);
+            var solution = Path.Combine(dir.FullName, "Pages.slnx");
+            File.WriteAllText(solution, """
+                <Solution>
+                    <Project Path="Explicit/Explicit.csproj" />
+                    <Project Path="Default/Default.csproj" />
+                    <Project Path="Removed/Removed.csproj" />
+                </Solution>
+                """);
+            AddProject("Explicit", """
+                <ItemGroup>
+                    <Page Include=".\Views\*.xaml" Exclude="Views\Ignore*.xaml;Views\Image.xaml" />
+                    <Page Include="Views\Image.xaml" />
+                </ItemGroup>
+                """);
+            AddProject("Default", """
+                <PropertyGroup>
+                    <EnableDefaultPageItems>true</EnableDefaultPageItems>
+                    <DefaultItemExcludes>$(DefaultItemExcludes);Views\Ignore*.xaml</DefaultItemExcludes>
+                </PropertyGroup>
+                <ItemGroup>
+                    <Page Remove=".\Views\Skip*.xaml" />
+                    <Page Remove="Views\Orders.xaml" Condition="false" />
+                    <Resource Include="Views\Image.xaml" />
+                    <Content Include="Views\Help.xaml" />
+                </ItemGroup>
+                <Target Name="Unused"><ItemGroup><Page Remove="Views\Orders.xaml" /></ItemGroup></Target>
+                """);
+            AddProject("Removed", """
+                <PropertyGroup><EnableDefaultPageItems>true</EnableDefaultPageItems></PropertyGroup>
+                <ItemGroup><Page Remove="**\*.xaml" /></ItemGroup>
+                """);
+
+            var (exitCode, stdout, stderr) = await RunToolAsync("analyze", solution, "--perf", "--json");
+            Assert.Equal(0, exitCode);
+            Assert.Equal("", stderr);
+            using var doc = JsonDocument.Parse(stdout);
+            Assert.Equal(["Default/App.xaml", "Default/Other.xaml", "Default/Views/Orders.xaml", "Explicit/App.xaml",
+                "Explicit/Views/Help.xaml", "Explicit/Views/Image.xaml", "Explicit/Views/Orders.xaml",
+                "Explicit/Views/Skip.xaml", "Removed/App.xaml"],
+                doc.RootElement.GetProperty("findings").EnumerateArray()
+                    .Select(f => Path.GetRelativePath(dir.FullName, f.GetProperty("file").GetString()!).Replace('\\', '/')).ToArray());
+
+            void AddProject(string name, string settings)
+            {
+                var folder = dir.CreateSubdirectory(name);
+                File.WriteAllText(Path.Combine(folder.FullName, name + ".csproj"),
+                    $"""<Project Sdk="Microsoft.NET.Sdk">{settings}</Project>""");
+                var views = folder.CreateSubdirectory("Views");
+                foreach (var file in new[] { "Image", "Help", "Orders", "Ignore", "Skip" })
+                    File.WriteAllText(Path.Combine(views.FullName, file + ".xaml"), """<ItemsControl ItemsSource="{Binding Rows}" />""");
+                File.WriteAllText(Path.Combine(folder.FullName, "App.xaml"),
+                    """<Application><Application.Resources><ItemsControl ItemsSource="{Binding Rows}" /></Application.Resources></Application>""");
+                File.WriteAllText(Path.Combine(folder.FullName, "Other.xaml"),
+                    """<ItemsControl ItemsSource="{Binding Rows}" />""");
+            }
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task SolutionAudit_ReportsPerFileAndProjectWideCountsInTextAndJson()
     {
         var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-sln-");
@@ -431,6 +1108,10 @@ public sealed class PerfAnalyzerTests
                   </PropertyGroup>
                 </Project>
                 """);
+
+            // A non-WPF SDK project can contain unrelated XAML. It has no default Page glob.
+            File.WriteAllText(Path.Combine(libDir.FullName, "Ignored.xaml"),
+                """<ItemsControl ItemsSource="{Binding Rows}" />""");
 
             // Ensure bin/ and obj/ XAML files are ignored.
             var objDir = appADir.CreateSubdirectory("obj");
@@ -495,7 +1176,7 @@ public sealed class PerfAnalyzerTests
             Assert.Contains("PERF001 [High  ] Unvirtualized list/grid: 1", textOut, StringComparison.Ordinal);
             Assert.Contains("PERF002 [High  ] DataTrigger inside DataTemplate: 1", textOut, StringComparison.Ordinal);
             Assert.Contains("PERF003 [Medium] DynamicResource inside DataTemplate: 1", textOut, StringComparison.Ordinal);
-            Assert.Contains("PERF004 [Medium] MultiBinding or IValueConverter inside DataTemplate: 1", textOut, StringComparison.Ordinal);
+            Assert.Contains("PERF004 [Medium] MultiBinding, PriorityBinding or IValueConverter inside DataTemplate: 1", textOut, StringComparison.Ordinal);
             Assert.Contains("PERF005 [Info  ] Uncompiled Binding inside DataTemplate: 1", textOut, StringComparison.Ordinal);
 
             // JSON report check
@@ -542,6 +1223,22 @@ public sealed class PerfAnalyzerTests
         Assert.Contains("--perf", badErr, StringComparison.Ordinal);
     }
 
+    private static async Task<JsonElement[]> AnalyzeXamlAsync(string xaml)
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-");
+        try
+        {
+            var file = Path.Combine(dir.FullName, "View.xaml");
+            File.WriteAllText(file, xaml);
+            var (exitCode, stdout, stderr) = await RunToolAsync("analyze", file, "--perf", "--json");
+            Assert.Equal(0, exitCode);
+            Assert.Equal("", stderr);
+            using var doc = JsonDocument.Parse(stdout);
+            return doc.RootElement.GetProperty("findings").EnumerateArray().Select(f => f.Clone()).ToArray();
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
     private static string WriteWpfProject(string directory, string name)
     {
         var path = Path.Combine(directory, $"{name}.csproj");
@@ -566,7 +1263,7 @@ public sealed class PerfAnalyzerTests
             CreateNoWindow = true
         };
         start.Environment["DOTNET_NOLOGO"] = "true";
-        start.ArgumentList.Add(ToolDllPath.Value);
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "TypedXaml.Wpf.Tool.dll"));
         foreach (var arg in arguments)
             start.ArgumentList.Add(arg);
 
@@ -585,32 +1282,5 @@ public sealed class PerfAnalyzerTests
             throw;
         }
         return (process.ExitCode, await stdoutTask, await stderrTask);
-    }
-
-    private static string ResolveToolDllPath()
-    {
-        var current = new DirectoryInfo(AppContext.BaseDirectory);
-        while (current is not null)
-        {
-            var toolProjectDir = Path.Combine(current.FullName, "src", "TypedXaml.Wpf.Tool");
-            if (File.Exists(Path.Combine(toolProjectDir, "TypedXaml.Wpf.Tool.csproj")))
-            {
-#if DEBUG
-                string[] configs = ["Debug", "Release"];
-#else
-                string[] configs = ["Release", "Debug"];
-#endif
-                foreach (var config in configs)
-                {
-                    var candidate = Path.Combine(toolProjectDir, "bin", config, "net8.0", "TypedXaml.Wpf.Tool.dll");
-                    if (File.Exists(candidate))
-                        return candidate;
-                }
-                throw new FileNotFoundException(
-                    $"TypedXaml.Wpf.Tool.dll was not found under {Path.Combine(toolProjectDir, "bin")}. Build TypedXaml.Wpf.Tool first.");
-            }
-            current = current.Parent;
-        }
-        throw new DirectoryNotFoundException($"Could not locate repository root from {AppContext.BaseDirectory}.");
     }
 }

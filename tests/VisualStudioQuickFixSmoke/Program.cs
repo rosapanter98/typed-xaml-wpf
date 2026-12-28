@@ -181,6 +181,7 @@ internal static partial class Program
             var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(analyzerType)!;
             var reference = new AnalyzerImageReference(ImmutableArray.Create(analyzer));
             VerifyCompletionCommitOwnership();
+            VerifyProjectChangeFilter();
             await VerifyBindingHoverAsync(Path.GetDirectoryName(args.Single())!).ConfigureAwait(false);
             await VerifyEditor36Async().ConfigureAwait(false);
             await VerifyProjectFixAsync(reference).ConfigureAwait(false);
@@ -192,6 +193,39 @@ internal static partial class Program
             Console.Error.WriteLine(error);
             return 1;
         }
+    }
+
+    private static void VerifyProjectChangeFilter()
+    {
+        var filter = new XamlProjectFilter();
+        var owner = ProjectId.CreateNewId();
+        var dependency = ProjectId.CreateNewId();
+        var other = ProjectId.CreateNewId();
+        var original = filter.Current;
+        original.Projects = ImmutableHashSet.Create(owner);
+        Require(!filter.ShouldRefresh(WorkspaceChangeKind.AdditionalDocumentChanged, owner, editWillCapture: true) &&
+            filter.ShouldRefresh(WorkspaceChangeKind.AdditionalDocumentChanged, owner) &&
+            filter.ShouldRefresh(WorkspaceChangeKind.DocumentChanged, owner, editWillCapture: true),
+            "Only an additional-file notification before the pending edit captures its solution can share the refresh.");
+        Require(!filter.ShouldRefresh(WorkspaceChangeKind.DocumentChanged, dependency),
+            "An unrelated document edit restarted diagnostics.");
+
+        Require(filter.ShouldRefresh(WorkspaceChangeKind.ProjectChanged, owner, editWillCapture: true),
+            "An updated project reference did not refresh diagnostics.");
+        var loading = filter.Current;
+        Require(filter.ShouldRefresh(WorkspaceChangeKind.AdditionalDocumentAdded, dependency),
+            "A linked page can add a new project owner.");
+        original.Projects = loading.Projects = ImmutableHashSet.Create(owner);
+        Require(filter.ShouldRefresh(WorkspaceChangeKind.DocumentChanged, dependency),
+            "An out-of-order analysis hid an edit before the new graph was available.");
+        filter.Current.Projects = ImmutableHashSet.Create(owner, dependency);
+        original.Projects = ImmutableHashSet.Create(owner);
+        Require(filter.ShouldRefresh(WorkspaceChangeKind.AdditionalDocumentChanged, dependency) &&
+            !filter.ShouldRefresh(WorkspaceChangeKind.AnalyzerConfigDocumentChanged, other),
+            "A superseded analysis replaced the latest project dependencies.");
+        filter.Reset();
+        Require(filter.ShouldRefresh(WorkspaceChangeKind.DocumentChanged, other),
+            "A renamed page kept the project filter from its previous path.");
     }
 
     private static void VerifyCompletionCommitOwnership()

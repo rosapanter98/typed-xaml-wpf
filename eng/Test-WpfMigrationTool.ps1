@@ -56,6 +56,39 @@ function Run-DotNet([string]$Step, [string[]]$Arguments, [int]$ExpectedExit = 0)
     return (Get-Content -LiteralPath $log -Raw)
 }
 
+function Test-PerformanceReport {
+    $dir = New-Item -ItemType Directory -Path (Join-Path $OutputRoot 'performance report')
+    $project = Join-Path $dir 'Lists.csproj'
+    $page = Join-Path $dir 'Lists.xaml'
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><UseWPF>true</UseWPF><TargetFramework>net8.0-windows</TargetFramework></PropertyGroup></Project>' |
+        Set-Content -LiteralPath $project
+    @'
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid.Resources>
+    <ItemsPanelTemplate x:Key="Rows"><StackPanel /></ItemsPanelTemplate>
+  </Grid.Resources>
+  <DataGrid EnableRowVirtualization="False" />
+  <Grid>
+    <Grid.Resources>
+      <ItemsPanelTemplate x:Key="Rows"><VirtualizingStackPanel /></ItemsPanelTemplate>
+    </Grid.Resources>
+    <ListBox ItemsSource="{Binding Items}" ItemsPanel="{StaticResource Rows}" />
+  </Grid>
+</Grid>
+'@ | Set-Content -LiteralPath $page
+    $original = (Get-FileHash -LiteralPath $page).Hash
+    $argsList = @('typed-xaml','analyze',$project,'--perf','--json')
+    $perf = Run-DotNet 'analyze-perf' $argsList | ConvertFrom-Json
+    $finding = $perf.findings[0]
+    if ($perf.summary.totalFindings -ne 1 -or $finding.ruleId -cne 'PERF001' -or
+        $finding.file -ne $page -or $finding.line -ne 6 -or $finding.message -notmatch 'EnableRowVirtualization') {
+        throw 'Expected one finding for disabled grid rows and none for the scoped virtualizing panel.'
+    }
+    $null = Run-DotNet 'reject-perf-apply' ($argsList + '--apply') 2
+    if ((Get-FileHash -LiteralPath $page).Hash -cne $original) { throw 'Performance analysis modified the page.' }
+}
+
 function Test-GridRulesExample([string]$Rules, [string]$Version, [string]$ConfigFile) {
     $grid = [regex]::Match($Rules, '(?s)<DataGrid\s.*?</DataGrid>')
     if (!$grid.Success) { throw 'Missing complete DataGrid example in ai-rules output.' }
@@ -549,6 +582,7 @@ try {
 
     Push-Location $workspace
     try {
+        Test-PerformanceReport
         $doctorDir = New-Item -ItemType Directory -Path (Join-Path $OutputRoot 'doctor')
         '<Project><PropertyGroup><UseWPF>true</UseWPF></PropertyGroup></Project>' |
             Set-Content -LiteralPath (Join-Path $doctorDir 'Directory.Build.props')
@@ -1478,7 +1512,7 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
 
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash; GridRulesExampleBuilt = $gridRulesVerified
-        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; ResourceInventoryReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
+        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; PerformanceReport = $true; ResourceInventoryReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
         NativeRenamePreview = $renamePreviewChecked
         NativeProjectMigration = $nativeMigrationChecked; EjectionSharedSiblingProtected = $nativeMigrationChecked
         PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; EjectionOptionalPageMembershipVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }

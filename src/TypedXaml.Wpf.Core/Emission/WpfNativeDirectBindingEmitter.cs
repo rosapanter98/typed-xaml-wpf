@@ -34,7 +34,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.AppendLine("#nullable enable");
         if (!string.IsNullOrWhiteSpace(document.ClassNamespace))
         {
-            sb.Append("namespace ").AppendLine(document.ClassNamespace);
+            sb.Append("namespace ").AppendLine(string.Join(".", document.ClassNamespace.Split('.').Select(CodeGenUtilities.EscapeIdentifier)));
             sb.AppendLine("{");
         }
         var indent = string.IsNullOrWhiteSpace(document.ClassNamespace) ? "" : "    ";
@@ -409,8 +409,21 @@ internal static partial class WpfNativeDirectBindingEmitter
             for (int i = 0; i < names.Count; i++)
                 sb.Append(indent).Append("        case ").Append(SymbolDisplay.FormatLiteral(names[i], true))
                     .Append(": return ").Append(i).AppendLine(";");
-            sb.Append(indent).AppendLine("        default: return -1;");
             sb.Append(indent).AppendLine("    }");
+            // Most notifications use nameof. Keep that switch fast, then match
+            // WPF's case-insensitive signals without allocating a normalized name.
+            sb.Append(indent).AppendLine("    switch (name.Length)");
+            sb.Append(indent).AppendLine("    {");
+            foreach (var group in names.Select((name, index) => (name, index)).GroupBy(route => route.name.Length))
+            {
+                sb.Append(indent).Append("        case ").Append(group.Key).AppendLine(":");
+                foreach (var route in group)
+                    sb.Append(indent).Append("            if (string.Equals(name, ").Append(SymbolDisplay.FormatLiteral(route.name, true))
+                        .Append(", global::System.StringComparison.OrdinalIgnoreCase)) return ").Append(route.index).AppendLine(";");
+                sb.Append(indent).AppendLine("            break;");
+            }
+            sb.Append(indent).AppendLine("    }");
+            sb.Append(indent).AppendLine("    return -1;");
             sb.Append(indent).Append('}');
         }
         sb.Append(", ").Append(handler).AppendLine(");");
@@ -830,7 +843,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     internal int Match(string? name)
                     {
                         if (string.IsNullOrEmpty(name)) return All;
-                        if (single != null) return name == single ? 0 : -1;
+                        if (single != null) return string.Equals(name, single, global::System.StringComparison.OrdinalIgnoreCase) ? 0 : -1;
                         return indexOf!(name);
                     }
 
@@ -1105,9 +1118,9 @@ internal static partial class WpfNativeDirectBindingEmitter
             .Select((entry, index) => (entry, index))
             .Where(x => !x.entry.OneTime)
             .SelectMany(x => x.entry.IsExpression
-                ? x.entry.ExpressionObservedProperties.Select(prop => (Prop: prop, Index: x.index))
+                ? x.entry.ExpressionObservedProperties.Distinct(StringComparer.OrdinalIgnoreCase).Select(prop => (Prop: prop, Index: x.index))
                 : new[] { (Prop: x.entry.Steps[0].PropertyName, Index: x.index) })
-            .GroupBy(x => x.Prop, StringComparer.Ordinal).ToArray();
+            .GroupBy(x => x.Prop, StringComparer.OrdinalIgnoreCase).ToArray();
         var hasAnyTwoWay = entries.Any(e => e.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None);
 
         var elementFields = new Dictionary<string, (string FieldName, string TypeName)>(StringComparer.Ordinal);

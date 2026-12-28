@@ -34,6 +34,7 @@ internal static partial class Program
                 public decimal Amount { get; set; }
                 /// <summary>True when the loan is overdue.</summary>
                 public bool IsOverdue { get; set; }
+                public bool IsArchived { get; set; }
                 public DirectGridRow Owner => this;
                 public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
             }
@@ -61,11 +62,12 @@ internal static partial class Program
         solution = solution.WithDocumentText(sourceId, SourceText.From(ModelSource + Environment.NewLine + Editor36ExtraSource));
 
         Project MakeProject(bool implicitExtensions = false, bool implicitProperties = false,
-            bool directBindings = false, bool report = false, string itemGroup = "WxsgNativePage")
+            bool directBindings = false, bool report = false, string itemGroup = "WxsgNativePage", bool editor36 = true)
         {
             var cfg = CreateConfig(path, itemGroup: itemGroup, implicitProperties: implicitProperties,
                 implicitExtensions: implicitExtensions, grid35: true).Replace("is_global = true", $"""
                 is_global = true
+                {(editor36 ? "build_property._TypedXamlSupportsEditor36 = true" : "")}
                 build_property.TypedXamlDirectBindings = {directBindings}
                 build_property.TypedXamlDirectBindingsReport = {report}
                 """);
@@ -75,12 +77,21 @@ internal static partial class Program
         // 1. Trigger checks for {tx:Loc} / {Loc} and 3.6 syntax elements/attributes.
         Require(XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc ", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc Key=", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc Key = '", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc Key=&quot;", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc &#x27;", typedCharacter: true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc Key=&amp;", typedCharacter: true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc Key=&quot;Name&quot;", typedCharacter: true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc WrongKey=", typedCharacter: true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{}{tx:Loc ", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{Loc ", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{Loc Key='", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.InTypedAttribute("Button Content=\"{tx:Loc Sav", typedCharacter: false),
             "Expected {tx:Loc}/{Loc} completion triggers.");
 
         Require(XamlBindingMemberCompletionProvider.TryGetTrigger("tx:", typedCharacter: true, out var elemAttr) && elemAttr &&
+            XamlBindingMemberCompletionProvider.TryGetTrigger("ui.local:", typedCharacter: true, out elemAttr) && elemAttr &&
+            !XamlBindingMemberCompletionProvider.TryGetTrigger("UserControl xmlns:", typedCharacter: true, out _) &&
             XamlBindingMemberCompletionProvider.TryGetTrigger("tx:Ma", typedCharacter: false, out elemAttr) && elemAttr &&
             !XamlBindingMemberCompletionProvider.TryGetTrigger("tx:Ma", typedCharacter: true, out _) &&
             XamlBindingMemberCompletionProvider.TryGetTrigger("UserControl tx:", typedCharacter: true, out elemAttr) && elemAttr &&
@@ -91,6 +102,7 @@ internal static partial class Program
         // 2. {tx:Loc} and {Loc} completions
         var explicitProject = MakeProject(implicitExtensions: false);
         var compactProject = MakeProject(implicitExtensions: true, implicitProperties: true);
+        var previousProject = MakeProject(implicitExtensions: true, implicitProperties: true, directBindings: true, editor36: false);
 
         const string locPageTemplate = """
             <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -120,10 +132,16 @@ internal static partial class Program
             new[] { "CancelButton", "CancelToolTip" }, "SaveButton").ConfigureAwait(false);
         await CheckLocCompletion(explicitProject, """<Button Content="{tx:Loc Sav|" />""",
             new[] { "SaveButton" }, "CancelButton").ConfigureAwait(false);
+        await CheckLocCompletion(explicitProject, """<Button Content="{tx:Loc Key='Sav|" />""",
+            new[] { "SaveButton" }, "CancelButton").ConfigureAwait(false);
+        await CheckLocCompletion(explicitProject, """<Button Content="{tx:Loc Key=&quot;S&#97;v|&quot;}" />""",
+            new[] { "SaveButton" }, "CancelButton").ConfigureAwait(false);
         await CheckLocCompletion(compactProject, """<Button Content="{Loc Can|}" />""",
             new[] { "CancelButton", "CancelToolTip" }, "SaveButton").ConfigureAwait(false);
         await CheckLocCompletion(explicitProject, """<Button Content="{Loc Can|}" />""",
             Array.Empty<string>(), "CancelButton").ConfigureAwait(false);
+        await CheckLocCompletion(previousProject, """<Button Content="{tx:Loc Sav|}" />""",
+            Array.Empty<string>(), "SaveButton").ConfigureAwait(false);
 
         // 3. {tx:Loc} / {Loc} Quick Info hover & Go to Definition
         var locHoverPage = locPageTemplate.Replace("BODY",
@@ -159,6 +177,11 @@ internal static partial class Program
             path, locHoverPage, new TextSpan(saveKeyPos + 1, 0), token).ConfigureAwait(false);
         Require(locDef is not null && locDef.Text.ToString(locDef.Span) == "SaveButton",
             "Go to Definition on {tx:Loc SaveButton} should navigate to AppStrings.SaveButton.");
+        Require(await XamlBindingNavigation.FindDefinitionAsync(new[] { previousProject }, new[] { owner },
+            path, locHoverPage, new TextSpan(saveKeyPos + 1, 0), token).ConfigureAwait(false) is null &&
+            await XamlPropertyQuickInfoProvider.FindAsync(new[] { previousProject }, new[] { owner },
+                path, locHoverPage, saveKeyPos + 2, token).ConfigureAwait(false) is null,
+            "A project missing the 3.6 capability must not get localization navigation or Quick Info.");
 
         // 4. TX0243 Quick Fix for unknown {tx:Loc} / {Loc} keys
         var locTypoPage = locPageTemplate.Replace("BODY", """<Button Content="{tx:Loc SaveButon}" />""");
@@ -183,6 +206,16 @@ internal static partial class Program
         var ambigFix = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { explicitProject }, new[] { owner },
             path, ambiguousLocPage, new TextSpan(ambiguousLocPage.IndexOf("Cest", StringComparison.Ordinal), 0), token).ConfigureAwait(false);
         Require(ambigFix is null, "Tied TX0243 key typo must not offer an ambiguous quick fix.");
+        Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(previousProject, path, locTypoPage,
+            new TextSpan(typoOffset + 2, 0), token).ConfigureAwait(false) is null,
+            "A project missing the 3.6 capability must not get a TX0243 quick fix.");
+        var missingPrefix = locTypoPage.Replace("xmlns:tx=\"urn:typed-xaml\"", "");
+        var missingAt = new TextSpan(missingPrefix.IndexOf("SaveButon", StringComparison.Ordinal), 0);
+        Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(explicitProject, path, missingPrefix,
+                    missingAt, token).ConfigureAwait(false) is { ImportsTypedNamespace: true } &&
+                await XamlBindingQuickFixProvider.FindProjectFixAsync(previousProject, path, missingPrefix,
+                    missingAt, token).ConfigureAwait(false) is null,
+            "Only a 3.6 compiler supports importing a namespace for tx:Loc.");
 
         // 5. 3.6 XAML syntax completions (tx:Match, tx:Case, tx:Default, tx:ThemeGroup, tx:LocSource)
         async Task CheckSyntaxCompletion(Project proj, string xamlWithPipe, string[] expected, params string[] excluded)
@@ -198,6 +231,8 @@ internal static partial class Program
         await CheckSyntaxCompletion(explicitProject,
             locPageTemplate.Replace("BODY", "<Grid><tx:|</Grid>"),
             new[] { "Match", "Switch", "If", "For", "Await" }, "Case", "Default").ConfigureAwait(false);
+        await CheckSyntaxCompletion(previousProject, locPageTemplate.Replace("BODY", "<Grid><tx:|</Grid>"),
+            Array.Empty<string>(), "Match", "LocSource").ConfigureAwait(false);
         await CheckSyntaxCompletion(explicitProject,
             locPageTemplate.Replace("BODY", """<tx:Match Value="{tx:Bind Selected}"><tx:|</tx:Match>"""),
             new[] { "When", "Default" }, "Case").ConfigureAwait(false);
@@ -264,8 +299,12 @@ internal static partial class Program
 
         await CheckSyntaxHover(explicitProject, syntaxHoverPage, "tx:LocSource", "QuickFixFixture.AppStrings (5 keys)").ConfigureAwait(false);
         await CheckSyntaxHover(explicitProject, syntaxHoverPage, "tx:Match", "runtime type").ConfigureAwait(false);
+        await CheckSyntaxHover(explicitProject, syntaxHoverPage, "tx:Switch", "tx:Case").ConfigureAwait(false);
         await CheckSyntaxHover(explicitProject, syntaxHoverPage, "tx:Case", "tx:Switch").ConfigureAwait(false);
         await CheckSyntaxHover(explicitProject, syntaxHoverPage, "tx:Default", "tx:Match").ConfigureAwait(false);
+        Require(await XamlPropertyQuickInfoProvider.FindAsync(new[] { previousProject }, new[] { owner },
+            path, syntaxHoverPage, syntaxHoverPage.IndexOf("tx:Match", StringComparison.Ordinal) + 3, token)
+            .ConfigureAwait(false) is null, "A project missing the 3.6 capability must not get tx:Match Quick Info.");
 
         var themeDict = """
             <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -303,6 +342,22 @@ internal static partial class Program
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
+                    <ItemsControl ItemsSource="{Bind Items}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type local:DirectGridRow}">
+                                <TextBlock x:Name="StatusText" />
+                                <DataTemplate.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{tx:Bind Path=IsOverdue}" Value="True" />
+                                            <Condition Binding="{Bind IsArchived}" Value="False" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="StatusText" Property="Foreground" Value="Red" />
+                                    </MultiDataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                     <DataGrid ItemsSource="{Bind Items}">
                         <Column Bind="Title" />
                         <Column Bind="Amount" Format="N2" />
@@ -347,6 +402,20 @@ internal static partial class Program
             !ts.Content.Contains("Direct binding"),
             "Disabled direct bindings must not show DataTrigger badge. " + triggerStock?.Content);
 
+        foreach (var operand in new[] { "Path=IsOverdue", "IsArchived" })
+        {
+            var offset = direct36Page.IndexOf(operand, StringComparison.Ordinal) + operand.Length - 1;
+            var info = await XamlPropertyQuickInfoProvider.FindAsync(new[] { directReportProject }, new[] { owner },
+                path, direct36Page, offset, token).ConfigureAwait(false);
+            Require(info is { } condition && condition.Content.Contains("[direct-data-trigger]") &&
+                condition.Content.Contains("Foreground") && condition.Content.Contains("DirectGridRow."),
+                "Direct MultiDataTrigger condition must preserve property hover and target. " + info?.Content);
+            var definition = await XamlBindingNavigation.FindDefinitionAsync(new[] { directReportProject }, new[] { owner },
+                path, direct36Page, new TextSpan(offset, 0), token).ConfigureAwait(false);
+            Require(definition is not null && definition.Text.ToString(definition.Span) == operand.Split('=').Last(),
+                "MultiDataTrigger conditions must navigate to the corresponding source property.");
+        }
+
         var directColPos = direct36Page.IndexOf("Bind=\"Title\"", StringComparison.Ordinal) + "Bind=\"".Length;
         var colBadge = await XamlPropertyQuickInfoProvider.FindAsync(new[] { directBadgeProject }, new[] { owner },
             path, direct36Page, directColPos + 1, token).ConfigureAwait(false);
@@ -368,8 +437,21 @@ internal static partial class Program
         var dottedColBadge = await XamlPropertyQuickInfoProvider.FindAsync(new[] { directBadgeProject }, new[] { owner },
             path, direct36Page, dottedColPos + 1, token).ConfigureAwait(false);
         Require(dottedColBadge is { } dcb &&
-            !dcb.Content.Contains("Direct binding (DataGrid column)") &&
-            dcb.Content.Contains("WPF binding:"),
-            "Dotted DataGrid column must not show Direct binding (DataGrid column). " + dottedColBadge?.Content);
+            dcb.Content.Contains("Direct binding (DataGrid column)") &&
+            dcb.Content.Contains("Display name of the row."),
+            "Observable dotted column must show the leaf property and direct badge. " + dottedColBadge?.Content);
+        var dottedOwner = await XamlPropertyQuickInfoProvider.FindAsync(new[] { directReportProject }, new[] { owner },
+            path, direct36Page, dottedColPos - 3, token).ConfigureAwait(false);
+        Require(dottedOwner is { } ownerInfo && ownerInfo.Content.Contains("DirectGridRow.Owner") &&
+            ownerInfo.Content.Contains("[direct-column]") && ownerInfo.Content.Contains("Owner.Title"),
+            "Observable dotted paths should report the complete path even on their first member. " + dottedOwner?.Content);
+        foreach (var offset in new[] { overduePos + 1, directColPos + 1, dottedColPos + 1 })
+        {
+            var oldHover = await XamlPropertyQuickInfoProvider.FindAsync(new[] { previousProject }, new[] { owner },
+                path, direct36Page, offset, token).ConfigureAwait(false);
+            Require(oldHover is { } old && old.Content.Contains("DirectGridRow.") &&
+                !old.Content.Contains("Direct binding") && old.Content.Contains("WPF binding:"),
+                "Pre-3.6 projects should retain source navigation and WPF fallback badges. " + oldHover?.Content);
+        }
     }
 }

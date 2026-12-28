@@ -69,7 +69,7 @@ internal static class WpfTypeObjectBinder
         return Value(node, context, "typeof(" + type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ")");
     }
 
-    private static bool HasOpenTypeParameters(ITypeSymbol type)
+    internal static bool HasOpenTypeParameters(ITypeSymbol type)
     {
         for (var current = type as INamedTypeSymbol; current is not null; current = current.ContainingType)
         {

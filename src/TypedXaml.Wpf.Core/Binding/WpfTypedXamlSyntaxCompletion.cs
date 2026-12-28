@@ -18,7 +18,7 @@ internal static class WpfTypedXamlSyntaxCompletion
     private sealed class OpenElement
     {
         internal OpenElement(string? prefix, string localName, string? xmlNamespace,
-            Dictionary<string, string> namespaces)
+            IReadOnlyDictionary<string, string> namespaces)
         {
             Prefix = prefix;
             LocalName = localName;
@@ -29,14 +29,28 @@ internal static class WpfTypedXamlSyntaxCompletion
         internal string? Prefix { get; }
         internal string LocalName { get; }
         internal string? XmlNamespace { get; }
-        internal Dictionary<string, string> Namespaces { get; }
-        internal HashSet<string> DirectTypedChildren { get; } = new(StringComparer.Ordinal);
+        internal IReadOnlyDictionary<string, string> Namespaces { get; }
+        private HashSet<string>? typedChildren;
         internal bool IsTyped => XmlNamespace is not null && WpfXmlNamespaces.IsTypedXaml(XmlNamespace);
+        internal bool IsWpf => XmlNamespace == WpfXmlNamespaces.Presentation;
+        internal bool HasUniqueBranches =>
+            IsTyped && LocalName is "Match" or "Switch" or "Match.Cases" or "If" or "For" or "Await" ||
+            IsWpf && LocalName == "ContentControl";
+        internal bool AfterDefault { get; private set; }
+        internal bool BeforeCase { get; private set; }
+        internal bool HasChild(string name) => typedChildren?.Contains(name) == true;
+
+        internal void RecordChild(string name, bool preceding)
+        {
+            if (!HasUniqueBranches) return;
+            (typedChildren ??= new(StringComparer.Ordinal)).Add(name);
+            AfterDefault |= preceding && name == "Default";
+            BeforeCase |= !preceding && name == "Case";
+        }
     }
 
     private sealed class TagInfo
     {
-        internal int TagStart { get; set; }
         internal bool IsClosing { get; set; }
         internal int NameStart { get; set; }
         internal int NameEnd { get; set; }
@@ -56,10 +70,10 @@ internal static class WpfTypedXamlSyntaxCompletion
     {
         cancellationToken.ThrowIfCancellationRequested();
         var text = input.Text;
-        if (caret < 0 || caret > text.Length) return null;
+        if (!MayBeSyntaxCompletion(text, caret)) return null;
 
         var globalPrefixes = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes;
-        var (stack, currentTag) = ScanToOffset(text, caret, globalPrefixes, inclusiveEnd: true);
+        var (stack, currentTag) = ScanToOffset(text, caret, globalPrefixes, inclusiveEnd: true, cancellationToken);
         if (currentTag is null || currentTag.IsClosing) return null;
 
         var namespaces = MergeNamespaces(globalPrefixes, stack, currentTag.Namespaces);
@@ -72,7 +86,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         if (caret >= currentTag.NameStart && caret <= currentTag.NameEnd)
         {
             var colon = text.IndexOf(':', currentTag.NameStart, currentTag.NameEnd - currentTag.NameStart);
-            if (colon <= currentTag.NameStart || caret <= colon) return null;
+            if (colon <= currentTag.NameStart || caret <= colon || currentTag.LocalName.Contains(":")) return null;
             var xmlPrefix = text.Substring(currentTag.NameStart, colon - currentTag.NameStart);
             if (!IsTypedPrefix(xmlPrefix)) return null;
 
@@ -80,7 +94,7 @@ internal static class WpfTypedXamlSyntaxCompletion
             var localEnd = currentTag.NameEnd;
             var filter = text.Substring(localStart, caret - localStart);
             var parent = stack.Count > 0 ? stack[stack.Count - 1] : null;
-            var candidates = GetElementCandidates(parent, stack.Count >= 2 ? stack[stack.Count - 2] : null);
+            var candidates = GetElementCandidates(parent, stack.Count >= 2 ? stack[stack.Count - 2] : null, namespaceOnly);
             var matches = candidates
                 .Where(name => name.StartsWith(filter, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.Ordinal)
@@ -98,10 +112,9 @@ internal static class WpfTypedXamlSyntaxCompletion
         foreach (var attr in currentTag.Attributes)
         {
             if (attr.NameStart <= caret && caret <= attr.NameEnd) continue;
-            var key = attr.Prefix is null ? attr.LocalName : attr.Prefix + ":" + attr.LocalName;
-            existingAttrs.Add(key);
-            if (IsTypedPrefix(attr.Prefix))
-                existingAttrs.Add("tx:" + attr.LocalName);
+            // A project may use a different alias for Typed XAML and bind "tx" to another URI.
+            if (attrPrefix is null ? attr.Prefix is null : IsTypedPrefix(attr.Prefix))
+                existingAttrs.Add(attr.LocalName);
         }
 
         // Case 2: Prefixed root directives (tx:ThemeGroup, tx:LocSource).
@@ -109,10 +122,9 @@ internal static class WpfTypedXamlSyntaxCompletion
         {
             if (!IsTypedPrefix(attrPrefix) || stack.Count != 0) return null;
             var rootAttrs = new List<string>();
-            if (!existingAttrs.Contains("tx:LocSource"))
+            if (!existingAttrs.Contains("LocSource"))
                 rootAttrs.Add("LocSource");
-            if ((namespaceOnly || string.Equals(currentTag.LocalName, "ResourceDictionary", StringComparison.Ordinal)) &&
-                !existingAttrs.Contains("tx:ThemeGroup"))
+            if (IsResourceDictionary(currentTag, namespaces) && !existingAttrs.Contains("ThemeGroup"))
                 rootAttrs.Add("ThemeGroup");
 
             var rootMatches = rootAttrs
@@ -123,14 +135,13 @@ internal static class WpfTypedXamlSyntaxCompletion
         }
 
         // Case 3: Unprefixed attributes on Typed XAML control-flow elements (tx:Match, tx:When in tx:Match, tx:Case, tx:Default, tx:Switch).
-        if (!IsTypedPrefix(currentTag.Prefix)) return null;
-        var parentElement = stack.Count > 0 ? stack[stack.Count - 1] : null;
+        if (!IsTypedPrefix(currentTag.Prefix) || stack.Count == 0) return null;
+        var parentElement = stack[stack.Count - 1];
         IEnumerable<string>? elementAttrs = currentTag.LocalName switch
         {
-            "Match" => new[] { "Value" },
-            "Switch" => new[] { "Value" },
-            "When" when parentElement is { IsTyped: true, LocalName: "Match" } => new[] { "Type" },
-            "Case" when parentElement is { IsTyped: true, LocalName: "Switch" } => new[] { "Is" },
+            "Match" or "Switch" when !namespaceOnly => new[] { "Value" },
+            "When" when !namespaceOnly && parentElement is { IsTyped: true, LocalName: "Match" } => new[] { "Type" },
+            "Case" when !namespaceOnly && parentElement is { IsTyped: true, LocalName: "Switch" } => new[] { "Is" },
             "Case" when parentElement is { IsTyped: true, LocalName: "Match.Cases" } => new[] { "When", "Template" },
             "Default" when parentElement is { IsTyped: true, LocalName: "Match.Cases" } => new[] { "Template" },
             _ => null
@@ -144,6 +155,23 @@ internal static class WpfTypedXamlSyntaxCompletion
         return attrMatches.IsEmpty ? null : new WpfBindingMemberCompletion(TextSpan.FromBounds(localAttrStart, localAttrEnd), attrMatches);
     }
 
+    // Avoid walking the entire XAML buffer for ordinary property-name completion.
+    internal static bool MayBeSyntaxCompletion(string text, int caret)
+    {
+        if (caret <= 0 || caret > text.Length) return false;
+        var start = caret;
+        while (start > 0 && IsXmlNameChar(text[start - 1])) start--;
+        if (text.IndexOf(':', start, caret - start) >= 0) return true;
+        if (start == 0 || !char.IsWhiteSpace(text[start - 1])) return false;
+        var lt = text.LastIndexOf('<', start - 1);
+        if (lt < 0) return false;
+        var end = lt + 1;
+        while (end < start && IsXmlNameChar(text[end])) end++;
+        var colon = text.IndexOf(':', lt + 1, end - lt - 1);
+        return colon > lt + 1 && text.Substring(colon + 1, end - colon - 1) is
+            "Match" or "Switch" or "When" or "Case" or "Default";
+    }
+
     internal static (TextSpan Span, string Content)? TryHover(
         XamlFileInput input,
         Compilation compilation,
@@ -153,10 +181,14 @@ internal static class WpfTypedXamlSyntaxCompletion
     {
         cancellationToken.ThrowIfCancellationRequested();
         var text = input.Text;
-        if (position < 0 || position >= text.Length) return null;
+        if (position < 0 || position >= text.Length || !IsXmlNameChar(text[position])) return null;
+        var tagStart = text.LastIndexOf('<', position) + 1;
+        if (tagStart == 0 || !MayBeSyntaxHover(text.Substring(tagStart, Math.Min(text.Length - tagStart,
+                position - tagStart + 128)), position - tagStart))
+            return null;
 
         var globalPrefixes = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes;
-        var (stack, currentTag) = ScanToOffset(text, position, globalPrefixes, inclusiveEnd: false);
+        var (stack, currentTag) = ScanToOffset(text, position, globalPrefixes, inclusiveEnd: false, cancellationToken);
         if (currentTag is null) return null;
 
         var namespaces = MergeNamespaces(globalPrefixes, stack, currentTag.Namespaces);
@@ -194,8 +226,7 @@ internal static class WpfTypedXamlSyntaxCompletion
             // Root directives: tx:ThemeGroup, tx:LocSource
             if (IsTypedPrefix(attr.Prefix) && stack.Count == 0)
             {
-                if (attr.LocalName == "ThemeGroup" &&
-                    string.Equals(currentTag.LocalName, "ResourceDictionary", StringComparison.Ordinal))
+                if (attr.LocalName == "ThemeGroup" && IsResourceDictionary(currentTag, namespaces))
                 {
                     var groupName = attr.Value?.Trim();
                     var detail = "tx:ThemeGroup" + Environment.NewLine +
@@ -221,6 +252,8 @@ internal static class WpfTypedXamlSyntaxCompletion
                 {
                     ("Match", "Value") => "tx:Match.Value" + Environment.NewLine +
                         "Typed binding whose runtime value type is matched against tx:When branches.",
+                    ("Switch", "Value") => "tx:Switch.Value" + Environment.NewLine +
+                        "Typed binding whose value is compared with each tx:Case Is attribute.",
                     ("When", "Type") when parent is { IsTyped: true, LocalName: "Match" } => "tx:When.Type" + Environment.NewLine +
                         "CLR type to match against tx:Match Value. Narrows DataContext inside this branch.",
                     ("Case", "Is") when parent is { IsTyped: true, LocalName: "Switch" } => "tx:Case.Is" + Environment.NewLine +
@@ -245,7 +278,7 @@ internal static class WpfTypedXamlSyntaxCompletion
     /// <summary>Fast syntactic check for Quick Info to avoid semantic work on ordinary WPF tags.</summary>
     internal static bool MayBeSyntaxHover(string tagText, int relativePosition)
     {
-        if (relativePosition < 0 || relativePosition >= tagText.Length) return false;
+        if (relativePosition < 0 || relativePosition >= tagText.Length || !IsXmlNameChar(tagText[relativePosition])) return false;
         var start = relativePosition;
         var end = relativePosition + 1;
         while (start > 0 && IsXmlNameChar(tagText[start - 1])) start--;
@@ -258,7 +291,7 @@ internal static class WpfTypedXamlSyntaxCompletion
 
         // Element name right after '<' or '</'
         if (start == 0 || (start == 1 && tagText[0] == '/'))
-            return colon > 0 && local is "Match" or "Match.Cases" or "When" or "Case" or "Default";
+            return colon > 0 && local is "Match" or "Match.Cases" or "Switch" or "When" or "Case" or "Default";
 
         // Attribute name followed by '='
         if (!char.IsWhiteSpace(tagText[start - 1])) return false;
@@ -275,7 +308,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         var tagColon = tagText.IndexOf(':', 0, tagEnd);
         if (tagColon <= 0) return false;
         var tagLocal = tagText.Substring(tagColon + 1, tagEnd - tagColon - 1);
-        return (tagLocal, local) is ("Match", "Value") or ("When", "Type") or
+        return (tagLocal, local) is ("Match" or "Switch", "Value") or ("When", "Type") or
             ("Case", "Is" or "When" or "Template") or ("Default", "Template");
     }
 
@@ -298,71 +331,86 @@ internal static class WpfTypedXamlSyntaxCompletion
     private static string? DescribeElement(string localName, OpenElement? parent) => localName switch
     {
         "Match" => "Dispatches on the runtime type of Value across tx:When Type=\"...\" branches and an optional tx:Default fallback, narrowing DataContext inside each branch.",
-        "Match.Cases" => "Selects a ContentTemplate on a ContentControl using predicate tx:Case branches and an optional tx:Default fallback.",
+        "Switch" => DescribeMember("Switch"),
+        "Match.Cases" when parent is { IsWpf: true, LocalName: "ContentControl" } => DescribeMember("Match.Cases"),
         "When" when parent is { IsTyped: true, LocalName: "Match" } =>
             "Type-match branch inside tx:Match. Renders its child when Value matches Type, narrowing DataContext to that type.",
         "Case" when parent is { IsTyped: true, LocalName: "Switch" } =>
             "Value branch inside tx:Switch. Renders its child when Value equals Is.",
         "Case" when parent is { IsTyped: true, LocalName: "Match.Cases" } =>
             "Predicate branch inside tx:Match.Cases. Applies Template when the Boolean When expression is true.",
-        "Case" => "Branch inside tx:Switch (Is=\"...\") or tx:Match.Cases (When=\"...\" Template=\"...\").",
         "Default" when parent is { IsTyped: true, LocalName: "Match" } =>
             "Fallback branch inside tx:Match rendered when no tx:When branch matches the runtime type.",
         "Default" when parent is { IsTyped: true, LocalName: "Switch" } =>
             "Fallback branch inside tx:Switch rendered when no tx:Case branch matches Value.",
         "Default" when parent is { IsTyped: true, LocalName: "Match.Cases" } =>
             "Fallback branch inside tx:Match.Cases used when no tx:Case predicate matches.",
-        "Default" => "Fallback branch inside tx:Match, tx:Switch, or tx:Match.Cases when no branch matches.",
         _ => null
     };
 
-    private static IEnumerable<string> GetElementCandidates(OpenElement? parent, OpenElement? grandParent)
+    private static bool IsResourceDictionary(TagInfo tag, IReadOnlyDictionary<string, string> namespaces) =>
+        tag.LocalName == "ResourceDictionary" && namespaces.TryGetValue(tag.Prefix ?? "", out var ns) &&
+        ns == WpfXmlNamespaces.Presentation;
+
+    private static IEnumerable<string> GetElementCandidates(OpenElement? parent, OpenElement? grandParent, bool namespaceOnly)
     {
         if (parent is null) return Array.Empty<string>();
         if (parent.IsTyped)
         {
             switch (parent.LocalName)
             {
-                case "Match":
-                    return parent.DirectTypedChildren.Contains("Default")
+                case "Match" when !namespaceOnly:
+                    return parent.HasChild("Default")
                         ? new[] { "When" }
                         : new[] { "When", "Default" };
-                case "Switch":
+                case "Match.Cases" when grandParent is not { IsWpf: true, LocalName: "ContentControl" } ||
+                    parent.AfterDefault:
+                    return Array.Empty<string>();
+                case "Match.Cases" when parent.BeforeCase:
+                    return new[] { "Case" };
                 case "Match.Cases":
-                    return parent.DirectTypedChildren.Contains("Default")
+                case "Switch" when !namespaceOnly:
+                    return parent.HasChild("Default")
                         ? new[] { "Case" }
                         : new[] { "Case", "Default" };
-                case "If":
-                    return parent.DirectTypedChildren.Contains("Else")
+                case "If" when !namespaceOnly:
+                    return parent.HasChild("Else")
                         ? new[] { "Await", "For", "If", "Match", "Switch" }
                         : new[] { "Await", "Else", "For", "If", "Match", "Switch" };
-                case "For":
-                    return parent.DirectTypedChildren.Contains("Empty")
+                case "For" when !namespaceOnly:
+                    return parent.HasChild("Empty")
                         ? new[] { "Await", "For", "If", "Match", "Switch" }
                         : new[] { "Await", "Empty", "For", "If", "Match", "Switch" };
-                case "Await":
+                case "Await" when !namespaceOnly:
                     return new[] { "Error", "Loaded", "Loading" }
-                        .Where(name => !parent.DirectTypedChildren.Contains(name));
+                        .Where(name => !parent.HasChild(name));
                 case "Style":
                     return new[] { "When" };
                 case "Template":
-                    return new[] { "Await", "For", "If", "Match", "Switch", "When" };
+                    return namespaceOnly ? new[] { "When" } : new[] { "Await", "For", "If", "Match", "Switch", "When" };
                 case "When" when grandParent is { IsTyped: true, LocalName: "Template" }:
                     return new[] { "Set" };
+                case "Set":
+                case "When" when grandParent is { IsTyped: true, LocalName: "Style" }:
+                case "Case" or "Default" when grandParent is { IsTyped: true, LocalName: "Match.Cases" }:
+                    return Array.Empty<string>();
             }
         }
 
-        if (parent.LocalName == "ResourceDictionary" ||
+        if (parent is { IsWpf: true, LocalName: "ResourceDictionary" } ||
             parent.LocalName.EndsWith(".Resources", StringComparison.Ordinal))
             return new[] { "Style", "Template" };
 
-        if (parent.LocalName is "DataGrid" or "DataGrid.Columns")
+        if (parent is { IsWpf: true, LocalName: "DataGrid" or "DataGrid.Columns" })
             return new[] { "Column" };
 
-        if (parent.LocalName == "ContentControl")
-            return new[] { "Await", "For", "If", "Match", "Match.Cases", "Switch" };
+        if (parent is { IsWpf: true, LocalName: "ContentControl" })
+        {
+            if (parent.HasChild("Match.Cases")) return Array.Empty<string>();
+            return namespaceOnly ? new[] { "Match.Cases" } : new[] { "Await", "For", "If", "Match", "Match.Cases", "Switch" };
+        }
 
-        return new[] { "Await", "For", "If", "Match", "Switch" };
+        return namespaceOnly ? Array.Empty<string>() : new[] { "Await", "For", "If", "Match", "Switch" };
     }
 
     private static bool TryDescribeLocSource(
@@ -386,7 +434,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         if (WpfNativeLocalization.TryResolveSourceType(xml.Root, context) is not { } sourceType)
             return false;
 
-        var keyCount = WpfNativeLocalization.EnumeratePublicStaticStringProperties(sourceType).Count();
+        var keyCount = WpfNativeLocalization.EnumeratePublicStaticStringProperties(sourceType, compilation).Count();
         summary = $"Resolved source: {sourceType.ToDisplayString()} ({keyCount} {(keyCount == 1 ? "key" : "keys")}).";
         return true;
     }
@@ -425,11 +473,14 @@ internal static class WpfTypedXamlSyntaxCompletion
         while (start > tag.NameEnd && IsXmlNameChar(text[start - 1])) start--;
         while (end < text.Length && IsXmlNameChar(text[end])) end++;
         if (start == tag.NameEnd || !char.IsWhiteSpace(text[start - 1])) return false;
+        var previous = start - 1;
+        while (previous > tag.NameEnd && char.IsWhiteSpace(text[previous])) previous--;
+        if (text[previous] == '=') return false;
 
         var colon = text.IndexOf(':', start, end - start);
         if (colon >= 0)
         {
-            if (colon == start || caret <= colon) return false;
+            if (colon == start || caret <= colon || text.IndexOf(':', colon + 1, end - colon - 1) >= 0) return false;
             prefix = text.Substring(start, colon - start);
             localStart = colon + 1;
             localEnd = end;
@@ -445,45 +496,50 @@ internal static class WpfTypedXamlSyntaxCompletion
         string text,
         int targetOffset,
         IReadOnlyDictionary<string, string> globalPrefixes,
-        bool inclusiveEnd)
+        bool inclusiveEnd,
+        CancellationToken cancellationToken)
     {
         var stack = new List<OpenElement>();
+        TagInfo? selectedTag = null;
+        List<OpenElement>? ancestors = null;
         var i = 0;
         var len = text.Length;
+        var activeStart = targetOffset > 0 ? text.LastIndexOf('<', targetOffset - 1) : 0;
         while (i < len)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var lt = text.IndexOf('<', i);
-            if (lt < 0 || lt > targetOffset)
-                return (stack, null);
+            if (lt < 0 || selectedTag is null && lt > targetOffset)
+                break;
 
             if (lt + 3 < len && text[lt + 1] == '!' && text[lt + 2] == '-' && text[lt + 3] == '-')
             {
                 var closeComment = text.IndexOf("-->", lt + 4, StringComparison.Ordinal);
-                if (closeComment < 0) return (stack, null);
+                if (closeComment < 0) break;
                 i = closeComment + 3;
-                if (targetOffset < i) return (stack, null);
+                if (selectedTag is null && targetOffset < i) break;
                 continue;
             }
 
             if (lt + 1 < len && text[lt + 1] == '?')
             {
                 var closePi = text.IndexOf("?>", lt + 2, StringComparison.Ordinal);
-                if (closePi < 0) return (stack, null);
+                if (closePi < 0) break;
                 i = closePi + 2;
-                if (targetOffset < i) return (stack, null);
+                if (selectedTag is null && targetOffset < i) break;
                 continue;
             }
 
             if (lt + 8 < len && string.CompareOrdinal(text, lt, "<![CDATA[", 0, 9) == 0)
             {
                 var closeCdata = text.IndexOf("]]>", lt + 9, StringComparison.Ordinal);
-                if (closeCdata < 0) return (stack, null);
+                if (closeCdata < 0) break;
                 i = closeCdata + 3;
-                if (targetOffset < i) return (stack, null);
+                if (selectedTag is null && targetOffset < i) break;
                 continue;
             }
 
-            var tag = ParseTag(text, lt, out var tagEnd, out var selfClosing);
+            var tag = ParseTag(text, lt, lt == activeStart, out var tagEnd, out var selfClosing);
             if (tag is null)
             {
                 i = lt + 1;
@@ -492,8 +548,17 @@ internal static class WpfTypedXamlSyntaxCompletion
 
             // If targetOffset falls inside this tag (before its '>' or before the next '<' for an incomplete tag)
             var endedAtNextTag = tagEnd < len && text[tagEnd] == '<';
-            if (targetOffset >= lt && (endedAtNextTag ? (inclusiveEnd ? targetOffset <= tagEnd : targetOffset < tagEnd) : targetOffset <= tagEnd))
-                return (stack, tag);
+            if (selectedTag is null && (targetOffset < tagEnd || targetOffset == tagEnd && (!endedAtNextTag || inclusiveEnd)))
+            {
+                if (!inclusiveEnd || tag.IsClosing || targetOffset > tag.NameEnd ||
+                    stack.Count == 0 || !stack[stack.Count - 1].HasUniqueBranches)
+                    return (stack, tag);
+                // The cursor may precede an existing singleton branch. Keep the active
+                // scope and read to the parent's closing tag to see later siblings too.
+                selectedTag = tag;
+                ancestors = new List<OpenElement>(stack);
+                if (endedAtNextTag) selfClosing = true;
+            }
 
             if (tag.IsClosing)
             {
@@ -506,30 +571,27 @@ internal static class WpfTypedXamlSyntaxCompletion
                         break;
                     }
                 }
+                if (ancestors is not null && stack.Count < ancestors.Count) break;
             }
             else
             {
                 var merged = MergeNamespaces(globalPrefixes, stack, tag.Namespaces);
-                string? ns = null;
-                if (tag.Prefix is not null)
-                    merged.TryGetValue(tag.Prefix, out ns);
-                else
-                    merged.TryGetValue(string.Empty, out ns);
+                merged.TryGetValue(tag.Prefix ?? string.Empty, out var ns);
 
-                if (stack.Count > 0 && WpfXmlNamespaces.IsTypedXaml(ns))
-                    stack[stack.Count - 1].DirectTypedChildren.Add(tag.LocalName);
+                if (stack.Count > 0 && tag != selectedTag && WpfXmlNamespaces.IsTypedXaml(ns))
+                    stack[stack.Count - 1].RecordChild(tag.LocalName, preceding: selectedTag is null);
 
                 if (!selfClosing)
-                    stack.Add(new OpenElement(tag.Prefix, tag.LocalName, ns, tag.Namespaces));
+                    stack.Add(new OpenElement(tag.Prefix, tag.LocalName, ns, merged));
             }
 
             i = tagEnd < len && text[tagEnd] == '>' ? tagEnd + 1 : Math.Max(lt + 1, tagEnd);
         }
 
-        return (stack, null);
+        return (ancestors ?? stack, selectedTag);
     }
 
-    private static TagInfo? ParseTag(string text, int lt, out int endOffset, out bool selfClosing)
+    private static TagInfo? ParseTag(string text, int lt, bool active, out int endOffset, out bool selfClosing)
     {
         endOffset = lt;
         selfClosing = false;
@@ -554,7 +616,6 @@ internal static class WpfTypedXamlSyntaxCompletion
         var colon = fullName.IndexOf(':');
         var tag = new TagInfo
         {
-            TagStart = lt,
             IsClosing = isClosing,
             NameStart = nameStart,
             NameEnd = nameEnd,
@@ -597,7 +658,10 @@ internal static class WpfTypedXamlSyntaxCompletion
             var attrNameStart = cursor;
             while (cursor < len && IsXmlNameChar(text[cursor])) cursor++;
             var attrNameEnd = cursor;
-            var attrFullName = text.Substring(attrNameStart, attrNameEnd - attrNameStart);
+            // Other tags only contribute namespace declarations.
+            var keep = active || attrNameEnd - attrNameStart >= 5 &&
+                string.CompareOrdinal(text, attrNameStart, "xmlns", 0, 5) == 0;
+            var attrFullName = keep ? text.Substring(attrNameStart, attrNameEnd - attrNameStart) : "";
             var attrColon = attrFullName.IndexOf(':');
             var attrPrefix = attrColon > 0 ? attrFullName.Substring(0, attrColon) : null;
             var attrLocal = attrColon >= 0 ? attrFullName.Substring(attrColon + 1) : attrFullName;
@@ -613,8 +677,15 @@ internal static class WpfTypedXamlSyntaxCompletion
                 {
                     var quote = text[cursor++];
                     var valStart = cursor;
-                    while (cursor < len && text[cursor] != quote) cursor++;
-                    attrValue = text.Substring(valStart, cursor - valStart);
+                    // A raw '<' is invalid in an XML attribute. Recover at the next tag
+                    // if the user has left a quote open earlier in the buffer.
+                    while (cursor < len && text[cursor] != quote && text[cursor] != '<') cursor++;
+                    if (keep && (attrPrefix == "xmlns" || attrLocal is "xmlns" or "ThemeGroup"))
+                    {
+                        // Compare decoded namespace URIs and display the actual theme name.
+                        // All offsets remain in the original editor buffer.
+                        attrValue = System.Net.WebUtility.HtmlDecode(text.Substring(valStart, cursor - valStart));
+                    }
                     if (cursor < len && text[cursor] == quote) cursor++;
                 }
             }
@@ -627,7 +698,7 @@ internal static class WpfTypedXamlSyntaxCompletion
                 tag.Namespaces[string.Empty] = attrValue;
             else if (attrPrefix == "xmlns" && attrValue is not null)
                 tag.Namespaces[attrLocal] = attrValue;
-            else
+            else if (active)
                 tag.Attributes.Add((attrPrefix, attrLocal, attrNameStart, attrNameEnd, attrValue));
         }
 
@@ -635,17 +706,18 @@ internal static class WpfTypedXamlSyntaxCompletion
         return tag;
     }
 
-    private static Dictionary<string, string> MergeNamespaces(
+    private static IReadOnlyDictionary<string, string> MergeNamespaces(
         IReadOnlyDictionary<string, string> globalPrefixes,
         List<OpenElement> stack,
         Dictionary<string, string> currentTagNamespaces)
     {
+        // Most elements merely inherit the parent's prefix map. Reuse it until
+        // a declaration shadows a prefix, then discard that scope on the close tag.
+        var inherited = stack.Count == 0 ? globalPrefixes : stack[stack.Count - 1].Namespaces;
+        if (currentTagNamespaces.Count == 0) return inherited;
         var merged = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var entry in globalPrefixes)
+        foreach (var entry in inherited)
             merged[entry.Key] = entry.Value;
-        foreach (var open in stack)
-            foreach (var entry in open.Namespaces)
-                merged[entry.Key] = entry.Value;
         foreach (var entry in currentTagNamespaces)
             merged[entry.Key] = entry.Value;
         return merged;

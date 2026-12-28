@@ -1278,14 +1278,15 @@ internal static class WpfExpressionBinding
             constant = EnumConstant(resolvedField, member);
             return true;
 
-            static bool MatchesEnumQualifier(ITypeSymbol enumType, string value)
+            bool MatchesEnumQualifier(ITypeSymbol enumType, string value)
             {
-                if (value == enumType.Name ||
+                if (member.Expression is IdentifierNameSyntax shortName && shortName.Identifier.ValueText == enumType.Name ||
                     value == enumType.ToDisplayString() ||
                     value == enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
                     return true;
                 return enumType.ContainingType is { } containing &&
-                    value == containing.Name + "." + enumType.Name;
+                    member.Expression is MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax owner, Name: IdentifierNameSyntax nested } &&
+                    owner.Identifier.ValueText == containing.Name && nested.Identifier.ValueText == enumType.Name;
             }
         }
 

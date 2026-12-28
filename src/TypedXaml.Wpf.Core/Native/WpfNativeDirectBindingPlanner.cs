@@ -90,6 +90,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
     }
 
     internal bool HasEntries => rootEntries.Count > 0 || orderedTemplateGroups.Count > 0;
+    internal WpfNativeDirectDataTriggers? DataTriggers { get; }
     internal int TotalEntryCount => rootEntries.Count + orderedTemplateGroups.Sum(g => g.Entries.Count);
     internal IReadOnlyList<DirectEntry> RootEntries => rootEntries;
     internal IReadOnlyList<TemplateGroup> TemplateGroups => orderedTemplateGroups;
@@ -113,15 +114,25 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         return false;
     }
 
-    internal WpfNativeDirectBindingPlanner(XElement root, bool allowTwoWay)
+    internal WpfNativeDirectBindingPlanner(XElement root, bool allowTwoWay, bool collectDataTriggers)
     {
         this.allowTwoWay = allowTwoWay;
         elementsByLocation = new Dictionary<(int, int), XElement>();
         attributesByLocation = new Dictionary<(int, int), XAttribute>();
+        // Inspect the normalized tree here. Compact styles can synthesize
+        // triggers even when the original text contains no DataTrigger tag.
+        var hasTriggers = false;
+        HashSet<XElement>? dataContexts = null;
         foreach (var element in root.DescendantsAndSelf())
         {
+            if (collectDataTriggers && element.Name.LocalName is "DataTrigger" or "MultiDataTrigger" &&
+                element.Name.Namespace == Presentation)
+                hasTriggers = true;
             if (element.Parent is { } owner && element.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal))
+            {
                 contextBoundaries.Add(owner);
+                if (collectDataTriggers) (dataContexts ??= new()).Add(owner);
+            }
             if (element.Parent is { } groupOwner &&
                 (element.Name.LocalName.EndsWith(".BindingGroup", StringComparison.Ordinal) ||
                  element.Name.LocalName.EndsWith(".ItemBindingGroup", StringComparison.Ordinal)))
@@ -136,8 +147,12 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             foreach (var attr in element.Attributes())
             {
                 if (attr.IsNamespaceDeclaration) continue;
-                if (attr.Name == "DataContext" || attr.Name == Xaml + "DataType" ||
-                    attr.Name == "DataType" || WpfNativeTypeScopeEnricher.IsDataType(attr.Name))
+                if (attr.Name == "DataContext")
+                {
+                    contextBoundaries.Add(element);
+                    if (collectDataTriggers) (dataContexts ??= new()).Add(element);
+                }
+                else if (attr.Name == Xaml + "DataType" || attr.Name == "DataType" || WpfNativeTypeScopeEnricher.IsDataType(attr.Name))
                     contextBoundaries.Add(element);
                 if (attr.Name == "BindingGroup" || attr.Name == "ItemBindingGroup")
                     (bindingGroupOwners ??= new()).Add(element);
@@ -146,6 +161,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                     attributesByLocation.Add(attrLoc, attr);
             }
         }
+        if (hasTriggers)
+            DataTriggers = new WpfNativeDirectDataTriggers(elementsByLocation, dataContexts);
     }
 
     internal bool TryPlan(XamlObjectNode node, INamedTypeSymbol targetOwner, XamlPropertyAssignment assignment,
@@ -881,7 +898,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         return path.Length > 0 && path != ".";
     }
 
-    private static bool TryResolveSteps(
+    internal static bool TryResolveSteps(
         INamedTypeSymbol sourceType,
         string rawPath,
         Compilation compilation,
@@ -913,7 +930,10 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                     namedCurrent.AllInterfaces.Count(type => !type.GetMembers(seg).IsEmpty) > 1)
                 return false;
             var notifies = inpc is not null && Implements(current, inpc);
-            if (!notifies && WpfCompiledBinding.HasNativeSignal(namedCurrent, prop, compilation))
+            // A dependency property can change through SetValue alone, even on
+            // an object that uses INPC for its ordinary CLR properties.
+            if ((!notifies || WpfCompiledBinding.IsAmbientDependencyObject(namedCurrent, compilation)) &&
+                WpfCompiledBinding.HasNativeSignal(namedCurrent, prop, compilation))
                 return false;
             var hasSetter = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } setter && !IsObsoleteError(setter);
             builder.Add(new DirectStep(prop, notifies, hasSetter));

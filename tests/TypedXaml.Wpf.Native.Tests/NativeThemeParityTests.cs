@@ -155,6 +155,278 @@ public sealed class NativeThemeParityTests
     }
 
     [Fact]
+    public void Inherited_static_keys_match_their_declaring_members_and_const_strings()
+    {
+        const string ns = """xmlns:k="clr-namespace:Theme" """;
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <SolidColorBrush x:Key="{x:Static k:Derived.Accent}" />
+            <SolidColorBrush x:Key="{x:Static k:Derived.Token}" />
+            <SolidColorBrush x:Key="{x:Static k:Derived.Property}" />
+            <SolidColorBrush x:Key="{x:Static k:Derived.Hidden}" />
+            """, ns);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <SolidColorBrush x:Key="AccentBrush" />
+            <SolidColorBrush x:Key="{x:Static k:Base.Token}" />
+            <SolidColorBrush x:Key="{x:Static k:Base.Property}" />
+            <SolidColorBrush x:Key="BaseField" />
+            """, ns);
+
+        Assert.Empty(Analyze([light, dark], """
+            namespace Theme;
+            public class Base
+            {
+                public const string Accent = "AccentBrush";
+                public static readonly object Token = new object();
+                public static object Property { get; } = new object();
+                public const string Hidden = "BaseField";
+            }
+            public class Derived : Base
+            {
+                public new static string Hidden => "DerivedProperty";
+            }
+            """));
+    }
+
+    [Fact]
+    public void Static_constants_compare_by_value_and_runtime_type()
+    {
+        const string ns = """xmlns:k="clr-namespace:Theme" """;
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <SolidColorBrush x:Key="{x:Static k:Key.Main}" />
+            <SolidColorBrush x:Key="{x:Static k:Key.None}" />
+            <SolidColorBrush x:Key="{x:Static k:Numbers.Number}" />
+            <SolidColorBrush x:Key="{x:Static k:Numbers.MinusZero}" />
+            <SolidColorBrush x:Key="{x:Static k:Other.Main}" />
+            <SolidColorBrush x:Key="1" />
+            """, ns);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <LinearGradientBrush x:Key="{x:Static k:Key.Hero}" />
+            <LinearGradientBrush x:Key="{x:Static k:Key.Zero}" />
+            <LinearGradientBrush x:Key="{x:Static k:Numbers.First}" />
+            <LinearGradientBrush x:Key="{x:Static k:Numbers.Zero}" />
+            <LinearGradientBrush x:Key="{x:Static k:Numbers.Long}" />
+            <LinearGradientBrush x:Key="{x:Static k:Numbers.Unsigned}" />
+            """, ns);
+
+        var errors = Analyze([light, dark], """
+            namespace Theme;
+            public enum Key : uint { None = 0, Zero = 0, Main = 1, Hero = 1 }
+            public enum Other : uint { Main = 1 }
+            public static class Numbers
+            {
+                public const int Number = 1;
+                public const int First = 1;
+                public const long Long = 1;
+                public const uint Unsigned = 1;
+                public const double MinusZero = -0.0;
+                public const double Zero = 0.0;
+            }
+            """);
+        Assert.Equal(4, errors.Length);
+        Assert.Contains(errors, d => d.FilePath == "Themes/Dark.xaml" && d.Message.Contains("'Other.Main'", StringComparison.Ordinal));
+        Assert.Contains(errors, d => d.FilePath == "Themes/Dark.xaml" && d.Message.Contains("'1'", StringComparison.Ordinal));
+        Assert.Contains(errors, d => d.FilePath == "Themes/Light.xaml" && d.Message.Contains("'Numbers.Long'", StringComparison.Ordinal));
+        Assert.Contains(errors, d => d.FilePath == "Themes/Light.xaml" && d.Message.Contains("'Numbers.Unsigned'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Implicit_type_and_template_keys_are_distinct_from_each_other_and_from_string_keys()
+    {
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <Style x:Key="Button" TargetType="Button" />
+            <Style TargetType="Button" />
+            <DataTemplate DataType="{x:Type Button}" />
+            <DataTemplate DataType="Button" />
+            """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <Style x:Key="Button" TargetType="Button" />
+            """);
+
+        var errors = ValidateKeys([light, dark]);
+        Assert.Equal(3, errors.Length);
+        Assert.All(errors, error =>
+        {
+            Assert.Equal("TX0242", error.Id);
+            Assert.True(error.IsError);
+            Assert.Equal("Themes/Dark.xaml", error.FilePath);
+            Assert.Equal(1, error.Line);
+        });
+        Assert.Contains(errors, d => d.Message.Contains("'{x:Type Button}'", StringComparison.Ordinal));
+        Assert.Contains(errors, d => d.Message.Contains("'DataTemplateKey({x:Type Button})'", StringComparison.Ordinal));
+        Assert.Contains(errors, d => d.Message.Contains("'DataTemplateKey(\"Button\")'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Implicit_keys_match_explicit_keys_prefix_aliases_and_property_elements()
+    {
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <tx:Style TargetType="Button" />
+            <Style TargetType="{x:Type TextBox}" />
+            <DataTemplate DataType="{x:Type local:Row}" x:DataType="local:Other" />
+            <DataTemplate DataType="item" />
+            <DataTemplate DataType="{}Button" />
+            <HierarchicalDataTemplate DataType="{x:Type TreeViewItem}" />
+            """, extraDeclarations: """xmlns:local="clr-namespace:Models" """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <Style x:Key="{lang:Type p:Button}" TargetType="Button" />
+            <Style><Style.TargetType><x:Type TypeName="p:TextBox" /></Style.TargetType></Style>
+            <DataTemplate x:Key="{DataTemplateKey {x:Type model:Row}}" />
+            <DataTemplate><DataTemplate.DataType>item</DataTemplate.DataType></DataTemplate>
+            <DataTemplate x:Key="{DataTemplateKey DataType=Button}" />
+            <DataTemplate><DataTemplate.DataType><lang:Type TypeName="p:TreeViewItem" /></DataTemplate.DataType></DataTemplate>
+            """, extraDeclarations: $"""xmlns:p="{Presentation}" xmlns:lang="{Xaml}" xmlns:model="clr-namespace:Models" """);
+
+        Assert.Empty(Analyze([light, dark], extraSource: "namespace Models { public class Row {} public class Other {} }"));
+    }
+
+    [Fact]
+    public void Explicit_keys_win_and_unknown_implicit_keys_are_not_guessed_from_names_or_binding_hints()
+    {
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <Style x:Key="Main" TargetType="Button" />
+            <DataTemplate x:Key="Row" DataType="{x:Type Button}" />
+            <DataTemplate x:DataType="Button" />
+            <Style TargetType="{StaticResource Unknown}" />
+            <ControlTemplate TargetType="CheckBox" />
+            <DataTemplate DataType="{x:Type missing:Unknown}" />
+            <DataTemplate x:Key="{StaticResource Unresolved}" DataType="item" />
+            <local:Style TargetType="Button" />
+            <local:DataTemplate DataType="item" />
+            """, extraDeclarations: """xmlns:local="clr-namespace:Lookalikes" """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <Style x:Key="Main" TargetType="TextBox" />
+            <DataTemplate x:Key="Row" DataType="other" />
+            """);
+
+        Assert.Empty(Analyze([light, dark], extraSource: """
+            namespace Lookalikes
+            {
+                public class Style { public System.Type TargetType { get; set; } }
+                public class DataTemplate { public object DataType { get; set; } }
+            }
+            """));
+    }
+
+    [Fact]
+    public void Implicit_style_and_conflicting_explicit_type_key_report_the_incompatible_value_on_the_entry()
+    {
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """<Style TargetType="Button" />""");
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", "\n" + """<Color x:Key="{x:Type Button}">Red</Color>""");
+
+        var error = Assert.Single(Analyze([light, dark]));
+        Assert.Equal("TX0242", error.Id);
+        Assert.Equal("Themes/Dark.xaml", error.FilePath);
+        Assert.Equal(2, error.Line);
+        Assert.Contains("'{x:Type Button}' has incompatible types", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Referenced_const_string_and_implicit_keys_use_the_source_assembly_and_match_local_aliases()
+    {
+        var reference = NativeTestSchema.ControlReference("SharedKeys", """
+            namespace Theme;
+            public static class Keys { public const string Brush = "Accent"; }
+            public class Row { }
+            """);
+        var schema = NativeTestSchema.Prepare("", dataType: null, reference: reference);
+        var shared = PlainDictionary("Themes/Shared.xaml", """
+            <SolidColorBrush xmlns:t="clr-namespace:Theme" x:Key="{x:Static t:Keys.Brush}" Color="Blue" />
+            <DataTemplate xmlns:t="clr-namespace:Theme" DataType="{x:Type t:Row}" />
+            """);
+        var referenced = new WpfNativeReferencedResourceDictionary("SharedKeys", ParseAll(schema, [shared]).Single());
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/SharedKeys;component/Themes/Shared.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <LinearGradientBrush x:Key="Accent" />
+            <DataTemplate DataType="{x:Type ext:Row}" />
+            """, extraDeclarations: """xmlns:ext="clr-namespace:Theme;assembly=SharedKeys" """);
+        var empty = ThemeDictionary("Themes/Empty.xaml", "AppTheme", "");
+        var token = TestContext.Current.CancellationToken;
+
+        Assert.Empty(WpfNativeThemeParity.Analyze(ParseAll(schema, [light, dark]), [referenced], schema.Compilation, cancellationToken: token));
+        var errors = WpfNativeThemeParity.Analyze(ParseAll(schema, [light, empty]), [referenced], schema.Compilation, cancellationToken: token);
+        Assert.Equal(2, errors.Length);
+        Assert.Contains(errors, d => d.Message.Contains("'Accent'", StringComparison.Ordinal));
+        Assert.Contains(errors, d => d.Message.Contains("'DataTemplateKey({x:Type Row})'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Repeated_merged_dictionary_reapplies_its_keys_in_order_and_local_entries_still_win()
+    {
+        var first = PlainDictionary("Themes/First.xaml", """
+            <SolidColorBrush x:Key="Accent" Color="Blue" />
+            <Style TargetType="Button" />
+            <Thickness x:Key="Padding">4</Thickness>
+            """);
+        var second = PlainDictionary("Themes/Second.xaml", """
+            <Color x:Key="Accent">Red</Color>
+            <Thickness x:Key="{x:Type Button}">4</Thickness>
+            """);
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="First.xaml" />
+                <ResourceDictionary Source="Second.xaml" />
+                <ResourceDictionary Source="First.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <sys:Double x:Key="Padding">12</sys:Double>
+            """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <LinearGradientBrush x:Key="Accent" />
+            <Style x:Key="{x:Type Button}" TargetType="Button" />
+            <sys:Double x:Key="Padding">16</sys:Double>
+            """);
+
+        Assert.Empty(Analyze([light, dark, first, second]));
+    }
+
+    [Fact]
+    public void Sourced_primary_entries_beat_appended_merges_which_beat_the_sourced_merges()
+    {
+        var palette = PlainDictionary("Themes/Palette.xaml", """
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary><Color x:Key="{x:Type TextBox}">Red</Color></ResourceDictionary>
+            </ResourceDictionary.MergedDictionaries>
+            <Style TargetType="Button" />
+            """);
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary>
+                    <Color x:Key="{x:Type Button}">Blue</Color>
+                    <Style TargetType="TextBox" />
+                </ResourceDictionary>
+            </ResourceDictionary.MergedDictionaries>
+            """, extraDeclarations: """Source="Palette.xaml" """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <Style TargetType="Button" />
+            <Style TargetType="TextBox" />
+            """);
+
+        Assert.Empty(Analyze([light, dark, palette]));
+    }
+
+    [Fact]
+    public void Identically_named_data_types_in_different_assemblies_have_different_template_keys()
+    {
+        const string source = "namespace Models { public class Row { } }";
+        var reference = NativeTestSchema.ControlReference("ExternalModels", source);
+        var schema = NativeTestSchema.Prepare("", dataType: null, extraSource: source, reference: reference);
+        var light = ThemeDictionary("Themes/Light.xaml", "AppTheme", """
+            <DataTemplate xmlns:m="clr-namespace:Models" DataType="{x:Type m:Row}" />
+            """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "AppTheme", """
+            <DataTemplate xmlns:m="clr-namespace:Models;assembly=ExternalModels" DataType="{x:Type m:Row}" />
+            """);
+
+        var errors = WpfNativeThemeParity.Analyze(ParseAll(schema, [light, dark]), schema.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(2, errors.Length);
+        Assert.Contains(errors, d => d.FilePath == "Themes/Light.xaml");
+        Assert.Contains(errors, d => d.FilePath == "Themes/Dark.xaml");
+    }
+
+    [Fact]
     public void Separate_theme_groups_do_not_cross_check_each_other()
     {
         var appLight = ThemeDictionary("Themes/AppLight.xaml", "AppTheme", """<SolidColorBrush x:Key="AppAccent" Color="Blue" />""");
@@ -205,6 +477,33 @@ public sealed class NativeThemeParityTests
         Assert.Equal("TX0242", error.Id);
         Assert.Contains("SharedBrush", error.Message, StringComparison.Ordinal);
         Assert.Contains("Dark.xaml", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Preparing_one_group_still_resolves_merges_from_other_groups_and_uses_the_current_page()
+    {
+        var schema = NativeTestSchema.Prepare("", dataType: null);
+        var palette = ThemeDictionary("Themes/Palette.xaml", "Palette", """
+            <SolidColorBrush x:Key="Accent" Color="Blue" />
+            """);
+        var otherPalette = ThemeDictionary("Themes/Other.xaml", "Palette", "");
+        var light = ThemeDictionary("Themes/Light.xaml", "App", """
+            <ResourceDictionary.MergedDictionaries>
+              <ResourceDictionary Source="Palette.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            """);
+        var dark = ThemeDictionary("Themes/Dark.xaml", "App", "");
+        var compiler = CreateCompiler(schema, [palette, otherPalette, light, dark]);
+        var token = TestContext.Current.CancellationToken;
+        var error = Assert.Single(compiler.PrepareResourceDictionary(dark, schema.Compilation, schema.Options, token)
+            .Diagnostics.Where(d => d.Id == "TX0242"));
+        Assert.Equal(dark.FilePath, error.FilePath);
+        Assert.Contains("'Accent'", error.Message, StringComparison.Ordinal);
+
+        var edited = ThemeDictionary(dark.FilePath, "App", """<SolidColorBrush x:Key="Accent" Color="Navy" />""");
+        var result = compiler.PrepareResourceDictionary(edited, schema.Compilation, schema.Options, token);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(2, compiler.ValidateResourceKeys(schema.Compilation, token).Count(d => d.Id == "TX0242"));
     }
 
     [Fact]

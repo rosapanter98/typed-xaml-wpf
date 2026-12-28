@@ -243,9 +243,8 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
         """;
 
-    // A BindingGroup cannot commit a dirty path without a leaf receiver. Check
-    // WPF's existing expression on entry and again if the parent vanishes mid-edit.
-    private static string EmitReceiverGuard(string owner) => $$"""
+    // A BindingGroup cannot commit a dirty path without a leaf receiver.
+    private string EmitReceiverGuard(string owner) => $$"""
             public static readonly global::System.Windows.DependencyProperty CheckReceiverProperty =
                 global::System.Windows.DependencyProperty.RegisterAttached("CheckReceiver", typeof(bool), typeof({{owner}}),
                     new global::System.Windows.PropertyMetadata(false, ReceiverChanged));
@@ -269,7 +268,47 @@ internal sealed partial class WpfNativeMarkupRewriter
 
             private static void CheckBeginning(object sender, global::System.Windows.Controls.DataGridBeginningEditEventArgs args)
             {
-                if (GetCheckReceiver(args.Column) && Unresolved(args.Column.GetCellContent(args.Row))) args.Cancel = true;
+                if (!GetCheckReceiver(args.Column)) return;
+                var display = args.Column.GetCellContent(args.Row);
+                var row = args.Row.Item;
+                // A direct cell has no text expression. A styled cell may bind
+                // to a different object. Check the actual row in either case.
+                var checkRow = !global::System.Object.ReferenceEquals(display?.DataContext, row) ||
+                    display is global::System.Windows.Controls.TextBlock text &&
+                    !global::System.Windows.Data.BindingOperations.IsDataBound(text, global::System.Windows.Controls.TextBlock.TextProperty);
+                if (checkRow && args.Column is global::System.Windows.Controls.DataGridBoundColumn column &&
+                    column.Binding is global::System.Windows.Data.Binding binding &&
+                    MissingReceiver(binding, row) is bool missing)
+                {
+                    if (missing) args.Cancel = true;
+                    return;
+                }
+                if (Unresolved(display)) args.Cancel = true;
+            }
+
+            // Null means an application-supplied binding owns path resolution.
+            // Stop before the leaf so beginning an edit never reads its value here.
+            private static bool? MissingReceiver(global::System.Windows.Data.Binding binding, object receiver)
+            {
+                var steps = binding.Path?.PathParameters;
+                if (binding.Source != null || binding.RelativeSource != null || binding.ElementName != null ||
+                    steps == null || steps.Count < 2) return null;
+                try
+                {
+                    for (var i = 0; i < steps.Count - 1; i++)
+                    {
+                        if (!(steps[i] is global::System.ComponentModel.PropertyDescriptor member)) return null;
+                        receiver = member.GetValue(receiver);
+                        if (receiver == null || receiver == global::System.Windows.DependencyProperty.UnsetValue) return true;
+                    }
+                    return false;
+                }
+                catch (global::System.Exception error) when (!(error is global::System.OutOfMemoryException ||
+                    error is global::System.StackOverflowException || error is global::System.AccessViolationException ||
+                    error is global::System.OperationCanceledException))
+                {
+                    return true;
+                }
             }
 
             private static void CheckEnding(object sender, global::System.Windows.Controls.DataGridCellEditEndingEventArgs args)

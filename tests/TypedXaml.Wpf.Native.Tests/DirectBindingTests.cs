@@ -1372,7 +1372,7 @@ public sealed partial class DirectBindingTests
             }
 
             Assert.False(weakView.IsAlive, "The live model retained its discarded view.");
-            // WPF purges dead weak listeners on the dispatcher's cleanup pass.
+            ScheduleWeakListenerCleanup();
             for (var i = 0; i < 50 && vm.SubscriberCount != 0; i++)
                 PumpDispatcher(20);
             Assert.Equal(0, (int)vm.SubscriberCount);
@@ -1665,6 +1665,15 @@ public sealed partial class DirectBindingTests
         var schema = XamlReader.GetWpfSchemaContext();
         using var xamlReader = new System.Xaml.XamlXmlReader(xr, schema, new System.Xaml.XamlXmlReaderSettings { LocalAssembly = asm });
         return (UserControl)XamlReader.Load(xamlReader);
+    }
+
+    internal static void ScheduleWeakListenerCleanup()
+    {
+        // WPF schedules a weak-event sweep when a listener registers. The first
+        // sweep may have run while the view was still alive. Use another source
+        // so the discarded view's model never needs to raise a notification.
+        System.ComponentModel.PropertyChangedEventManager.AddHandler(
+            new System.Collections.ObjectModel.ObservableCollection<int>(), (_, _) => { }, string.Empty);
     }
 
     private static void PumpDispatcher(int milliseconds)

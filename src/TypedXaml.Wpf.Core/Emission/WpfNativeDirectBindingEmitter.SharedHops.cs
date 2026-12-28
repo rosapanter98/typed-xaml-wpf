@@ -60,7 +60,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             var first = group[0].FieldName;
             var setter = "Set" + first;
             var handler = "Changed" + first;
-            var names = group.Select(hop => hop.NextProperty).Distinct(StringComparer.Ordinal).ToArray();
+            var names = group.Select(hop => hop.NextProperty).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             EmitBindingQueue(sb, indent, observation, "_queue" + first, handler, names);
             setters ??= new(StringComparer.Ordinal);
             sb.Append(indent).Append("private void ").Append(setter).Append("(ref ").Append(observation)
@@ -97,7 +97,8 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("    bool all = route == ").Append(observation).AppendLine(".BindingQueue.All;");
             foreach (var hop in group.OrderBy(h => h.Entry.TargetPropertyName == "ItemsSource" ? 0 : 1))
                 sb.Append(indent).Append("    if (ReferenceEquals(registration, session.").Append(hop.FieldName)
-                    .Append(") && (all || route == ").Append(Array.IndexOf(names, hop.NextProperty))
+                    .Append(") && (all || route == ").Append(Array.FindIndex(names,
+                        name => string.Equals(name, hop.NextProperty, StringComparison.OrdinalIgnoreCase)))
                     .Append(")) session.Update_").Append(hop.EntryIndex).AppendLine("();");
             sb.Append(indent).AppendLine("}");
         }

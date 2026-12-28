@@ -1,13 +1,15 @@
 using System;
-using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
-using System.Threading;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Markup;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Xunit;
 
@@ -109,6 +111,1170 @@ public sealed partial class DirectBindingTests
 
             // Smart clipboard still works via stock DataGridTextColumn.Binding!
             Assert.Equal("9.876,54", grid.Columns[1].OnCopyingCellClipboardContent(vm.Rows[0]));
+        });
+    }
+
+    private const string DirectPathModel = """
+        using System;
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+        namespace NativePrepareFixture;
+        public enum DisplayState : short { @event = -1, Active = 4 }
+        public enum DisplayAlias { First = 4, AlsoFirst = 4 }
+        [Flags] public enum DisplayBits { A = 1, B = 2, C = 4 }
+        public sealed class Branch : INotifyPropertyChanged
+        {
+            private Branch? child;
+            private string? name;
+            private PropertyChangedEventHandler? changed;
+            public Action? BeforeAdd { get; set; }
+            public Action? AfterRemove { get; set; }
+            public event PropertyChangedEventHandler? PropertyChanged
+            {
+                add { BeforeAdd?.Invoke(); changed += value; }
+                remove { changed -= value; AfterRemove?.Invoke(); }
+            }
+            public int Subscribers => changed?.GetInvocationList().Length ?? 0;
+            public int Reads { get; private set; }
+            public int PriceReads { get; private set; }
+            public int ChildReads { get; private set; }
+            public void SetNameSilently(string value) => name = value;
+            public void SetChildSilently(Branch? value) => child = value;
+            public void Raise(string? property) => changed?.Invoke(this, new(property));
+            public bool Fail { get; set; }
+            public Branch? ReplaceOnRead { get; set; }
+            public Branch? Child
+            {
+                get
+                {
+                    ChildReads++;
+                    if (Fail) throw new InvalidOperationException("Unavailable child");
+                    var current = child;
+                    if (ReplaceOnRead is { } replacement)
+                    {
+                        ReplaceOnRead = null;
+                        Child = replacement;
+                    }
+                    return current;
+                }
+                set { child = value; Raise(nameof(Child)); }
+            }
+            public string? Name { get { Reads++; return name; } set { name = value; Raise(nameof(Name)); } }
+            public int Count => -42;
+            public decimal? Price { get { PriceReads++; return 1234.56m; } }
+            public decimal? Amount { get; set; }
+            public double Rate { get; set; }
+            public int? Code { get; set; }
+            public DisplayState? State => (DisplayState?)Code;
+            public DisplayAlias? Alias => (DisplayAlias?)Code;
+            public DisplayBits? Bits => (DisplayBits?)Code;
+            public Branch? @class => child;
+            public string? @event => name;
+        }
+        public sealed class BranchVm : INotifyPropertyChanged
+        {
+            public event PropertyChangedEventHandler? PropertyChanged;
+            public ObservableCollection<Branch> Rows { get; } =
+            [
+                new Branch { Name = "Root", Child = new Branch { Name = "Middle", Child = new Branch { Name = "Leaf" } } }
+            ];
+            public Branch Other { get; } = new Branch { Child = new Branch { Child = new Branch { Name = "Other" } } };
+            public ObservableCollection<PlainRow> PlainRows { get; } = [new PlainRow()];
+        }
+        public record PlainRow
+        {
+            public Branch Child { get; } = new Branch { Name = "Plain" };
+        }
+        """;
+
+    private static NativeFixture PrepareDirectPathGrid(string columns, int columnCount, string rows = "Rows",
+        string language = "en-US", bool direct = true)
+    {
+        var source = "{Bind " + rows + "}";
+        var fixture = NativeTestSchema.Prepare($$"""
+            <DataGrid x:Name="Grid" ItemsSource="{{source}}" CanUserAddRows="False" Language="{{language}}">
+                {{columns}}
+            </DataGrid>
+            """, dataType: "local:BranchVm", extraSource: DirectPathModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: direct);
+        fixture.AssertSuccess(columnCount + 1);
+        return fixture;
+    }
+
+    private static void RunDirectPathGrid(string columns, int columnCount, Action<dynamic, DataGrid, DataGridRow> test,
+        string rows = "Rows", string language = "en-US")
+    {
+        var fixture = PrepareDirectPathGrid(columns, columnCount, rows, language);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!)!;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            using var host = new HwndSource(new HwndSourceParameters("DirectPathGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            Assert.NotNull(row);
+            foreach (var column in grid.Columns)
+            {
+                var text = Assert.IsAssignableFrom<TextBlock>(column.GetCellContent(row));
+                Assert.False(BindingOperations.IsDataBound(text, TextBlock.TextProperty));
+            }
+            test(vm, grid, row);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_reads_each_display_value_once_when_the_cell_inherits_its_row()
+    {
+        RunDirectPathGrid("""
+            <Column Bind="Name" />
+            <Column Bind="Child.Name" />
+            <Column Bind="Child.Price" Format="N2" />
+            """, 3, (vm, grid, row) =>
+        {
+            Assert.Equal("Root", ((TextBlock)grid.Columns[0].GetCellContent(row)).Text);
+            Assert.Equal("Middle", ((TextBlock)grid.Columns[1].GetCellContent(row)).Text);
+            Assert.Equal("1.234,56", ((TextBlock)grid.Columns[2].GetCellContent(row)).Text);
+            Assert.Equal(1, (int)vm.Rows[0].Reads);
+            Assert.Equal(1, (int)vm.Rows[0].Child.Reads);
+            Assert.Equal(1, (int)vm.Rows[0].Child.PriceReads);
+
+            vm.Rows[0].Child.SetNameSilently("Changed");
+            grid.Language = XmlLanguage.GetLanguage("en-US");
+            Assert.Equal("Changed", ((TextBlock)grid.Columns[1].GetCellContent(row)).Text);
+            Assert.Equal("1,234.56", ((TextBlock)grid.Columns[2].GetCellContent(row)).Text);
+        }, language: "de-DE");
+    }
+
+    [Fact]
+    public void Direct_DataGrid_number_text_tracks_scale_signed_zero_overrides_and_language()
+    {
+        RunDirectPathGrid("""
+            <Column Bind="Child.Amount" Format="G" />
+            <Column Bind="Child.Amount" Format="N2" />
+            <Column Bind="Child.Rate" Format="G" />
+            <Column Bind="Child.Amount" />
+            """, 4, (vm, grid, row) =>
+        {
+            dynamic child = vm.Rows[0].Child;
+            TextBlock Cell(int slot) => (TextBlock)grid.Columns[slot].GetCellContent(row);
+            Assert.Empty(Cell(0).Text);
+            // Dynamic call sites can reuse numerically equal literal arguments.
+            child.Amount = new decimal(10, 0, 0, false, 1);
+            child.Raise("");
+            Assert.Equal("1.0", Cell(0).Text);
+            Assert.Equal("1.0", Cell(3).Text);
+            Assert.Equal("0", Cell(2).Text);
+            child.Amount = new decimal(100, 0, 0, false, 2);
+            child.Rate = BitConverter.Int64BitsToDouble(long.MinValue);
+            Assert.Equal(2, ((decimal)child.Amount).Scale);
+            Assert.True(double.IsNegative((double)child.Rate));
+            child.Raise(null);
+            Assert.Equal("1.00", Cell(0).Text);
+            Assert.Equal("1.00", Cell(3).Text);
+            Assert.Equal("-0", Cell(2).Text);
+            Cell(1).Text = "Changed by the application";
+            child.Raise("Amount");
+            Assert.Equal("1.00", Cell(1).Text);
+            grid.Language = XmlLanguage.GetLanguage("de-DE");
+            Assert.Equal("1,00", Cell(1).Text);
+            child.Amount = null;
+            child.Raise("Amount");
+            Assert.Empty(Cell(1).Text);
+            child.Amount = new decimal(100, 0, 0, false, 2);
+            child.Raise("Amount");
+            Assert.Equal("1,00", Cell(1).Text);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_enum_names_preserve_flags_aliases_undefined_and_nullable_values()
+    {
+        RunDirectPathGrid("""
+            <Column Bind="State" />
+            <Column Bind="Bits" />
+            <Column Bind="Alias" />
+            """, 3, (vm, grid, row) =>
+        {
+            dynamic item = vm.Rows[0];
+            var state = (TextBlock)grid.Columns[0].GetCellContent(row);
+            var bits = (TextBlock)grid.Columns[1].GetCellContent(row);
+            var alias = (TextBlock)grid.Columns[2].GetCellContent(row);
+            foreach (var code in new int?[] { -1, 3, 4, 15, null, 4 })
+            {
+                item.Code = code;
+                item.Raise("");
+                Assert.Equal(((object?)item.State)?.ToString() ?? "", state.Text);
+                Assert.Equal(((object?)item.Bits)?.ToString() ?? "", bits.Text);
+                Assert.Equal(((object?)item.Alias)?.ToString() ?? "", alias.Text);
+            }
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_missing_value_still_takes_precedence_over_a_style_text_setter()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Child.Child.Name" />""", 1, (vm, grid, row) =>
+        {
+            var column = (DataGridTextColumn)grid.Columns[0];
+            Assert.Empty(((TextBlock)column.GetCellContent(row)).Text);
+            var style = new Style(typeof(TextBlock), column.ElementStyle);
+            style.Setters.Add(new Setter(TextBlock.TextProperty, "Style text"));
+            column.ElementStyle = style;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var text = (TextBlock)column.GetCellContent(row);
+            Assert.Empty(text.Text);
+            vm.Rows[0].Child.Child.Child = vm.Rows[0];
+            Assert.Equal("Root", text.Text);
+            vm.Rows[0].Child.Child.Child = null;
+            Assert.Empty(text.Text);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_observes_a_styled_cell_context_before_the_grid_is_loaded()
+    {
+        var fixture = PrepareDirectPathGrid("""
+            <Column Bind="Child.Child.Name" />
+            <Column Bind="Name" />
+            """, 2);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!)!;
+            var grid = (DataGrid)view.FindName("Grid");
+            var column = (DataGridTextColumn)grid.Columns[0];
+            var style = new Style(typeof(TextBlock), column.ElementStyle);
+            style.Setters.Add(new Setter(FrameworkElement.DataContextProperty, (object)vm.Other));
+            column.ElementStyle = style;
+            var empty = (DataGridTextColumn)grid.Columns[1];
+            var emptyStyle = new Style(typeof(TextBlock), empty.ElementStyle);
+            emptyStyle.Setters.Add(new Setter(FrameworkElement.DataContextProperty, null));
+            emptyStyle.Setters.Add(new Setter(TextBlock.TextProperty, "Style text"));
+            empty.ElementStyle = emptyStyle;
+            view.DataContext = vm;
+            view.Measure(new Size(600, 300));
+            view.Arrange(new Rect(0, 0, 600, 300));
+            view.UpdateLayout();
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var text = (TextBlock)column.GetCellContent(row);
+            Assert.False(text.IsLoaded);
+            Assert.Same((object)vm.Other, text.DataContext);
+            Assert.Equal("Other", text.Text);
+            vm.Other.Child.Child.Name = "Styled";
+            vm.Rows[0].Child.Child.Name = "Original";
+            Assert.Equal("Styled", text.Text);
+            var blank = (TextBlock)empty.GetCellContent(row);
+            Assert.Null(blank.DataContext);
+            Assert.Empty(blank.Text);
+            empty.ElementStyle = null;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Root", ((TextBlock)empty.GetCellContent(row)).Text);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_respects_in_place_changes_before_the_binding_is_used()
+    {
+        var fixture = PrepareDirectPathGrid("""
+            <Column Bind="Child.Name" Width="110" />
+            <Column Bind="Child.Name" Width="110" Editable="True" />
+            <Column Bind="Child.Name" Width="110" />
+            <Column Bind="Child.Name" Width="110" />
+            """, 4);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!)!;
+            var grid = (DataGrid)view.FindName("Grid");
+            Binding At(int i) => (Binding)((DataGridTextColumn)grid.Columns[i]).Binding;
+            At(0).StringFormat = "Custom {0}";
+            At(1).Path = new PropertyPath("Name");
+            At(2).Source = vm.Other.Child;
+            At(3).TargetNullValue = "(empty)";
+            At(3).FallbackValue = "(unavailable)";
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("FormattedGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            string Display(int i) => ((TextBlock)grid.Columns[i].GetCellContent(row)).Text;
+            Assert.Equal("Custom Middle", Display(0));
+            Assert.Equal("Root", Display(1));
+            Assert.Equal("Other", Display(2));
+            Assert.Equal("Middle", Display(3));
+            vm.Rows[0].Child.Name = "Changed";
+            Assert.Equal("Custom Changed", Display(0));
+            vm.Rows[0].Child.Name = null;
+            Assert.Equal("(empty)", Display(3));
+            vm.Rows[0].Child = null;
+            Assert.Equal("(unavailable)", Display(3));
+            Assert.Equal("Root", Display(1));
+            Assert.Equal("Other", Display(2));
+            var rebound = grid.Columns[1];
+            grid.CurrentCell = new DataGridCellInfo((object)vm.Rows[0], rebound);
+            grid.UpdateLayout();
+            Assert.True(grid.BeginEdit());
+            var editor = Assert.IsAssignableFrom<TextBox>(rebound.GetCellContent(row));
+            editor.Text = "Updated";
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal("Updated", (string)vm.Rows[0].Name);
+            Assert.Equal("Updated", Display(1));
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_distinguishes_an_explicit_null_source_from_an_unset_source()
+    {
+        var fixture = PrepareDirectPathGrid("""
+            <Column Bind="Child.Name" />
+            <Column Bind="Child.Name" />
+            <Column Bind="Child.Name" />
+            """, 3);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = (DataGrid)view.FindName("Grid");
+            Binding At(int i) => (Binding)((DataGridTextColumn)grid.Columns[i]).Binding;
+            At(1).Source = null;
+            At(2).Source = null;
+            At(2).Source = DependencyProperty.UnsetValue;
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!)!;
+            view.DataContext = vm;
+            view.Measure(new Size(600, 300));
+            view.Arrange(new Rect(0, 0, 600, 300));
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            TextBlock Cell(int i) => (TextBlock)grid.Columns[i].GetCellContent(row);
+            Assert.Equal("Middle", Cell(0).Text);
+            Assert.Empty(Cell(1).Text);
+            Assert.Equal("Middle", Cell(2).Text);
+            Assert.False(BindingOperations.IsDataBound(Cell(0), TextBlock.TextProperty));
+            Assert.True(BindingOperations.IsDataBound(Cell(1), TextBlock.TextProperty));
+            Assert.False(BindingOperations.IsDataBound(Cell(2), TextBlock.TextProperty));
+            vm.Rows[0].Child.Name = "Changed";
+            Assert.Equal("Changed", Cell(0).Text);
+            Assert.Empty(Cell(1).Text);
+            Assert.Equal("Changed", Cell(2).Text);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_uses_a_customized_path_parameter_before_first_display()
+    {
+        var fixture = PrepareDirectPathGrid("""
+            <Column Bind="Child.Name" />
+            <Column Bind="Child.Count" />
+            """, 2);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = (DataGrid)view.FindName("Grid");
+            var original = (Binding)((DataGridTextColumn)grid.Columns[0]).Binding;
+            var other = (Binding)((DataGridTextColumn)grid.Columns[1]).Binding;
+            original.Path.PathParameters[1] = other.Path.PathParameters[1];
+            view.DataContext = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!);
+            view.Measure(new Size(600, 300));
+            view.Arrange(new Rect(0, 0, 600, 300));
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var display = (TextBlock)grid.Columns[0].GetCellContent(row);
+            Assert.Equal("-42", display.Text);
+            Assert.True(BindingOperations.IsDataBound(display, TextBlock.TextProperty));
+            Assert.False(BindingOperations.IsDataBound(grid.Columns[1].GetCellContent(row), TextBlock.TextProperty));
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_seals_the_column_binding_after_first_use_like_WPF()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Name" />""", 1, (_, grid, row) =>
+        {
+            var column = (DataGridTextColumn)grid.Columns[0];
+            var binding = (Binding)column.Binding;
+            Assert.Throws<InvalidOperationException>(() => binding.Path = new PropertyPath("Name"));
+            Assert.Throws<InvalidOperationException>(() => binding.StringFormat = "Changed {0}");
+            Assert.Equal("Middle", ((TextBlock)column.GetCellContent(row)).Text);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Direct_DataGrid_checks_the_actual_edit_receiver_independently_of_the_display_context(
+        bool direct, bool hasReceiver)
+    {
+        var fixture = PrepareDirectPathGrid("""<Column Bind="Child.Child.Name" Editable="True" />""", 1,
+            direct: direct);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!)!;
+            dynamic item = vm.Rows[0], original = item.Child;
+            if (hasReceiver)
+            {
+                item.Child = null;
+                vm.Other.Child = null;
+            }
+            var grid = (DataGrid)view.FindName("Grid");
+            var column = (DataGridTextColumn)grid.Columns[0];
+            var style = new Style(typeof(TextBlock), column.ElementStyle);
+            style.Setters.Add(new Setter(FrameworkElement.DataContextProperty, (object)vm.Other));
+            column.ElementStyle = style;
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("StyledEditGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var display = (TextBlock)column.GetCellContent(row);
+            Assert.Same((object)vm.Other, display.DataContext);
+            Assert.Equal(hasReceiver ? "" : "Other", display.Text);
+            Assert.Equal(!direct, BindingOperations.IsDataBound(display, TextBlock.TextProperty));
+
+            grid.CurrentCell = new DataGridCellInfo((object)item, column);
+            grid.UpdateLayout();
+            // Swap the real receiver without refreshing the styled display first.
+            item.SetChildSilently(hasReceiver ? original : null);
+            Assert.Equal(hasReceiver, grid.BeginEdit());
+            if (!hasReceiver) return;
+            var editor = Assert.IsAssignableFrom<TextBox>(column.GetCellContent(row));
+            Assert.Equal("Leaf", editor.Text);
+            editor.Text = "Written";
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal("Written", (string)item.Child.Child.Name);
+            Assert.Null((object?)vm.Other.Child);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Direct_DataGrid_replacing_the_column_binding_switches_display_copy_and_edit_together(bool beforeLayout)
+    {
+        var fixture = PrepareDirectPathGrid("""<Column Bind="Child.Name" Editable="True" />""", 1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!)!;
+            dynamic root = vm.Rows[0], previous = root.Child;
+            var grid = (DataGrid)view.FindName("Grid");
+            var column = (DataGridTextColumn)grid.Columns[0];
+            var replacement = new Binding("Name") { Mode = BindingMode.TwoWay };
+            if (beforeLayout) column.Binding = replacement;
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("ReboundGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            if (!beforeLayout)
+            {
+                var direct = (TextBlock)column.GetCellContent(row);
+                Assert.Equal("Middle", direct.Text);
+                Assert.False(BindingOperations.IsDataBound(direct, TextBlock.TextProperty));
+                column.Binding = replacement;
+                grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            }
+
+            Assert.Equal("Root", ((TextBlock)column.GetCellContent(row)).Text);
+            previous.Name = "Old path";
+            root.Name = "Current";
+            root.Child = null;
+            Assert.Equal("Current", ((TextBlock)column.GetCellContent(row)).Text);
+            Assert.Equal("Current", column.OnCopyingCellClipboardContent((object)root));
+            grid.CurrentCell = new DataGridCellInfo((object)root, column);
+            grid.UpdateLayout();
+            Assert.True(grid.BeginEdit());
+            var editor = Assert.IsAssignableFrom<TextBox>(column.GetCellContent(row));
+            Assert.Equal("Current", editor.Text);
+            editor.Text = "Edited";
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal("Edited", (string)root.Name);
+            Assert.Equal("Old path", (string)previous.Name);
+            Assert.Equal("Edited", ((TextBlock)column.GetCellContent(row)).Text);
+
+            root.Child = previous;
+            column.Binding = null;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Empty(((TextBlock)column.GetCellContent(row)).Text);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_TX0241_counts_flat_and_dotted_columns_once_alongside_WPF_checkboxes()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid ItemsSource="{Bind Rows}">
+                <Column Bind="Name" />
+                <Column Bind="Child.Child.Name" />
+                <Column Bind="Child.Price" Format="N2" />
+                <Column Bind="Child.Fail" />
+            </DataGrid>
+            """, dataType: "local:BranchVm", extraSource: DirectPathModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: true);
+        fixture.AssertSuccess(5);
+        var summary = Assert.Single(fixture.Result.Diagnostics,
+            d => d.Id == "TX0241" && d.Message.StartsWith("Direct bindings:", StringComparison.Ordinal));
+        Assert.Equal("Direct bindings: 4/5 (80%) — 1 fell back to stock WPF Binding.", summary.Message);
+        var directColumns = fixture.Result.BindingExplanations.Where(e => e.ReasonCode == "direct-column").ToArray();
+        Assert.Equal(new[] { "Name", "Child.Child.Name", "Child.Price" },
+            directColumns.Select(e => fixture.Input.Text.Substring(e.Span.Start, e.Span.Length)));
+        Assert.Contains("Child.Child.Name", directColumns[1].Message);
+        Assert.Contains("Child.Price (format 'N2')", directColumns[2].Message);
+    }
+
+    [Fact]
+    public void Direct_DataGrid_plain_records_preserve_one_time_display_even_when_children_notify()
+    {
+        RunDirectPathGrid("""
+            <Column Bind="Child.Name" />
+            <Column Bind="Child.Name" Editable="True" />
+            """, 2, (vm, grid, row) =>
+        {
+            var snapshot = (TextBlock)grid.Columns[0].GetCellContent(row);
+            var editable = (TextBlock)grid.Columns[1].GetCellContent(row);
+            dynamic child = vm.PlainRows[0].Child;
+            Assert.Equal("Plain", snapshot.Text);
+            Assert.Equal(1, (int)child.Subscribers);
+            child.Name = "New";
+            Assert.Equal("Plain", snapshot.Text);
+            Assert.Equal("New", editable.Text);
+        }, rows: "PlainRows");
+    }
+
+    [Fact]
+    public void Direct_DataGrid_one_time_cells_refresh_on_language_or_style_changes_but_not_host_reattachment()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Name" />""", 1, (vm, grid, row) =>
+        {
+            var column = (DataGridTextColumn)grid.Columns[0];
+            dynamic child = vm.PlainRows[0].Child;
+            string Display() => ((TextBlock)column.GetCellContent(row)).Text;
+            Assert.Equal("Plain", Display());
+            child.Name = "Language";
+            Assert.Equal("Plain", Display());
+            grid.Language = XmlLanguage.GetLanguage("de-DE");
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Language", Display());
+            child.Name = "Style";
+            var style = new Style(typeof(TextBlock), column.ElementStyle);
+            style.Setters.Add(new Setter(TextBlock.FontSizeProperty, 17d));
+            column.ElementStyle = style;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Style", Display());
+
+            child.Name = "Unobserved";
+            var source = (HwndSource)PresentationSource.FromVisual(grid);
+            var root = source.RootVisual;
+            source.RootVisual = null;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            source.RootVisual = root;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Style", Display());
+        }, rows: "PlainRows");
+    }
+
+    [Fact]
+    public void Direct_DataGrid_refreshes_only_the_notified_suffix_on_the_UI_thread_and_rechecks_workers()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Child.Name" />""", 1, (vm, grid, row) =>
+        {
+            dynamic root = vm.Rows[0], middle = root.Child, leaf = middle.Child;
+            var text = (TextBlock)grid.Columns[0].GetCellContent(row);
+            int rootReads = root.ChildReads, middleReads = middle.ChildReads;
+            root.Fail = true;
+            leaf.Name = "Live";
+            Assert.Equal("Live", text.Text);
+            Assert.Equal(rootReads, (int)root.ChildReads);
+            Assert.Equal(middleReads, (int)middle.ChildReads);
+
+            dynamic next = vm.Other.Child.Child;
+            middle.Child = next;
+            Assert.Equal("Other", text.Text);
+            Assert.Equal(rootReads, (int)root.ChildReads);
+            Assert.Equal(middleReads + 1, (int)middle.ChildReads);
+            Assert.Equal(0, (int)leaf.Subscribers);
+
+            // WPF revalidates the whole path on the dispatcher for worker changes.
+            root.Fail = false;
+            middle.SetChildSilently(leaf);
+            next.Name = "Still observed";
+            Assert.Equal("Still observed", text.Text);
+            Task.Run(() => { next.Name = "Stale"; }).GetAwaiter().GetResult();
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Live", text.Text);
+            Assert.Equal(0, (int)next.Subscribers);
+            Assert.Equal(1, (int)leaf.Subscribers);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_uses_the_latest_row_when_subscription_accessors_change_the_context()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Name" />""", 1, (vm, grid, row) =>
+        {
+            var cell = (TextBlock)grid.Columns[0].GetCellContent(row);
+            dynamic a = vm.Rows[0], b = vm.Other, c = a.Child;
+            a.AfterRemove = (Action)(() =>
+            {
+                a.AfterRemove = null;
+                cell.DataContext = c;
+            });
+            cell.DataContext = b;
+            Assert.Same((object)c, cell.DataContext);
+            Assert.Equal("Leaf", cell.Text);
+            Assert.Equal(0, (int)b.Subscribers);
+            Assert.Equal(1, (int)c.Subscribers);
+
+            // Change away and back before the custom add accessor installs the delegate.
+            b.BeforeAdd = (Action)(() =>
+            {
+                b.BeforeAdd = null;
+                cell.DataContext = a;
+                cell.DataContext = b;
+            });
+            cell.DataContext = b;
+            Assert.Same((object)b, cell.DataContext);
+            Assert.Equal(1, (int)b.Subscribers);
+            Assert.Equal(0, (int)c.Subscribers);
+            b.Child.Name = "Latest";
+            Assert.Equal("Latest", cell.Text);
+            cell.DataContext = null;
+            Assert.Equal(0, (int)b.Subscribers);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_recovers_after_failed_and_reentrant_getters_without_observing_stale_children()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Child.Name" Editable="True" />""", 1, (vm, grid, row) =>
+        {
+            var text = (TextBlock)grid.Columns[0].GetCellContent(row);
+            dynamic root = vm.Rows[0], middle = root.Child, leaf = middle.Child;
+            grid.CurrentCell = new DataGridCellInfo((object)root, grid.Columns[0]);
+            grid.UpdateLayout();
+            middle.Fail = true;
+            middle.Raise("Child");
+            Assert.Equal("", text.Text);
+            Assert.Equal(0, (int)leaf.Subscribers);
+            Assert.False(grid.BeginEdit());
+            middle.Fail = false;
+            middle.Raise("Child");
+            Assert.Equal("Leaf", text.Text);
+
+            int reads = leaf.Reads;
+            middle.ReplaceOnRead = vm.Other.Child.Child;
+            middle.Raise("Child");
+            Assert.Equal("Other", text.Text);
+            Assert.Equal(0, (int)leaf.Subscribers);
+            Assert.Equal(reads, (int)leaf.Reads);
+            middle.Child.Name = "Current";
+            Assert.Equal("Current", text.Text);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_tracks_each_path_owner_through_nulls_cycles_and_worker_replacements()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Child.Name" />""", 1, (vm, grid, row) =>
+        {
+            var text = (TextBlock)grid.Columns[0].GetCellContent(row);
+            dynamic root = vm.Rows[0], middle = root.Child, leaf = middle.Child;
+            Assert.Equal("Leaf", text.Text);
+            Assert.Equal(1, (int)leaf.Subscribers);
+            int reads = leaf.Reads;
+            root.Raise("Name");
+            middle.Raise("Name");
+            leaf.Raise("Child");
+            Assert.Equal(reads, (int)leaf.Reads);
+            middle.Raise(null);
+            leaf.Raise("");
+            Assert.Equal(reads + 2, (int)leaf.Reads);
+            leaf.Name = null;
+            Assert.Equal("", text.Text);
+            leaf.Name = "Renamed";
+            Assert.Equal("Renamed", text.Text);
+
+            Task.Run(() =>
+            {
+                for (int i = 0; i < 100; i++) leaf.Name = "Old-" + i;
+                middle.Child = vm.Other.Child.Child;
+                middle.Child.Name = "Newest";
+            }).GetAwaiter().GetResult();
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Newest", text.Text);
+            Assert.Equal(0, (int)leaf.Subscribers);
+            Assert.Equal(1, (int)middle.Child.Subscribers);
+            middle.Child = null;
+            Assert.Equal("", text.Text);
+            middle.Child = leaf;
+            Assert.Equal("Old-99", text.Text);
+            root.Child = null;
+            Assert.Equal("", text.Text);
+            Assert.Equal(0, (int)leaf.Subscribers);
+            Assert.Equal(0, (int)middle.Subscribers);
+
+            int rootSubscriptions = root.Subscribers;
+            root.Child = root;
+            Assert.Equal("Root", text.Text);
+            Assert.Equal(rootSubscriptions, (int)root.Subscribers);
+            root.Name = "Loop";
+            Assert.Equal("Loop", text.Text);
+            root.Child = middle;
+            Assert.Equal("Old-99", text.Text);
+            middle.Child = middle;
+            Assert.Equal("Middle", text.Text);
+            Assert.Equal(1, (int)middle.Subscribers);
+            Assert.Equal(0, (int)leaf.Subscribers);
+            root.Child = null;
+            Assert.Equal(0, (int)middle.Subscribers);
+        });
+    }
+
+    private static (TextBlock Cell, dynamic Model) LoadDetachedPathCell(NativeFixture fixture)
+    {
+        var (asm, view) = LoadLiveView(fixture);
+        dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!)!;
+        view.DataContext = vm;
+        var grid = (DataGrid)view.FindName("Grid");
+        view.Measure(new Size(600, 300));
+        view.Arrange(new Rect(0, 0, 600, 300));
+        view.UpdateLayout();
+        grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        var container = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+        var cell = (TextBlock)grid.Columns[0].GetCellContent(container);
+        Assert.False(cell.IsLoaded);
+        Assert.False(BindingOperations.IsDataBound(cell, TextBlock.TextProperty));
+        Assert.Equal("Leaf", cell.Text);
+        return (cell, vm);
+    }
+
+    [Fact]
+    public void Direct_DataGrid_dispatcher_shutdown_detaches_live_paths_on_the_owner_thread()
+    {
+        var fixture = PrepareDirectPathGrid("""<Column Bind="Child.Child.Name" />""", 1);
+        RunOnSta(() =>
+        {
+            var (cell, vm) = LoadDetachedPathCell(fixture);
+            dynamic root = vm.Rows[0], middle = root.Child, leaf = middle.Child;
+            var ownerThread = Environment.CurrentManagedThreadId;
+            var removedOn = 0;
+            leaf.AfterRemove = (Action)(() => removedOn = Environment.CurrentManagedThreadId);
+            Assert.Equal(1, (int)leaf.Subscribers);
+            cell.Dispatcher.InvokeShutdown();
+            Assert.Equal(ownerThread, removedOn);
+            Assert.Equal(0, (int)root.Subscribers);
+            Assert.Equal(0, (int)middle.Subscribers);
+            Assert.Equal(0, (int)leaf.Subscribers);
+            GC.KeepAlive(cell);
+        });
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void Direct_DataGrid_purges_discarded_never_mounted_cells_on_the_ui_thread(bool retainModel, bool notifyFromWorker)
+    {
+        var fixture = PrepareDirectPathGrid("""<Column Bind="Child.Child.Name" />""", 1);
+        RunOnSta(() =>
+        {
+            var (cell, row, middle, retained) = DiscardGrid(fixture, retainModel);
+            var ownerThread = Environment.CurrentManagedThreadId;
+            var removedOn = 0;
+            dynamic source = retained;
+            dynamic leaf = retainModel ? source.Rows[0].Child.Child : source;
+            leaf.AfterRemove = (Action)(() => removedOn = Environment.CurrentManagedThreadId);
+            for (var i = 0; i < 8 && (cell.IsAlive || !retainModel && (row.IsAlive || middle.IsAlive)); i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                PumpDispatcher(10);
+            }
+            Assert.False(cell.IsAlive, "A retained source kept the unmounted cell alive.");
+            if (!retainModel)
+            {
+                Assert.False(row.IsAlive, "A retained leaf kept the discarded row alive.");
+                Assert.False(middle.IsAlive, "A retained leaf kept its former parent alive.");
+            }
+
+            if (notifyFromWorker)
+                Task.Run(() => { leaf.Raise("Name"); }).GetAwaiter().GetResult();
+            else
+                ScheduleWeakListenerCleanup();
+            int Handlers() => retainModel
+                ? (int)source.Rows[0].Subscribers + (int)source.Rows[0].Child.Subscribers +
+                    (int)source.Rows[0].Child.Child.Subscribers
+                : (int)source.Subscribers;
+            for (var i = 0; i < 50 && Handlers() != 0; i++)
+                PumpDispatcher(20);
+            Assert.Equal(0, Handlers());
+            Assert.Equal(ownerThread, removedOn);
+            GC.KeepAlive(retained);
+        });
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static (WeakReference Cell, WeakReference Row, WeakReference Middle, object Retained)
+            DiscardGrid(NativeFixture fixture, bool retainModel)
+        {
+            var (cell, vm) = LoadDetachedPathCell(fixture);
+            dynamic row = vm.Rows[0], middle = row.Child, leaf = middle.Child;
+            Assert.True((int)leaf.Subscribers > 0);
+            return (new WeakReference(cell), new WeakReference((object)row), new WeakReference((object)middle),
+                retainModel ? (object)vm : (object)leaf);
+        }
+    }
+
+    [Fact]
+    public void Direct_DataGrid_recycling_equal_labels_switches_the_listener_without_a_transient_blank()
+    {
+        var fixture = PrepareDirectPathGrid("""<Column Bind="Child.Name" />""", 1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.BranchVm", true)!)!;
+            var branch = asm.GetType("NativePrepareFixture.Branch", true)!;
+            for (var i = 1; i < 128; i++)
+            {
+                dynamic item = Activator.CreateInstance(branch)!;
+                item.Child = (dynamic)Activator.CreateInstance(branch)!;
+                item.Child.Name = "Middle";
+                vm.Rows.Add(item);
+            }
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            grid.RowHeight = 24;
+            VirtualizingPanel.SetScrollUnit(grid, ScrollUnit.Item);
+            VirtualizingPanel.SetCacheLength(grid, new VirtualizationCacheLength(0));
+            VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
+            void Layout()
+            {
+                view.Measure(new Size(600, 300));
+                view.Arrange(new Rect(0, 0, 600, 300));
+                view.UpdateLayout();
+                grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                view.UpdateLayout();
+            }
+            Layout();
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var text = (TextBlock)grid.Columns[0].GetCellContent(row);
+            Assert.Equal("Middle", text.Text);
+            dynamic previous = vm.Rows[0].Child;
+            var descriptor = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+            var writes = 0;
+            void Changed(object? sender, EventArgs e) => writes++;
+            descriptor.AddValueChanged(text, Changed);
+            try
+            {
+                var panel = Assert.IsAssignableFrom<IScrollInfo>(VisualTreeHelper.GetParent(row));
+                panel.SetVerticalOffset(80);
+                Layout();
+                panel.SetVerticalOffset(110);
+                Layout();
+                Assert.True(row.GetIndex() >= 110, $"Row 0 recycled to {row.GetIndex()}, panel at {panel.VerticalOffset}.");
+                Assert.Same(text, grid.Columns[0].GetCellContent(row));
+                Assert.Equal(0, (int)previous.Subscribers);
+                Assert.Equal(0, writes);
+                dynamic current = row.Item;
+                Assert.Equal(1, (int)current.Child.Subscribers);
+                previous.Name = "Detached";
+                Assert.Equal("Middle", text.Text);
+                current.Child.Name = "Fresh";
+                Assert.Equal("Fresh", text.Text);
+                current.Child = null;
+                Assert.Empty(text.Text);
+                current.Child = previous;
+                Assert.Equal("Detached", text.Text);
+                ((DataGridCell)text.Parent).DataContext = BindingOperations.DisconnectedSource;
+                Assert.Empty(text.Text);
+                Assert.Equal(0, (int)previous.Subscribers);
+            }
+            finally { descriptor.RemoveValueChanged(text, Changed); }
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_detaches_old_paths_on_recycle_and_ignores_queued_work_after_unload()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Child.Name" />""", 1, (vm, grid, row) =>
+        {
+            var text = (TextBlock)grid.Columns[0].GetCellContent(row);
+            dynamic root = vm.Rows[0], other = vm.Other;
+            Task.Run(() => { root.Child.Child.Name = "Pending"; }).GetAwaiter().GetResult();
+            text.DataContext = other;
+            Assert.Equal("Other", text.Text);
+            Assert.Equal(0, (int)root.Child.Subscribers);
+            Assert.Equal(0, (int)root.Child.Child.Subscribers);
+            int reads = other.Child.Child.Reads;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(reads, (int)other.Child.Child.Reads);
+
+            Task.Run(() => { other.Child.Child.Name = "Detached"; }).GetAwaiter().GetResult();
+            text.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+            text.DataContext = root;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(0, (int)other.Subscribers);
+            Assert.Equal(0, (int)other.Child.Subscribers);
+            Assert.Equal(0, (int)other.Child.Child.Subscribers);
+            Assert.Equal(0, (int)root.Child.Child.Subscribers);
+            text.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            Assert.Equal("Pending", text.Text);
+            root.Child.Child.Name = "Live";
+            Assert.Equal("Live", text.Text);
+            text.DataContext = BindingOperations.DisconnectedSource;
+            Assert.Equal("", text.Text);
+            Assert.Equal(0, (int)root.Child.Child.Subscribers);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_dotted_paths_keep_WPF_copy_sort_and_guarded_two_way_editing()
+    {
+        RunDirectPathGrid("""
+            <Column Bind="Child.Child.Name" Editable="True" />
+            <Column Bind="Child.Name" Editable="True" />
+            """, 2, (vm, grid, row) =>
+        {
+            dynamic root = vm.Rows[0];
+            var column = grid.Columns[0];
+            Assert.Equal("Child.Child.Name", column.SortMemberPath);
+            Assert.Equal("Leaf", column.OnCopyingCellClipboardContent((object)root));
+            grid.CurrentCell = new DataGridCellInfo((object)root, column);
+            grid.UpdateLayout();
+            Assert.True(grid.BeginEdit());
+            var editor = Assert.IsAssignableFrom<TextBox>(column.GetCellContent(row));
+            Assert.True(BindingOperations.IsDataBound(editor, TextBox.TextProperty));
+            editor.Text = "Edited";
+            Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
+            Assert.Equal("Edited", (string)root.Child.Child.Name);
+            var text = (TextBlock)column.GetCellContent(row);
+            Assert.False(BindingOperations.IsDataBound(text, TextBlock.TextProperty));
+            Assert.Equal("Edited", text.Text);
+            // Editing must consult the actual row even before a worker refresh runs.
+            Task.Run(() => { root.Child.Child = null; }).GetAwaiter().GetResult();
+            Assert.False(grid.BeginEdit());
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("", text.Text);
+            grid.CurrentCell = new DataGridCellInfo((object)root, grid.Columns[1]);
+            grid.UpdateLayout();
+            Assert.True(grid.BeginEdit());
+            Assert.True(grid.CancelEdit(DataGridEditingUnit.Row));
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_escapes_keyword_segments_and_refreshes_signed_and_formatted_values_on_language_changes()
+    {
+        RunDirectPathGrid("""
+            <Column Bind="class.event" />
+            <Column Bind="Child.Count" />
+            <Column Bind="Child.Price" Format="N2" />
+            """, 3, (vm, grid, row) =>
+        {
+            var keyword = (TextBlock)grid.Columns[0].GetCellContent(row);
+            Assert.Equal("Middle", keyword.Text);
+            vm.Rows[0].Child.Name = "Keyword";
+            vm.Rows[0].Child.Raise("EVENT");
+            Assert.Equal("Keyword", keyword.Text);
+            vm.Other.Child.Name = "Replaced";
+            vm.Rows[0].Child = vm.Other.Child;
+            vm.Rows[0].Raise("Class");
+            Assert.Equal("Replaced", keyword.Text);
+            var signed = (TextBlock)grid.Columns[1].GetCellContent(row);
+            var formatted = (TextBlock)grid.Columns[2].GetCellContent(row);
+            Assert.Equal("-42", signed.Text);
+            Assert.Equal("1,234.56", formatted.Text);
+            grid.Language = XmlLanguage.GetLanguage("sv-SE");
+            var culture = grid.Language.GetSpecificCulture();
+            Assert.Equal((-42).ToString(culture), signed.Text);
+            Assert.Equal(1234.56m.ToString("N2", culture), formatted.Text);
+            Assert.Equal(formatted.Text, grid.Columns[2].OnCopyingCellClipboardContent((object)vm.Rows[0]));
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_changing_one_column_font_does_not_clear_unrelated_cell_values()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Name" />""", 1, (_, grid, row) =>
+        {
+            var column = (DataGridTextColumn)grid.Columns[0];
+            var text = (TextBlock)column.GetCellContent(row);
+            text.Foreground = Brushes.Green;
+            text.FontStyle = FontStyles.Italic;
+            var initialSize = text.FontSize;
+            column.FontSize = initialSize + 5;
+            Assert.Equal(initialSize + 5, text.FontSize);
+            Assert.Same(Brushes.Green, text.Foreground);
+            Assert.Equal(FontStyles.Italic, text.FontStyle);
+            column.ClearValue(DataGridTextColumn.FontSizeProperty);
+            Assert.Equal(initialSize, text.FontSize);
+            Assert.Same(Brushes.Green, text.Foreground);
+            Assert.Equal(FontStyles.Italic, text.FontStyle);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_clearing_column_fonts_restores_inherited_cell_values()
+    {
+        RunDirectPathGrid("""<Column Bind="Child.Name" />""", 1, (_, grid, row) =>
+        {
+            var column = (DataGridTextColumn)grid.Columns[0];
+            var text = (TextBlock)column.GetCellContent(row);
+            grid.FontSize = 16;
+            column.FontFamily = new FontFamily("Consolas");
+            column.FontSize = 24;
+            column.FontStyle = FontStyles.Italic;
+            column.FontWeight = FontWeights.Bold;
+            column.Foreground = Brushes.Crimson;
+            Assert.Equal(column.FontFamily, text.FontFamily);
+            Assert.Equal(24, text.FontSize);
+            Assert.Equal(FontStyles.Italic, text.FontStyle);
+            Assert.Equal(FontWeights.Bold, text.FontWeight);
+            Assert.Same(Brushes.Crimson, text.Foreground);
+            column.ClearValue(DataGridTextColumn.FontFamilyProperty);
+            column.ClearValue(DataGridTextColumn.FontSizeProperty);
+            column.ClearValue(DataGridTextColumn.FontStyleProperty);
+            column.ClearValue(DataGridTextColumn.FontWeightProperty);
+            column.ClearValue(DataGridTextColumn.ForegroundProperty);
+            Assert.Same(DependencyProperty.UnsetValue, text.ReadLocalValue(TextBlock.FontFamilyProperty));
+            Assert.Same(DependencyProperty.UnsetValue, text.ReadLocalValue(TextBlock.FontSizeProperty));
+            Assert.Same(DependencyProperty.UnsetValue, text.ReadLocalValue(TextBlock.FontStyleProperty));
+            Assert.Same(DependencyProperty.UnsetValue, text.ReadLocalValue(TextBlock.FontWeightProperty));
+            Assert.Same(DependencyProperty.UnsetValue, text.ReadLocalValue(TextBlock.ForegroundProperty));
+            Assert.Equal(16, text.FontSize);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_and_TextBlock_follow_dependency_properties_on_notifying_owners()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+                <TextBlock x:Name="Label" Text="{Bind Current.Detail.Name}" />
+                <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False">
+                    <Column Bind="Detail.Name" />
+                    <Column Bind="Code" />
+                </DataGrid>
+            </StackPanel>
+            """, dataType: "local:MixedVm", extraSource: """
+            using System.ComponentModel;
+            using System.Windows;
+            namespace NativePrepareFixture;
+            public sealed class Detail : DependencyObject, INotifyPropertyChanged
+            {
+                public static readonly DependencyProperty NameProperty =
+                    DependencyProperty.Register(nameof(Name), typeof(string), typeof(Detail), new PropertyMetadata("First"));
+                public string Name { get => (string)GetValue(NameProperty); set => SetValue(NameProperty, value); }
+                public event PropertyChangedEventHandler? PropertyChanged;
+            }
+            public sealed class MixedRow : INotifyPropertyChanged
+            {
+                public string Code => "A";
+                public Detail Detail { get; } = new();
+                public event PropertyChangedEventHandler? PropertyChanged;
+            }
+            public sealed class MixedVm : INotifyPropertyChanged
+            {
+                public MixedRow Current { get; } = new();
+                public MixedRow[] Rows => [Current];
+                public event PropertyChangedEventHandler? PropertyChanged;
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(4);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.MixedVm", true)!)!;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            var label = (TextBlock)view.FindName("Label");
+            using var host = new HwndSource(new HwndSourceParameters("MixedGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var native = (TextBlock)grid.Columns[0].GetCellContent(row);
+            var direct = (TextBlock)grid.Columns[1].GetCellContent(row);
+            Assert.True(BindingOperations.IsDataBound(label, TextBlock.TextProperty));
+            Assert.True(BindingOperations.IsDataBound(native, TextBlock.TextProperty));
+            Assert.False(BindingOperations.IsDataBound(direct, TextBlock.TextProperty));
+            Assert.Equal("First", native.Text);
+            vm.Current.Detail.Name = "Second";
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Second", label.Text);
+            Assert.Equal("Second", native.Text);
+            Assert.Equal(native.Text, grid.Columns[0].OnCopyingCellClipboardContent((object)vm.Current));
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_uses_WPF_for_dotted_paths_needing_native_events_or_validation()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False">
+                <Column Bind="Signal.Name" />
+                <Column Bind="Validated.Name" Editable="True" />
+            </DataGrid>
+            """, dataType: "local:SignalVm", extraSource: """
+            using System;
+            using System.Collections;
+            using System.Collections.ObjectModel;
+            using System.ComponentModel;
+            namespace NativePrepareFixture;
+            public sealed class SignalChild
+            {
+                private string name = "Original";
+                public event EventHandler? NameChanged;
+                public string Name { get => name; set { name = value; NameChanged?.Invoke(this, EventArgs.Empty); } }
+            }
+            public sealed class ValidatedChild : INotifyPropertyChanged, INotifyDataErrorInfo
+            {
+                public string Name { get; set; } = "Checked";
+                public event PropertyChangedEventHandler? PropertyChanged;
+                public event EventHandler<DataErrorsChangedEventArgs>? ErrorsChanged;
+                public bool HasErrors => true;
+                public IEnumerable GetErrors(string? propertyName) => new[] { "Needs review" };
+            }
+            public sealed class SignalRow : INotifyPropertyChanged
+            {
+                public SignalChild Signal { get; } = new();
+                public ValidatedChild Validated { get; } = new();
+                public event PropertyChangedEventHandler? PropertyChanged;
+            }
+            public sealed class SignalVm
+            {
+                public ObservableCollection<SignalRow> Rows { get; } = [new SignalRow()];
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SignalVm", true)!)!;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            using var host = new HwndSource(new HwndSourceParameters("SignalGridHost")
+                { WindowStyle = 0, Width = 600, Height = 300 });
+            host.RootVisual = view;
+            grid.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var signal = (TextBlock)grid.Columns[0].GetCellContent(row);
+            var validated = (TextBlock)grid.Columns[1].GetCellContent(row);
+            Assert.True(BindingOperations.IsDataBound(signal, TextBlock.TextProperty));
+            Assert.True(BindingOperations.IsDataBound(validated, TextBlock.TextProperty));
+            Assert.True(Validation.GetHasError(validated));
+            Assert.Equal("Original", signal.Text);
+            vm.Rows[0].Signal.Name = "Changed";
+            Assert.Equal("Changed", signal.Text);
         });
     }
 }

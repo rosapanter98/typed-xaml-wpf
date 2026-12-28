@@ -25,10 +25,22 @@ It returns exit code `1` if it finds issues and supports `--json`.
 `analyze` reports valid, broken, convertible and unverified bindings (including
 read-only code-behind `DataContext` inference). Pass `--summary`, `--broken-only`,
 `--fail-on-broken`, or `--json` for CI checks.
-Pass `--perf` (optionally with `--json`) to statically analyze XAML files for
-unvirtualized lists/grids (`PERF001`), `DataTrigger`s (`PERF002`),
-`DynamicResource`s (`PERF003`), `MultiBinding`s/converters (`PERF004`), and
-uncompiled bindings (`PERF005`) inside `DataTemplate`s without running a build.
+
+Run `analyze --perf` with a project, solution, folder or XAML file for a static
+review without building the app. Add `--json` for findings by file and rule.
+
+- `PERF001` checks list and grid virtualization. It follows `ItemsPanel` references
+  through visible dictionaries in the same file, including inline merges.
+  Static references see prior entries. Dynamic references can use local
+  style resources. External dictionaries and the runtime host of a reusable
+  template can leave a reference unresolved.
+- Inside data templates, `PERF002` flags `DataTrigger` and `MultiDataTrigger`,
+  `PERF003` flags `DynamicResource`, `PERF004` flags `MultiBinding`, `PriorityBinding`
+  and converters, and `PERF005` flags uncompiled bindings.
+
+Use findings to choose what to measure. For example, check whether a
+`PriorityBinding` relies on asynchronous fallback before replacing it.
+
 Use `analyze MyApp.csproj --compact-preview` to check for naming conflicts
 before adopting 2.0 defaults. Preview a project change with
 `dotnet typed-xaml opt-out MyApp.csproj`. Add `--properties` or `--extensions`
@@ -44,14 +56,15 @@ A failed verification rolls the edits back.
 
 For a Native project, `dotnet typed-xaml expand .\Views\Editor.xaml`
 prints the prepared WPF markup and generated C# without editing the source.
-Add `--json` for one result per target framework. In 3.5.0, `hotReloadCSharp`
+Add `--json` for one result per target framework. `hotReloadCSharp`
 includes the Hot Reload helper when the project generates one. `eject` omits
 that helper from the exported WPF project. Run these commands on trusted
 projects because they build the application.
 
 Run `dotnet typed-xaml ai-rules --stdout` to review guidance for a coding assistant,
 including [grid editing](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md),
-`tx:Form.IsDirty` and direct binding options.
+`tx:Match`, typed method arguments, localization, theme checks and direct
+bindings for eligible cells and template triggers.
 See the [output formats and file locations](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#3-ai-assistant-rules-cli) before writing a rules file.
 
 Use the same version of the CLI and the library for Native projects.

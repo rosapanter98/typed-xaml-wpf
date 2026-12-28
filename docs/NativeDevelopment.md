@@ -154,11 +154,19 @@ the verified package. Add `-Toolkit` to check the [MVVM Toolkit quickstart](Quic
 Pass `-SdkVersion` to test a specific .NET 10 or 11 SDK.
 
 To test an upgrade from 3.3.0 and a rollback without cleaning, first
-[verify the local 3.5.0 package](../eng/Test-Native.ps1). Use a fresh
+[verify the local package](../eng/Test-Native.ps1). Use a fresh
 output directory. The first restore needs access to NuGet.org.
 
 ~~~powershell
 ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.3.0 -OutputRoot (Join-Path $run 'upgrade')
+~~~
+
+To compare two locally verified builds, point `-BaselineVerificationRoot`
+at the earlier `Test-Native.ps1` output. The check verifies both archive
+hashes and uses the local feeds for the upgrade and rollback.
+
+~~~powershell
+./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.5.0 -BaselineVerificationRoot $verified35 -OutputRoot (Join-Path $run 'upgrade-local')
 ~~~
 
 Earlier tests with 0.8.0 development packages covered these scenarios.
@@ -1025,9 +1033,9 @@ configuration. Change one page's `Tag`, build, then build again without
 changing any source. Discard the warm-up round and alternate project order.
 
 Run [Measure-WpfBindings.ps1](../eng/Measure-WpfBindings.ps1) with the same
-kind of verified package receipt and a fresh output folder. It builds two
-BAML views with the same recycling DataGrid and
-10,000-row model. The fixture verifies the stock path and compiled accessor,
+kind of verified package receipt and a fresh output folder. The default
+mode builds two BAML views with the same recycling DataGrid and 10,000-row
+model. The fixture verifies the stock path and compiled accessor,
 then runs three warm-up pairs followed by the requested measured pairs.
 The first grid alternates throughout, and the receipt records the warm-up
 count and every measured sample. The scrolling workload
@@ -1110,6 +1118,47 @@ excluding MSBuild and WPF.
 
 [Historical benchmark notes](https://github.com/rosapanter98/typed-xaml-wpf/blob/v0.7.0/docs/NativeDevelopment.md#benchmark-wpf-builds)
 cover earlier compiler versions and experiments.
+
+### Measure direct cells and triggers
+
+To repeat the [3.6 comparison](BindingComparison.md#direct-cells-and-triggers-in-36),
+use a local package verified with [Test-Native.ps1](../eng/Test-Native.ps1).
+Here `$run` is a fresh output directory and `$verified` contains the receipt.
+
+~~~powershell
+./eng/Measure-WpfBindings.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run 'direct-templates') -DirectTemplates -RowCount 250000 -Repetitions 12
+~~~
+
+This mode builds separate stock and direct BAML views. Each pair exercises
+one column in a detached, recycling DataGrid. Before timing, the fixture
+checks the binding or trigger type and the output at every scroll position.
+The dotted workload uses 31 distinct initial names. `TwoLabels` repeats that
+column with two alternating names while keeping every row and customer
+distinct. Before warm-up, the fixture changes and restores one customer
+at a time and checks every visible cell. This catches a listener attached
+to the wrong customer even when the names match.
+The trigger workloads mix matching and nonmatching conditions.
+All measurements include layout and dispatcher processing.
+
+- **Scrolling** visits 100 positions across the entire collection.
+- **Updating** notifies every realized row at the last position 51 times.
+  A dotted update changes the leaf property. `Status` alternates enum values.
+  `Amount` changes a decimal formatted with `N2`. The odd number of sweeps
+  exposes stale cells when the fixture checks the final values.
+- **Repeated notifications** use the same decimal column in `SameAmount`.
+  Scrolling still visits distinct prices. During updates the price stays
+  constant, so the fixture checks the getter count for each visible row.
+
+Each workload discards seven warm-up pairs. An even number of measured
+pairs balances which implementation goes first. Use a multiple of four
+to balance order against the initial values as well. Each block starts
+with stock first, then direct first twice, then stock first again.
+`result.json` includes the package hash, runtime, per-run timings,
+current-thread managed allocations and medians. `NotificationAllocatedBytes`
+counts the subset of `UpdateAllocatedBytes` spent in setters and synchronous
+notifications before each layout and dispatcher pass. `MaximumRealizedRows` is
+the largest final viewport across pairs. Compare runs on a quiet
+machine. These measurements exclude window composition, input and editing.
 
 ### Measure peer source generators
 
@@ -1289,7 +1338,7 @@ building the candidate and verifying its symbols.
 
 The shared compiler fork carries the WPF changes under `typed-xaml-support`.
 Use the `CompilerRevision` returned by the preflight for the release record.
-The 3.5.0 checkout pins `f1583fc`, which adds support for global
+The 3.6.0 checkout pins `f1583fc`, which adds support for global
 CLR namespace assembly references and normalizes conditional property element URIs.
 
 Set up [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
@@ -1324,7 +1373,7 @@ gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candida
 The workflow builds and tests the selected commit and its pinned compiler
 with Git line endings. It produces the package and symbols for review.
 
-For 3.5.0, rehearse the stable version on the integrated commit with
+For 3.6.0, rehearse the stable version on the integrated commit with
 `publish=false` and `publish-vsix=false`. The consumer job runs in parallel
 with reproduction and ARM64 verification. It checks the exact package hash,
 upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0 and 3.3.0 and rolls back

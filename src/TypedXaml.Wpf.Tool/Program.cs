@@ -11,7 +11,7 @@ internal static partial class Program
 
     private const string Usage = """
         dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources|--compact-preview] [--summary|--broken-only] [--fail-on-broken] [--json]
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--json]
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]
         dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
         dotnet typed-xaml opt-out <project.csproj> [--properties|--extensions] [--scratch <directory>] [--apply]
         dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]

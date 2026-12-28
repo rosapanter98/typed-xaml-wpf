@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -38,6 +39,28 @@ internal static partial class PerfAnalyzer
         IReadOnlyList<PerfFinding> Findings,
         IReadOnlyList<string> ParseWarnings);
 
+    internal sealed record PerfFix(
+        string RuleId,
+        string FilePath,
+        int Line,
+        int Column,
+        string Before,
+        string After,
+        bool Applied,
+        int Start,
+        int Length,
+        string Replacement);
+
+    private sealed record PerfSourceDocument(byte[] Bytes, string Text, Encoding Encoding, byte[] Preamble)
+    {
+        public byte[] Encode(string text)
+        {
+            var encoded = Encoding.GetBytes(text);
+            if (Preamble.Length == 0) return encoded;
+            return [.. Preamble, .. encoded];
+        }
+    }
+
     internal static readonly PerfRule Perf001 = new("PERF001", PerfSeverity.High, "Unvirtualized list/grid");
     internal static readonly PerfRule Perf002 = new("PERF002", PerfSeverity.High, "DataTrigger inside DataTemplate");
     internal static readonly PerfRule Perf003 = new("PERF003", PerfSeverity.Medium, "DynamicResource inside DataTemplate");
@@ -59,6 +82,16 @@ internal static partial class PerfAnalyzer
         "StackPanel", "WrapPanel"
     };
 
+    private static readonly HashSet<string> UnsafeBindingProperties = new(StringComparer.Ordinal)
+    {
+        "ElementName",
+        "RelativeSource",
+        "Source",
+        "Converter",
+        "XPath",
+        "BindsDirectlyToSource"
+    };
+
     private static readonly HashSet<string> SkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
         "bin", "obj", ".git", ".vs", "node_modules"
@@ -75,15 +108,15 @@ internal static partial class PerfAnalyzer
 
     internal static int Run(string[] args)
     {
-        if (!TryParseArgs(args, out var targetArg, out var json, out var showHelp))
+        if (!TryParseArgs(args, out var targetArg, out var json, out var fix, out var apply, out var showHelp))
         {
-            Console.Error.WriteLine("Usage: dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--json]");
+            Console.Error.WriteLine("Usage: dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]");
             return 2;
         }
 
         if (showHelp)
         {
-            Console.WriteLine("dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--json]");
+            Console.WriteLine("dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]");
             return 0;
         }
 
@@ -96,14 +129,21 @@ internal static partial class PerfAnalyzer
                 return 2;
             }
 
-            var report = AnalyzeTarget(input);
+            var (report, fixes, analyzedContents) = AnalyzeTargetCore(input, computeFixes: fix);
             foreach (var warning in report.ParseWarnings)
                 Console.Error.WriteLine(warning);
 
+            if (fix && apply && fixes.Count > 0)
+                fixes = ApplyFixes(fixes, analyzedContents);
+
             if (json)
-                Console.WriteLine(FormatJsonReport(report));
+                Console.WriteLine(FormatJsonReport(report, fix ? fixes : null));
             else
+            {
                 Console.Write(FormatTextReport(report));
+                if (fix)
+                    Console.Write(FormatFixesText(fixes, applied: apply));
+            }
 
             return 0;
         }
@@ -115,10 +155,18 @@ internal static partial class PerfAnalyzer
         }
     }
 
-    private static bool TryParseArgs(string[] args, out string? target, out bool json, out bool showHelp)
+    private static bool TryParseArgs(
+        string[] args,
+        out string? target,
+        out bool json,
+        out bool fix,
+        out bool apply,
+        out bool showHelp)
     {
         target = null;
         json = false;
+        fix = false;
+        apply = false;
         showHelp = false;
         var perfSeen = false;
 
@@ -143,6 +191,16 @@ internal static partial class PerfAnalyzer
                 json = true;
                 continue;
             }
+            if (arg == "--fix" && !fix)
+            {
+                fix = true;
+                continue;
+            }
+            if (arg == "--apply" && !apply)
+            {
+                apply = true;
+                continue;
+            }
             if (!arg.StartsWith("-", StringComparison.Ordinal) && target is null)
             {
                 target = arg;
@@ -151,7 +209,7 @@ internal static partial class PerfAnalyzer
             return false;
         }
 
-        return perfSeen;
+        return perfSeen && (!apply || fix);
     }
 
     private static string? ResolveInputPath(string? targetArg)
@@ -177,11 +235,17 @@ internal static partial class PerfAnalyzer
         return null;
     }
 
-    internal static PerfReport AnalyzeTarget(string inputPath)
+    internal static PerfReport AnalyzeTarget(string inputPath) =>
+        AnalyzeTargetCore(inputPath, computeFixes: false).Report;
+
+    private static (PerfReport Report, IReadOnlyList<PerfFix> Fixes, IReadOnlyDictionary<string, string> AnalyzedContents)
+        AnalyzeTargetCore(string inputPath, bool computeFixes)
     {
         var fullInput = Path.GetFullPath(inputPath);
         var targets = DiscoverXamlTargets(fullInput, out var projectsScanned);
         var findings = new List<PerfFinding>();
+        var fixes = new List<PerfFix>();
+        var analyzedContents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var warnings = new List<string>();
 
         foreach (var (project, file) in targets)
@@ -200,8 +264,14 @@ internal static partial class PerfAnalyzer
 
             try
             {
-                var fileFindings = AnalyzeXaml(content, file, project);
+                var fileFixes = computeFixes ? new List<PerfFix>() : null;
+                var fileFindings = AnalyzeXamlCore(content, file, project, fileFixes);
                 findings.AddRange(fileFindings);
+                if (fileFixes is { Count: > 0 })
+                {
+                    fixes.AddRange(fileFixes);
+                    analyzedContents[file] = content;
+                }
             }
             catch (XmlException error)
             {
@@ -214,6 +284,14 @@ internal static partial class PerfAnalyzer
             .ThenBy(f => f.Line)
             .ThenBy(f => f.Column)
             .ThenBy(f => f.RuleId, StringComparer.Ordinal)
+            .ToArray();
+
+        var sortedFixes = fixes
+            .OrderBy(f => f.FilePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(f => f.Line)
+            .ThenBy(f => f.Column)
+            .ThenBy(f => f.RuleId, StringComparer.Ordinal)
+            .ThenBy(f => f.Start)
             .ToArray();
 
         var fileSummaries = sortedFindings
@@ -231,10 +309,18 @@ internal static partial class PerfAnalyzer
             })
             .ToArray();
 
-        return new PerfReport(fullInput, projectsScanned, targets.Count, fileSummaries, sortedFindings, warnings);
+        var report = new PerfReport(fullInput, projectsScanned, targets.Count, fileSummaries, sortedFindings, warnings);
+        return (report, sortedFixes, analyzedContents);
     }
 
-    internal static IReadOnlyList<PerfFinding> AnalyzeXaml(string xaml, string filePath, string projectPath = "")
+    internal static IReadOnlyList<PerfFinding> AnalyzeXaml(string xaml, string filePath, string projectPath = "") =>
+        AnalyzeXamlCore(xaml, filePath, projectPath, fixes: null);
+
+    private static IReadOnlyList<PerfFinding> AnalyzeXamlCore(
+        string xaml,
+        string filePath,
+        string projectPath,
+        List<PerfFix>? fixes)
     {
         var document = XDocument.Parse(xaml, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
         const string design = "http://schemas.microsoft.com/expression/blend/2008";
@@ -246,7 +332,8 @@ internal static partial class PerfAnalyzer
         if (document.Root is null) return [];
 
         var findings = new List<PerfFinding>();
-        VisitElement(document.Root, insideDataTemplate: false, new PanelResources(), filePath, projectPath, findings);
+        var lineStarts = fixes is not null ? BuildLineStarts(xaml) : null;
+        VisitElement(document.Root, enclosingDataTemplate: null, new PanelResources(), fixes is not null ? xaml : null, lineStarts, filePath, projectPath, findings, fixes);
         return findings;
     }
 
@@ -567,17 +654,21 @@ internal static partial class PerfAnalyzer
 
     private static void VisitElement(
         XElement element,
-        bool insideDataTemplate,
+        XElement? enclosingDataTemplate,
         PanelResources resources,
+        string? sourceText,
+        int[]? lineStarts,
         string filePath,
         string projectPath,
-        List<PerfFinding> findings)
+        List<PerfFinding> findings,
+        List<PerfFix>? fixes)
     {
+        var insideDataTemplate = enclosingDataTemplate is not null;
         var localName = WpfName(element);
 
         // PERF001: Unvirtualized list/grid controls (anywhere in XAML, including inside templates).
         if (localName is not null && ListControlNames.Contains(localName))
-            CheckListVirtualization(element, resources, filePath, projectPath, findings);
+            CheckListVirtualization(element, resources, sourceText, lineStarts, filePath, projectPath, findings, fixes);
 
         if (insideDataTemplate)
         {
@@ -633,19 +724,27 @@ internal static partial class PerfAnalyzer
 
         // HierarchicalDataTemplate binds its own ItemsSource on each generated tree item.
         if (insideDataTemplate || localName == "HierarchicalDataTemplate")
-            CheckAttributesInTemplate(element, filePath, projectPath, findings);
+        {
+            var activeTemplate = localName == "HierarchicalDataTemplate" ? element : enclosingDataTemplate;
+            CheckAttributesInTemplate(element, activeTemplate, sourceText, lineStarts, filePath, projectPath, findings, fixes);
+        }
 
-        var childInsideDataTemplate = insideDataTemplate || localName is "DataTemplate" or "HierarchicalDataTemplate";
+        var childDataTemplate = localName is "DataTemplate" or "HierarchicalDataTemplate"
+            ? element
+            : enclosingDataTemplate;
         foreach (var child in element.Elements())
-            VisitElement(child, childInsideDataTemplate, resources, filePath, projectPath, findings);
+            VisitElement(child, childDataTemplate, resources, sourceText, lineStarts, filePath, projectPath, findings, fixes);
     }
 
     private static void CheckListVirtualization(
         XElement element,
         PanelResources resources,
+        string? sourceText,
+        int[]? lineStarts,
         string filePath,
         string projectPath,
-        List<PerfFinding> findings)
+        List<PerfFinding> findings,
+        List<PerfFix>? fixes)
     {
         var controlName = element.Name.LocalName;
         var flaggedOnControl = false;
@@ -735,6 +834,12 @@ internal static partial class PerfAnalyzer
                 col,
                 "<ItemsControl> with ItemsSource defaults to a non-virtualizing StackPanel.",
                 "Use <ListBox> or supply a virtualizing ItemsPanel and a scrolling template."));
+
+            if (fixes is not null && sourceText is not null && lineStarts is not null &&
+                TryCreatePerf001Fix(element, sourceText, lineStarts, filePath, line, col, out var perf001Fix))
+            {
+                fixes.Add(perf001Fix);
+            }
         }
     }
 
@@ -792,9 +897,13 @@ internal static partial class PerfAnalyzer
 
     private static void CheckAttributesInTemplate(
         XElement element,
+        XElement? activeDataTemplate,
+        string? sourceText,
+        int[]? lineStarts,
         string filePath,
         string projectPath,
-        List<PerfFinding> findings)
+        List<PerfFinding> findings,
+        List<PerfFix>? fixes)
     {
         var elementLocalName = WpfName(element);
         foreach (var attribute in element.Attributes())
@@ -810,17 +919,22 @@ internal static partial class PerfAnalyzer
                 attribute.Name.LocalName == "Binding" &&
                 elementLocalName is "DataTrigger" or "Condition";
 
-            InspectMarkupExtension(parsed, attribute, isTriggerBindingAttr, filePath, projectPath, findings);
+            InspectMarkupExtension(parsed, attribute, activeDataTemplate, isNested: false, isTriggerBindingAttr, sourceText, lineStarts, filePath, projectPath, findings, fixes);
         }
     }
 
     private static void InspectMarkupExtension(
         MarkupExtensionNode node,
         XAttribute attribute,
+        XElement? activeDataTemplate,
+        bool isNested,
         bool bindingAlreadyReported,
+        string? sourceText,
+        int[]? lineStarts,
         string filePath,
         string projectPath,
-        List<PerfFinding> findings)
+        List<PerfFinding> findings,
+        List<PerfFix>? fixes)
     {
         var ext = ExtensionName(attribute.Parent!, node);
         var (line, col) = GetLineInfo(attribute);
@@ -877,11 +991,361 @@ internal static partial class PerfAnalyzer
                     col,
                     $"Uncompiled reflection {{Binding}} on '{attribute.Name.LocalName}' inside <DataTemplate> allocates WPF BindingExpressions per row.",
                     "Replace with compiled {Bind ...} on the TypedXaml direct binding engine."));
+
+                if (fixes is not null && !isNested && sourceText is not null && lineStarts is not null &&
+                    TryCreatePerf005Fix(node, attribute, activeDataTemplate, sourceText, lineStarts, filePath, line, col, out var perf005Fix))
+                {
+                    fixes.Add(perf005Fix);
+                }
             }
         }
 
         foreach (var nested in node.NestedExtensions)
-            InspectMarkupExtension(nested, attribute, IsCompositeBinding(ext), filePath, projectPath, findings);
+            InspectMarkupExtension(nested, attribute, activeDataTemplate, isNested: true, IsCompositeBinding(ext), sourceText, lineStarts, filePath, projectPath, findings, fixes);
+    }
+
+    private static bool TryCreatePerf001Fix(
+        XElement element,
+        string source,
+        int[] lineStarts,
+        string filePath,
+        int line,
+        int column,
+        out PerfFix fix)
+    {
+        fix = null!;
+
+        // Never insert a duplicate Virtualize / Items.Virtualize attribute.
+        var hasVirtualizeAttr = element.Attributes().Any(a =>
+            (IsWpf(a.Name.Namespace) || a.Name.Namespace == TypedXamlNamespace) &&
+            a.Name.LocalName is "Virtualize" or "Items.Virtualize");
+        if (hasVirtualizeAttr) return false;
+
+        if (!TryGetOffset(lineStarts, source.Length, line, column, out var nameOffset))
+            return false;
+
+        if (!TryFindStartTagClose(source, nameOffset, out var closeOffset, out var gtOffset))
+            return false;
+
+        var insertPos = closeOffset;
+        while (insertPos > nameOffset && char.IsWhiteSpace(source[insertPos - 1]))
+            insertPos--;
+
+        var txPrefix = element.GetPrefixOfNamespace(TypedXamlNamespace);
+        var attributeText = !string.IsNullOrEmpty(txPrefix)
+            ? $"{txPrefix}:Items.Virtualize=\"True\""
+            : "Virtualize=\"True\"";
+        var replacement = " " + attributeText;
+
+        var tagStart = nameOffset - 1;
+        var rawBefore = source[tagStart..(gtOffset + 1)];
+        var relInsert = insertPos - tagStart;
+        var rawAfter = string.Concat(rawBefore.AsSpan(0, relInsert), replacement, rawBefore.AsSpan(relInsert));
+
+        fix = new PerfFix(
+            Perf001.Id,
+            filePath,
+            line,
+            column,
+            NormalizeSnippet(rawBefore),
+            NormalizeSnippet(rawAfter),
+            Applied: false,
+            Start: insertPos,
+            Length: 0,
+            Replacement: replacement);
+        return true;
+    }
+
+    private static bool TryCreatePerf005Fix(
+        MarkupExtensionNode node,
+        XAttribute attribute,
+        XElement? activeDataTemplate,
+        string source,
+        int[] lineStarts,
+        string filePath,
+        int line,
+        int column,
+        out PerfFix fix)
+    {
+        fix = null!;
+
+        if (!HasExplicitDataType(activeDataTemplate))
+            return false;
+
+        if (node.Arguments.Any(a => a.Name is not null && UnsafeBindingProperties.Contains(a.Name)))
+            return false;
+
+        var owner = attribute.Parent;
+        if (owner is null) return false;
+
+        var txPrefix = owner.GetPrefixOfNamespace(TypedXamlNamespace);
+        if (string.IsNullOrEmpty(txPrefix) && !IsWpf(owner.GetDefaultNamespace()))
+            return false;
+
+        var replacementExt = !string.IsNullOrEmpty(txPrefix) ? $"{txPrefix}:Bind" : "Bind";
+
+        if (!TryGetOffset(lineStarts, source.Length, line, column, out var attrOffset))
+            return false;
+
+        if (!TryLocateAttributeValue(source, attrOffset, out var valueStart, out var valueEnd))
+            return false;
+
+        var valueSpan = source.AsSpan(valueStart, valueEnd - valueStart);
+        if (valueSpan.Length < 2 || valueSpan[0] != '{' || valueSpan[1] == '}')
+            return false;
+
+        var rel = 1;
+        while (rel < valueSpan.Length && char.IsWhiteSpace(valueSpan[rel]))
+            rel++;
+
+        if (!valueSpan[rel..].StartsWith(node.Name.AsSpan(), StringComparison.Ordinal))
+            return false;
+
+        var afterName = rel + node.Name.Length;
+        if (afterName >= valueSpan.Length ||
+            (!char.IsWhiteSpace(valueSpan[afterName]) && valueSpan[afterName] is not (',' or '}')))
+            return false;
+
+        var editStart = valueStart + rel;
+        var editLength = node.Name.Length;
+        var rawBefore = valueSpan.ToString();
+        var rawAfter = string.Concat(valueSpan[..rel], replacementExt, valueSpan[afterName..]);
+
+        fix = new PerfFix(
+            Perf005.Id,
+            filePath,
+            line,
+            column,
+            NormalizeSnippet(rawBefore),
+            NormalizeSnippet(rawAfter),
+            Applied: false,
+            Start: editStart,
+            Length: editLength,
+            Replacement: replacementExt);
+        return true;
+    }
+
+    private static bool HasExplicitDataType(XElement? template)
+    {
+        if (template is null) return false;
+
+        foreach (var attr in template.Attributes())
+        {
+            if (attr.Name.LocalName != "DataType") continue;
+            var ns = attr.Name.Namespace;
+            if (ns == Xaml || ns == TypedXamlNamespace || IsWpf(ns))
+            {
+                var value = attr.Value.Trim();
+                if (value.Length > 0 && !IsNullExtension(template, value))
+                    return true;
+            }
+        }
+
+        foreach (var child in template.Elements())
+        {
+            if (IsWpf(child.Name.Namespace) &&
+                child.Name.LocalName is "DataTemplate.DataType" or "HierarchicalDataTemplate.DataType" &&
+                child.Element(Xaml + "Null") is null &&
+                (child.HasElements || !string.IsNullOrWhiteSpace(child.Value)))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static int[] BuildLineStarts(string text)
+    {
+        var starts = new List<int> { 0 };
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n')
+                    i++;
+                starts.Add(i + 1);
+            }
+            else if (text[i] == '\n')
+            {
+                starts.Add(i + 1);
+            }
+        }
+        return starts.ToArray();
+    }
+
+    private static bool TryGetOffset(int[] lineStarts, int textLength, int line, int column, out int offset)
+    {
+        offset = -1;
+        if (line < 1 || column < 1 || line > lineStarts.Length)
+            return false;
+        var candidate = lineStarts[line - 1] + (column - 1);
+        if (candidate < 0 || candidate >= textLength)
+            return false;
+        offset = candidate;
+        return true;
+    }
+
+    private static bool TryFindStartTagClose(string source, int nameOffset, out int closeOffset, out int gtOffset)
+    {
+        closeOffset = -1;
+        gtOffset = -1;
+        if (nameOffset <= 0 || nameOffset >= source.Length || source[nameOffset - 1] != '<')
+            return false;
+
+        var quote = '\0';
+        for (var i = nameOffset; i < source.Length; i++)
+        {
+            var ch = source[i];
+            if (quote != '\0')
+            {
+                if (ch == quote) quote = '\0';
+                continue;
+            }
+            if (ch is '"' or '\'')
+            {
+                quote = ch;
+                continue;
+            }
+            if (ch == '>')
+            {
+                gtOffset = i;
+                closeOffset = i > nameOffset && source[i - 1] == '/' ? i - 1 : i;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryLocateAttributeValue(string source, int attrOffset, out int valueStart, out int valueEnd)
+    {
+        valueStart = -1;
+        valueEnd = -1;
+        if (attrOffset < 0 || attrOffset >= source.Length) return false;
+
+        var i = attrOffset;
+        while (i < source.Length && !char.IsWhiteSpace(source[i]) && source[i] != '=' && source[i] != '>' && source[i] != '<')
+            i++;
+        if (i == attrOffset) return false;
+
+        while (i < source.Length && char.IsWhiteSpace(source[i])) i++;
+        if (i >= source.Length || source[i] != '=') return false;
+        i++;
+
+        while (i < source.Length && char.IsWhiteSpace(source[i])) i++;
+        if (i >= source.Length || source[i] is not ('"' or '\'')) return false;
+
+        var quote = source[i];
+        valueStart = i + 1;
+        var end = source.IndexOf(quote, valueStart);
+        if (end < 0) return false;
+
+        valueEnd = end;
+        return true;
+    }
+
+    private static string NormalizeSnippet(string text)
+    {
+        if (!text.Contains('\n') && !text.Contains('\r'))
+            return text;
+
+        var sb = new StringBuilder(text.Length);
+        var inWhitespace = false;
+        foreach (var ch in text)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!inWhitespace)
+                {
+                    sb.Append(' ');
+                    inWhitespace = true;
+                }
+            }
+            else
+            {
+                sb.Append(ch);
+                inWhitespace = false;
+            }
+        }
+        return sb.ToString().Trim();
+    }
+
+    private static IReadOnlyList<PerfFix> ApplyFixes(
+        IReadOnlyList<PerfFix> fixes,
+        IReadOnlyDictionary<string, string> analyzedContents)
+    {
+        var prepared = new List<(string FilePath, byte[] UpdatedBytes)>();
+
+        foreach (var group in fixes.GroupBy(f => f.FilePath, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var filePath = group.Key;
+            var rawBytes = File.ReadAllBytes(filePath);
+            var document = DecodeSourceDocument(filePath, rawBytes);
+            if (!analyzedContents.TryGetValue(filePath, out var analyzedText) ||
+                !string.Equals(document.Text, analyzedText, StringComparison.Ordinal))
+            {
+                throw new IOException($"{filePath} changed during analysis. Run the command again.");
+            }
+
+            var updatedText = ApplyEditsToText(document.Text, group.ToArray());
+            prepared.Add((filePath, document.Encode(updatedText)));
+        }
+
+        foreach (var (filePath, updatedBytes) in prepared)
+            File.WriteAllBytes(filePath, updatedBytes);
+
+        return fixes.Select(f => f with { Applied = true }).ToArray();
+    }
+
+    internal static string ApplyEditsToText(string source, IReadOnlyList<PerfFix> fileFixes)
+    {
+        var ordered = fileFixes
+            .OrderByDescending(f => f.Start)
+            .ThenByDescending(f => f.Length)
+            .ToArray();
+
+        var builder = new StringBuilder(source);
+        var nextBoundary = source.Length;
+        var lastZeroLengthStart = -1;
+        foreach (var fix in ordered)
+        {
+            if (fix.Start < 0 || fix.Length < 0 || fix.Start + fix.Length > nextBoundary ||
+                (fix.Length == 0 && fix.Start == lastZeroLengthStart))
+            {
+                throw new InvalidDataException($"Conflicting or out-of-range perf fix in {fix.FilePath} at {fix.Line}:{fix.Column}.");
+            }
+            builder.Remove(fix.Start, fix.Length).Insert(fix.Start, fix.Replacement);
+            nextBoundary = fix.Start;
+            if (fix.Length == 0) lastZeroLengthStart = fix.Start;
+        }
+
+        var updated = builder.ToString();
+        using var xml = XmlReader.Create(new StringReader(updated), new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null
+        });
+        while (xml.Read()) { }
+        return updated;
+    }
+
+    private static PerfSourceDocument DecodeSourceDocument(string file, byte[] bytes)
+    {
+        var fallback = NativeInputFile.DeclaredEncoding(bytes, bytes.Length)
+            ?? new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), fallback, detectEncodingFromByteOrderMarks: true);
+        string text;
+        try { text = reader.ReadToEnd(); }
+        catch (DecoderFallbackException error)
+        {
+            throw new InvalidDataException($"Could not read {file}. Save it as UTF-8, or name its encoding in the XML declaration. {error.Message}", error);
+        }
+        var encoding = reader.CurrentEncoding;
+        var preamble = encoding.GetPreamble();
+        var hasPreamble = preamble.Length > 0 && bytes.AsSpan().StartsWith(preamble);
+        var document = new PerfSourceDocument(bytes, text, encoding, hasPreamble ? preamble : []);
+        if (!document.Encode(text).AsSpan().SequenceEqual(bytes))
+            throw new InvalidDataException($"The encoding of {file} does not round-trip through the source reader.");
+        return document;
     }
 
     private sealed record MarkupArgument(string? Name, string RawValue);
@@ -1368,43 +1832,93 @@ internal static partial class PerfAnalyzer
         return writer.ToString();
     }
 
-    internal static string FormatJsonReport(PerfReport report)
+    internal static string FormatFixesText(IReadOnlyList<PerfFix> fixes, bool applied)
     {
-        var payload = new
+        using var writer = new StringWriter();
+        writer.WriteLine();
+        writer.WriteLine(applied ? "Applied fixes:" : "Proposed fixes (preview):");
+        if (fixes.Count == 0)
+        {
+            writer.WriteLine("  No auto-fixable performance issues found.");
+            if (applied)
+                writer.WriteLine("Applied 0 fix(es) in 0 file(s).");
+            return writer.ToString();
+        }
+
+        var fileCount = fixes.Select(f => f.FilePath).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        foreach (var fix in fixes)
+            writer.WriteLine($"  {fix.FilePath}({fix.Line},{fix.Column}) {fix.RuleId}: {fix.Before} -> {fix.After}");
+
+        if (applied)
+            writer.WriteLine($"Applied {fixes.Count} fix(es) in {fileCount} file(s).");
+        else
+            writer.WriteLine($"Previewed {fixes.Count} fix(es) in {fileCount} file(s). Run with --apply to write {fixes.Count} fix(es).");
+
+        return writer.ToString();
+    }
+
+    internal static string FormatJsonReport(PerfReport report, IReadOnlyList<PerfFix>? fixes = null)
+    {
+        var summary = new
+        {
+            projectsScanned = report.ProjectsScanned,
+            xamlFilesScanned = report.XamlFilesScanned,
+            filesWithFindings = report.Files.Count,
+            totalFindings = report.Findings.Count,
+            bySeverity = CountBySeverity(report.Findings),
+            byRule = CountByRule(report.Findings)
+        };
+        var files = report.Files.Select(f => new
+        {
+            project = f.Project,
+            file = f.File,
+            totalFindings = f.TotalFindings,
+            bySeverity = f.BySeverity,
+            byRule = f.ByRule
+        }).ToArray();
+        var findings = report.Findings.Select(f => new
+        {
+            ruleId = f.RuleId,
+            severity = f.Severity.ToString(),
+            project = f.Project,
+            file = f.File,
+            line = f.Line,
+            column = f.Column,
+            message = f.Message,
+            suggestion = f.Suggestion
+        }).ToArray();
+
+        if (fixes is null)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                mode = "perf",
+                input = report.Input,
+                summary,
+                files,
+                findings
+            }, JsonOptions);
+        }
+
+        return JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
             mode = "perf",
             input = report.Input,
-            summary = new
-            {
-                projectsScanned = report.ProjectsScanned,
-                xamlFilesScanned = report.XamlFilesScanned,
-                filesWithFindings = report.Files.Count,
-                totalFindings = report.Findings.Count,
-                bySeverity = CountBySeverity(report.Findings),
-                byRule = CountByRule(report.Findings)
-            },
-            files = report.Files.Select(f => new
-            {
-                project = f.Project,
-                file = f.File,
-                totalFindings = f.TotalFindings,
-                bySeverity = f.BySeverity,
-                byRule = f.ByRule
-            }).ToArray(),
-            findings = report.Findings.Select(f => new
+            summary,
+            files,
+            findings,
+            fixes = fixes.Select(f => new
             {
                 ruleId = f.RuleId,
-                severity = f.Severity.ToString(),
-                project = f.Project,
-                file = f.File,
+                filePath = f.FilePath,
                 line = f.Line,
                 column = f.Column,
-                message = f.Message,
-                suggestion = f.Suggestion
+                before = f.Before,
+                after = f.After,
+                applied = f.Applied
             }).ToArray()
-        };
-
-        return JsonSerializer.Serialize(payload, JsonOptions);
+        }, JsonOptions);
     }
 }

@@ -7,6 +7,7 @@ using System.Text;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Binding;
@@ -24,7 +25,7 @@ internal sealed class WpfNativeDirectDataTriggers
 
     private readonly IReadOnlyDictionary<(int Line, int Column), XElement> elementsByLocation;
     private readonly HashSet<XElement>? dataContextBoundaries;
-    private readonly HashSet<XElement> claimedElements = new();
+    private readonly HashSet<(XElement Element, bool Inline)> claimedElements = new();
     private readonly HashSet<XamlPropertyElement> claimedTriggers = new();
     private readonly List<Entry> entries = new();
 
@@ -38,11 +39,56 @@ internal sealed class WpfNativeDirectDataTriggers
         Int64
     }
 
-    private sealed record TriggerCondition(
-        string PropertyName,
-        ConditionKind Kind,
-        string LiteralCode,
-        bool IsNullable);
+    private sealed class TriggerCondition : IEquatable<TriggerCondition>
+    {
+        internal string? PropertyName { get; }
+        internal string? ExpressionCode { get; }
+        internal ConditionKind Kind { get; }
+        internal string LiteralCode { get; }
+        internal bool IsNullable { get; }
+        internal ImmutableArray<ImmutableArray<IPropertySymbol>> ObservedPaths { get; }
+
+        internal bool IsExpression => ExpressionCode is not null;
+
+        internal TriggerCondition(
+            string? propertyName,
+            string? expressionCode,
+            ConditionKind kind,
+            string literalCode,
+            bool isNullable,
+            ImmutableArray<ImmutableArray<IPropertySymbol>> observedPaths)
+        {
+            PropertyName = propertyName;
+            ExpressionCode = expressionCode;
+            Kind = kind;
+            LiteralCode = literalCode;
+            IsNullable = isNullable;
+            ObservedPaths = observedPaths;
+        }
+
+        public bool Equals(TriggerCondition? other) =>
+            other is not null &&
+            Kind == other.Kind &&
+            IsNullable == other.IsNullable &&
+            string.Equals(PropertyName, other.PropertyName, StringComparison.Ordinal) &&
+            string.Equals(ExpressionCode, other.ExpressionCode, StringComparison.Ordinal) &&
+            string.Equals(LiteralCode, other.LiteralCode, StringComparison.Ordinal);
+
+        public override bool Equals(object? obj) => Equals(obj as TriggerCondition);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = (int)Kind;
+                hash = (hash * 397) ^ (IsNullable ? 1 : 0);
+                hash = (hash * 397) ^ (PropertyName is null ? 0 : StringComparer.Ordinal.GetHashCode(PropertyName));
+                hash = (hash * 397) ^ (ExpressionCode is null ? 0 : StringComparer.Ordinal.GetHashCode(ExpressionCode));
+                hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(LiteralCode);
+                return hash;
+            }
+        }
+    }
 
     private sealed record Test(TriggerCondition Condition, XAttribute BindingAttribute, IPropertySymbol Property);
 
@@ -92,7 +138,7 @@ internal sealed class WpfNativeDirectDataTriggers
         if (!InheritsFrom(hostType, "System.Windows.FrameworkElement"))
             return;
         if (!elementsByLocation.TryGetValue((hostNode.Line, hostNode.Column), out var targetElement) ||
-            targetElement.Parent is null || claimedElements.Contains(targetElement))
+            targetElement.Parent is null || claimedElements.Contains((targetElement, true)))
             return;
 
         var templateRoot = FindEnclosingDataTemplateRoot(targetElement);
@@ -243,7 +289,7 @@ internal sealed class WpfNativeDirectDataTriggers
                         !namedTargets.TryGetValue((template, name), out target) || target is null ||
                         !SymbolEqualityComparer.Default.Equals(target.RowType, rowType))
                         return;
-                    if (source is null && !claimedElements.Contains(target.Element))
+                    if (source is null && !claimedElements.Contains((target.Element, false)))
                     {
                         source = target;
                         sourceName = name;
@@ -267,7 +313,7 @@ internal sealed class WpfNativeDirectDataTriggers
                 inline is not null && HasEnclosingTemplateTriggers(template, pair.Key.Element, pair.Value)))
             return;
         entries.Add(new Entry(source, sourceName, triggers.MoveToImmutable()));
-        claimedElements.Add(source.Element);
+        claimedElements.Add((source.Element, inline is not null));
         directBindings.AddRange(bindings);
         claimedTriggers.Add(property);
     }
@@ -357,13 +403,15 @@ internal sealed class WpfNativeDirectDataTriggers
             EmitScope(sb, indent, className, scope.Key, scope.Max(entry => entry.Triggers.Length));
 
         var plans = entries.Select(entry => new ConditionPlan(entry)).ToArray();
-        EmitChangeTracking(sb, indent, plans);
-        EmitApplySlot(sb, indent, plans);
+        var hasAnyHops = plans.Any(plan => plan.HasHops);
+        var hasNestedHops = plans.Any(plan => plan.Hops.Any(hop => hop.ParentHop >= 0));
+        EmitChangeTracking(sb, indent, plans, hasAnyHops);
+        EmitApplySlot(sb, indent, plans, hasAnyHops);
 
         // The trigger helper can also be compiled independently under C# 7.3.
         EmitRuntimeClasses(sb, indent, scopes.Length == 1
             ? scopes[0].Key + "StateProperty"
-            : "named ? StateProperty : StyleStateProperty");
+            : "named ? StateProperty : StyleStateProperty", hasAnyHops, hasNestedHops);
 
         sb.Append(indent).AppendLine("}");
         if (hasNamespace)
@@ -432,26 +480,133 @@ internal sealed class WpfNativeDirectDataTriggers
             """);
     }
 
+    private readonly struct SignalKey : IEquatable<SignalKey>
+    {
+        internal int OwnerHop { get; }
+        internal string PropertyName { get; }
+
+        internal SignalKey(int ownerHop, string propertyName)
+        {
+            OwnerHop = ownerHop;
+            PropertyName = propertyName;
+        }
+
+        public bool Equals(SignalKey other) =>
+            OwnerHop == other.OwnerHop &&
+            string.Equals(PropertyName, other.PropertyName, StringComparison.OrdinalIgnoreCase);
+
+        public override bool Equals(object? obj) => obj is SignalKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                return (OwnerHop * 397) ^ StringComparer.OrdinalIgnoreCase.GetHashCode(PropertyName);
+            }
+        }
+    }
+
+    private sealed class HopSpec
+    {
+        internal int Index { get; }
+        internal int ParentHop { get; }
+        internal ImmutableArray<IPropertySymbol> Steps { get; }
+        internal ITypeSymbol OwnerType { get; }
+        internal int TriggerSignalIndex { get; }
+
+        internal HopSpec(int index, int parentHop, ImmutableArray<IPropertySymbol> steps, ITypeSymbol ownerType, int triggerSignalIndex)
+        {
+            Index = index;
+            ParentHop = parentHop;
+            Steps = steps;
+            OwnerType = ownerType;
+            TriggerSignalIndex = triggerSignalIndex;
+        }
+    }
+
     // The same getter can participate in several triggers and comparisons. Listen for
     // its name once, then read each distinct CLR getter once per invalidation. A simple
     // one-property slot has no partial updates, so its results can live in locals.
     private sealed class ConditionPlan
     {
-        internal IGrouping<string, TriggerCondition>[] Signals { get; }
+        internal SignalKey[] Signals { get; }
+        internal HopSpec[] Hops { get; }
+        internal TriggerCondition[] Conditions { get; }
         internal Dictionary<TriggerCondition, string> Results { get; } = new();
+        internal Dictionary<TriggerCondition, int[]> ConditionSignals { get; } = new();
         internal bool Incremental => Signals.Length > 1;
+        internal bool HasHops => Hops.Length > 0;
 
         internal ConditionPlan(Entry entry)
         {
-            var tests = entry.Triggers.SelectMany(trigger => trigger.Conditions)
+            Conditions = entry.Triggers.SelectMany(trigger => trigger.Conditions)
                 .Select(test => test.Condition).Distinct().ToArray();
-            Signals = tests.GroupBy(test => test.PropertyName, StringComparer.OrdinalIgnoreCase).ToArray();
-            for (var i = 0; i < tests.Length; i++)
-                Results.Add(tests[i], (Incremental ? "values.C" : "m") + i.ToString(CultureInfo.InvariantCulture));
+
+            var signalList = new List<SignalKey>();
+            var signalMap = new Dictionary<SignalKey, int>();
+            var hopList = new List<HopSpec>();
+            var hopMap = new Dictionary<(int ParentHop, string StepKey), int>();
+
+            int AddSignal(int ownerHop, string propertyName)
+            {
+                var key = new SignalKey(ownerHop, propertyName);
+                if (!signalMap.TryGetValue(key, out var idx))
+                {
+                    idx = signalList.Count;
+                    signalList.Add(key);
+                    signalMap.Add(key, idx);
+                }
+                return idx;
+            }
+
+            foreach (var condition in Conditions)
+            {
+                var deps = new List<int>();
+                foreach (var path in condition.ObservedPaths)
+                {
+                    var currentOwnerHop = -1;
+                    var pendingSteps = new List<IPropertySymbol>();
+                    for (var i = 0; i < path.Length; i++)
+                    {
+                        var step = path[i];
+                        var isLast = i == path.Length - 1;
+                        if (pendingSteps.Count == 0)
+                        {
+                            var sig = AddSignal(currentOwnerHop, step.Name);
+                            if (!deps.Contains(sig)) deps.Add(sig);
+                        }
+                        if (isLast)
+                            break;
+
+                        pendingSteps.Add(step);
+                        if (CanNotify(step.Type))
+                        {
+                            var stepKey = string.Join(".", pendingSteps.Select(s => s.Name));
+                            var hopKey = (currentOwnerHop, stepKey);
+                            if (!hopMap.TryGetValue(hopKey, out var hopIndex))
+                            {
+                                var triggerSignal = AddSignal(currentOwnerHop, pendingSteps[0].Name);
+                                hopIndex = hopList.Count;
+                                hopList.Add(new HopSpec(hopIndex, currentOwnerHop, pendingSteps.ToImmutableArray(), step.Type, triggerSignal));
+                                hopMap.Add(hopKey, hopIndex);
+                            }
+                            currentOwnerHop = hopIndex;
+                            pendingSteps.Clear();
+                        }
+                    }
+                }
+                deps.Sort();
+                ConditionSignals.Add(condition, deps.ToArray());
+            }
+
+            Signals = signalList.ToArray();
+            Hops = hopList.ToArray();
+            for (var i = 0; i < Conditions.Length; i++)
+                Results.Add(Conditions[i], (Incremental ? "values.C" : "m") + i.ToString(CultureInfo.InvariantCulture));
         }
     }
 
-    private static void EmitChangeTracking(StringBuilder sb, string indent, ConditionPlan[] plans)
+    private static void EmitChangeTracking(StringBuilder sb, string indent, ConditionPlan[] plans, bool hasAnyHops)
     {
         // Slots reuse the same field indices. State belongs to a single target element.
         var maxProperties = plans.Max(plan => plan.Signals.Length);
@@ -471,28 +626,129 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("    }");
         sb.AppendLine();
 
-        sb.Append(indent).AppendLine("    private static bool RecordChange(int slot, string name, ref Changes changes)");
+        if (hasAnyHops)
+        {
+            sb.Append(indent).AppendLine("    private static int HopCount(int slot)");
+            sb.Append(indent).AppendLine("    {");
+            sb.Append(indent).AppendLine("        switch (slot)");
+            sb.Append(indent).AppendLine("        {");
+            for (var i = 0; i < plans.Length; i++)
+            {
+                if (plans[i].HasHops)
+                    sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture))
+                        .Append(": return ").Append(plans[i].Hops.Length.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
+            }
+            sb.Append(indent).AppendLine("            default: return 0;");
+            sb.Append(indent).AppendLine("        }");
+            sb.Append(indent).AppendLine("    }");
+            sb.AppendLine();
+        }
+
+        if (!hasAnyHops)
+        {
+            sb.Append(indent).AppendLine("    private static bool RecordChange(int slot, string name, ref Changes changes)");
+            sb.Append(indent).AppendLine("    {");
+            sb.Append(indent).AppendLine("        if (changes.All) return true;");
+            sb.Append(indent).AppendLine("        if (string.IsNullOrEmpty(name)) { changes.All = true; return true; }");
+            sb.Append(indent).AppendLine("        switch (slot)");
+            sb.Append(indent).AppendLine("        {");
+            for (var i = 0; i < plans.Length; i++)
+            {
+                var signals = plans[i].Signals;
+                sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
+                for (var p = 0; p < signals.Length; p++)
+                {
+                    sb.Append(indent).Append(signals.Length == 1 ? "                return " : "                if (")
+                        .Append("string.Equals(name, ").Append(CodeGenUtilities.EscapeStringLiteral(signals[p].PropertyName))
+                        .Append(", global::System.StringComparison.OrdinalIgnoreCase)");
+                    if (signals.Length == 1)
+                        sb.AppendLine(";");
+                    else
+                        sb.Append(") { changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; return true; }");
+                }
+                if (signals.Length > 1)
+                    sb.Append(indent).AppendLine("                return false;");
+            }
+            sb.Append(indent).AppendLine("            default:");
+            sb.Append(indent).AppendLine("                return false;");
+            sb.Append(indent).AppendLine("        }");
+            sb.Append(indent).AppendLine("    }");
+            sb.AppendLine();
+            return;
+        }
+
+        sb.Append(indent).AppendLine("    private static bool RecordChange(int slot, object source, object[] hopOwners, object sender, string name, ref Changes changes)");
         sb.Append(indent).AppendLine("    {");
         sb.Append(indent).AppendLine("        if (changes.All) return true;");
-        sb.Append(indent).AppendLine("        if (string.IsNullOrEmpty(name)) { changes.All = true; return true; }");
         sb.Append(indent).AppendLine("        switch (slot)");
         sb.Append(indent).AppendLine("        {");
         for (var i = 0; i < plans.Length; i++)
         {
-            var signals = plans[i].Signals;
+            var plan = plans[i];
+            var signals = plan.Signals;
             sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
-            for (var p = 0; p < signals.Length; p++)
+            sb.Append(indent).AppendLine("            {");
+            if (!plan.HasHops)
             {
-                sb.Append(indent).Append(signals.Length == 1 ? "                return " : "                if (")
-                    .Append("string.Equals(name, ").Append(CodeGenUtilities.EscapeStringLiteral(signals[p].Key))
-                    .Append(", global::System.StringComparison.OrdinalIgnoreCase)");
-                if (signals.Length == 1)
-                    sb.AppendLine(";");
-                else
-                    sb.Append(") { changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; return true; }");
+                sb.Append(indent).AppendLine("                if (!global::System.Object.ReferenceEquals(sender, source)) return false;");
+                sb.Append(indent).AppendLine("                if (string.IsNullOrEmpty(name)) { changes.All = true; return true; }");
+                for (var p = 0; p < signals.Length; p++)
+                {
+                    sb.Append(indent).Append(signals.Length == 1 ? "                return " : "                if (")
+                        .Append("string.Equals(name, ").Append(CodeGenUtilities.EscapeStringLiteral(signals[p].PropertyName))
+                        .Append(", global::System.StringComparison.OrdinalIgnoreCase)");
+                    if (signals.Length == 1)
+                        sb.AppendLine(";");
+                    else
+                        sb.Append(") { changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; return true; }");
+                }
+                if (signals.Length > 1)
+                    sb.Append(indent).AppendLine("                return false;");
             }
-            if (signals.Length > 1)
-                sb.Append(indent).AppendLine("                return false;");
+            else
+            {
+                sb.Append(indent).AppendLine("                bool matched = false;");
+                sb.Append(indent).AppendLine("                if (global::System.Object.ReferenceEquals(sender, source))");
+                sb.Append(indent).AppendLine("                {");
+                sb.Append(indent).AppendLine("                    if (string.IsNullOrEmpty(name)) { changes.All = true; return true; }");
+                for (var p = 0; p < signals.Length; p++)
+                {
+                    if (signals[p].OwnerHop != -1) continue;
+                    sb.Append(indent).Append("                    if (string.Equals(name, ")
+                        .Append(CodeGenUtilities.EscapeStringLiteral(signals[p].PropertyName))
+                        .Append(", global::System.StringComparison.OrdinalIgnoreCase)) { changes.P")
+                        .Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; matched = true; }");
+                }
+                sb.Append(indent).AppendLine("                }");
+                sb.Append(indent).AppendLine("                if (hopOwners != null)");
+                sb.Append(indent).AppendLine("                {");
+                for (var h = 0; h < plan.Hops.Length; h++)
+                {
+                    var hopSignals = Enumerable.Range(0, signals.Length).Where(p => signals[p].OwnerHop == h).ToArray();
+                    if (hopSignals.Length == 0) continue;
+                    sb.Append(indent).Append("                    if (global::System.Object.ReferenceEquals(sender, global::System.Threading.Volatile.Read(ref hopOwners[")
+                        .Append(h.ToString(CultureInfo.InvariantCulture)).AppendLine("])))");
+                    sb.Append(indent).AppendLine("                    {");
+                    sb.Append(indent).Append("                        if (string.IsNullOrEmpty(name)) {");
+                    foreach (var p in hopSignals)
+                        sb.Append(" changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).Append(" = true;");
+                    sb.AppendLine(" matched = true; }");
+                    sb.Append(indent).AppendLine("                        else");
+                    sb.Append(indent).AppendLine("                        {");
+                    foreach (var p in hopSignals)
+                    {
+                        sb.Append(indent).Append("                            if (string.Equals(name, ")
+                            .Append(CodeGenUtilities.EscapeStringLiteral(signals[p].PropertyName))
+                            .Append(", global::System.StringComparison.OrdinalIgnoreCase)) { changes.P")
+                            .Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; matched = true; }");
+                    }
+                    sb.Append(indent).AppendLine("                        }");
+                    sb.Append(indent).AppendLine("                    }");
+                }
+                sb.Append(indent).AppendLine("                }");
+                sb.Append(indent).AppendLine("                return matched;");
+            }
+            sb.Append(indent).AppendLine("            }");
         }
         sb.Append(indent).AppendLine("            default:");
         sb.Append(indent).AppendLine("                return false;");
@@ -501,9 +757,11 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.AppendLine();
     }
 
-    private void EmitApplySlot(StringBuilder sb, string indent, ConditionPlan[] plans)
+    private void EmitApplySlot(StringBuilder sb, string indent, ConditionPlan[] plans, bool hasAnyHops)
     {
-        sb.Append(indent).AppendLine("    private static void ApplySlot(int slot, global::System.Windows.FrameworkElement element, object rowObj, Changes dirty, ref ConditionValues values, ref int lastMask, ref bool invalidated)");
+        sb.Append(indent).Append("    private static void ApplySlot(int slot, ")
+            .Append(hasAnyHops ? "TriggerState state, " : "")
+            .AppendLine("global::System.Windows.FrameworkElement element, object rowObj, Changes dirty, ref ConditionValues values, ref int lastMask, ref bool invalidated)");
         sb.Append(indent).AppendLine("    {");
         sb.Append(indent).AppendLine("        switch (slot)");
         sb.Append(indent).AppendLine("        {");
@@ -519,11 +777,26 @@ internal sealed class WpfNativeDirectDataTriggers
                     sb.Append(indent).Append("                bool m").Append(m.ToString(CultureInfo.InvariantCulture)).AppendLine(" = false;");
             sb.Append(indent).Append("                if (rowObj is ").Append(rowTypeName).AppendLine(" row)");
             sb.Append(indent).AppendLine("                {");
-            for (var p = 0; p < plan.Signals.Length; p++)
-                EmitReads(sb, indent + "                    ", plan, p);
+            if (plan.HasHops)
+                EmitHopRefreshes(sb, indent + "                    ", plan);
+            EmitReads(sb, indent + "                    ", plan);
             sb.Append(indent).AppendLine("                }");
-            if (plan.Incremental)
+            if (plan.HasHops && plan.Incremental)
+            {
+                sb.Append(indent).AppendLine("                else");
+                sb.Append(indent).AppendLine("                {");
+                sb.Append(indent).AppendLine("                    state.DetachAllHops();");
+                sb.Append(indent).AppendLine("                    values = default;");
+                sb.Append(indent).AppendLine("                }");
+            }
+            else if (plan.HasHops)
+            {
+                sb.Append(indent).AppendLine("                else state.DetachAllHops();");
+            }
+            else if (plan.Incremental)
+            {
                 sb.Append(indent).AppendLine("                else values = default;");
+            }
             sb.Append(indent).Append("                int mask = ");
             for (var t = 0; t < entry.Triggers.Length; t++)
             {
@@ -556,36 +829,149 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.AppendLine();
     }
 
-    private static void EmitReads(StringBuilder sb, string indent, ConditionPlan plan, int signal)
+    private static void EmitHopRefreshes(StringBuilder sb, string indent, ConditionPlan plan)
     {
-        if (plan.Incremental)
+        for (var h = 0; h < plan.Hops.Length; h++)
         {
-            sb.Append(indent).Append("if (dirty.All || dirty.P")
-                .Append(signal.ToString(CultureInfo.InvariantCulture)).AppendLine(")");
+            var hop = plan.Hops[h];
+            var idx = h.ToString(CultureInfo.InvariantCulture);
+            var hopType = hop.OwnerType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            var parentGuard = hop.ParentHop < 0
+                ? "dirty.All"
+                : "refreshHop" + hop.ParentHop.ToString(CultureInfo.InvariantCulture);
+            sb.Append(indent).Append("bool refreshHop").Append(idx).Append(" = ").Append(parentGuard)
+                .Append(" || dirty.P").Append(hop.TriggerSignalIndex.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
+            sb.Append(indent).Append("if (refreshHop").Append(idx).AppendLine(")");
             sb.Append(indent).AppendLine("{");
+            sb.Append(indent).Append("    ").Append(hopType).Append(" hop").Append(idx).AppendLine(" = null;");
+            sb.Append(indent).Append("    bool hop").Append(idx).AppendLine("Ok = false;");
+            if (hop.ParentHop < 0)
+            {
+                sb.Append(indent).AppendLine("    try");
+                sb.Append(indent).AppendLine("    {");
+                sb.Append(indent).Append("        hop").Append(idx).Append(" = ")
+                    .Append(EmitHopAccess("row", hop.Steps)).AppendLine(";");
+                sb.Append(indent).Append("        hop").Append(idx).AppendLine("Ok = true;");
+                sb.Append(indent).AppendLine("    }");
+                sb.Append(indent).AppendLine("    catch (global::System.Exception error) when (CanRecover(error)) { }");
+            }
+            else
+            {
+                var parentHop = plan.Hops[hop.ParentHop];
+                var parentType = parentHop.OwnerType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                var parentVar = "parent" + idx;
+                sb.Append(indent).Append("    var ").Append(parentVar).Append(" = state.GetHopOwner(")
+                    .Append(hop.ParentHop.ToString(CultureInfo.InvariantCulture)).Append(") as ").Append(parentType).AppendLine(";");
+                sb.Append(indent).Append("    if (").Append(parentVar).AppendLine(" != null)");
+                sb.Append(indent).AppendLine("    {");
+                sb.Append(indent).AppendLine("        try");
+                sb.Append(indent).AppendLine("        {");
+                sb.Append(indent).Append("            hop").Append(idx).Append(" = ")
+                    .Append(EmitHopAccess(parentVar, hop.Steps)).AppendLine(";");
+                sb.Append(indent).Append("            hop").Append(idx).AppendLine("Ok = true;");
+                sb.Append(indent).AppendLine("        }");
+                sb.Append(indent).AppendLine("        catch (global::System.Exception error) when (CanRecover(error)) { }");
+                sb.Append(indent).AppendLine("    }");
+            }
+            sb.Append(indent).Append("    if (hop").Append(idx).Append("Ok) state.ObserveHop(")
+                .Append(idx).Append(", hop").Append(idx).AppendLine(");");
+            sb.Append(indent).Append("    else state.DetachHop(").Append(idx).AppendLine(");");
+            sb.Append(indent).AppendLine("    if (invalidated) return;");
+            sb.Append(indent).AppendLine("}");
         }
-        var pad = plan.Incremental ? indent + "    " : indent;
-        // WPF listens case-insensitively, but C# can expose two distinct getters.
-        foreach (var group in plan.Signals[signal].GroupBy(test => test.PropertyName, StringComparer.Ordinal))
+    }
+
+    private static string EmitHopAccess(string parentVar, ImmutableArray<IPropertySymbol> steps)
+    {
+        var sb = new StringBuilder(parentVar);
+        var liftedNull = false;
+        for (var i = 0; i < steps.Length; i++)
         {
+            if (i > 0)
+            {
+                var prevType = steps[i - 1].Type;
+                var nullablePrev = liftedNull || !prevType.IsValueType ||
+                    prevType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+                if (nullablePrev) liftedNull = true;
+                sb.Append(nullablePrev ? "?." : ".");
+            }
+            else
+            {
+                sb.Append('.');
+            }
+            sb.Append(CodeGenUtilities.EscapeIdentifier(steps[i].Name));
+        }
+        return sb.ToString();
+    }
+
+    private static void EmitReads(StringBuilder sb, string indent, ConditionPlan plan)
+    {
+        var simpleBySignal = plan.Conditions
+            .Where(c => !c.IsExpression)
+            .GroupBy(c => plan.ConditionSignals[c][0]);
+        foreach (var sigGroup in simpleBySignal)
+        {
+            var signal = sigGroup.Key;
+            if (plan.Incremental)
+            {
+                sb.Append(indent).Append("if (dirty.All || dirty.P")
+                    .Append(signal.ToString(CultureInfo.InvariantCulture)).AppendLine(")");
+                sb.Append(indent).AppendLine("{");
+            }
+            var pad = plan.Incremental ? indent + "    " : indent;
+            // WPF listens case-insensitively, but C# can expose two distinct getters.
+            foreach (var group in sigGroup.GroupBy(test => test.PropertyName!, StringComparer.Ordinal))
+            {
+                sb.Append(pad).AppendLine("try");
+                sb.Append(pad).AppendLine("{");
+                sb.Append(pad).Append("    var value = row.").Append(CodeGenUtilities.EscapeIdentifier(group.Key)).AppendLine(";");
+                foreach (var test in group)
+                    sb.Append(pad).Append("    ").Append(plan.Results[test]).Append(" = ").Append(EmitCondition(test)).AppendLine(";");
+                sb.Append(pad).AppendLine("}");
+                // A failed getter unsets only its own comparisons. New locals start false.
+                sb.Append(pad).Append("catch (global::System.Exception error) when (CanRecover(error)) {");
+                if (plan.Incremental)
+                    foreach (var test in group)
+                        sb.Append(" ").Append(plan.Results[test]).Append(" = false;");
+                sb.AppendLine(" }");
+            }
+            if (plan.Incremental)
+                sb.Append(indent).AppendLine("}");
+        }
+
+        var exprGroups = plan.Conditions
+            .Where(c => c.IsExpression)
+            .GroupBy(c => c.ExpressionCode!, StringComparer.Ordinal);
+        foreach (var group in exprGroups)
+        {
+            var deps = plan.ConditionSignals[group.First()];
+            if (plan.Incremental)
+            {
+                sb.Append(indent).Append("if (dirty.All");
+                foreach (var dep in deps)
+                    sb.Append(" || dirty.P").Append(dep.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine(")");
+                sb.Append(indent).AppendLine("{");
+            }
+            var pad = plan.Incremental ? indent + "    " : indent;
             sb.Append(pad).AppendLine("try");
             sb.Append(pad).AppendLine("{");
-            sb.Append(pad).Append("    var value = row.").Append(CodeGenUtilities.EscapeIdentifier(group.Key)).AppendLine(";");
+            sb.Append(pad).AppendLine("    var __context = row;");
+            sb.Append(pad).Append("    var value = (").Append(group.Key).AppendLine(");");
             foreach (var test in group)
                 sb.Append(pad).Append("    ").Append(plan.Results[test]).Append(" = ").Append(EmitCondition(test)).AppendLine(";");
             sb.Append(pad).AppendLine("}");
-            // A failed getter unsets only its own comparisons. New locals start false.
             sb.Append(pad).Append("catch (global::System.Exception error) when (CanRecover(error)) {");
             if (plan.Incremental)
                 foreach (var test in group)
                     sb.Append(" ").Append(plan.Results[test]).Append(" = false;");
             sb.AppendLine(" }");
+            if (plan.Incremental)
+                sb.Append(indent).AppendLine("}");
         }
-        if (plan.Incremental)
-            sb.Append(indent).AppendLine("}");
     }
 
-    private static void EmitRuntimeClasses(StringBuilder sb, string indent, string stateProperty)
+    private static void EmitRuntimeClasses(StringBuilder sb, string indent, string stateProperty, bool hasAnyHops, bool hasNestedHops)
     {
         sb.Append(indent).AppendLine("    private static readonly object BoxedTrue = true;");
         sb.Append(indent).AppendLine("    private static readonly object BoxedFalse = false;");
@@ -604,9 +990,17 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("        private readonly int slot;");
         sb.Append(indent).AppendLine("        private readonly bool named;");
         sb.Append(indent).AppendLine("        private readonly global::System.Windows.DependencyPropertyChangedEventHandler contextChanged;");
+        if (hasAnyHops)
+            sb.Append(indent).AppendLine("        private readonly object[] hopOwners;");
         sb.Append(indent).AppendLine("        private global::System.Windows.FrameworkElement contextOwner;");
         sb.Append(indent).AppendLine("        private bool connected;");
         sb.Append(indent).AppendLine("        private volatile global::System.ComponentModel.INotifyPropertyChanged source;");
+        if (hasAnyHops)
+        {
+            sb.Append(indent).AppendLine("        private object observedRow;");
+            sb.Append(indent).AppendLine("        private global::System.WeakReference<TriggerState> weakSelf;");
+            sb.Append(indent).AppendLine("        private PropertyLink[] hopLinks;");
+        }
         sb.Append(indent).AppendLine("        private PropertyLink listener;");
         sb.Append(indent).AppendLine("        private object currentRow;");
         sb.Append(indent).AppendLine("        private int lastMask;");
@@ -626,6 +1020,11 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("            this.slot = slot;");
         sb.Append(indent).AppendLine("            this.named = named;");
         sb.Append(indent).AppendLine("            contextChanged = OnDataContextChanged;");
+        if (hasAnyHops)
+        {
+            sb.Append(indent).AppendLine("            var hopCount = HopCount(slot);");
+            sb.Append(indent).AppendLine("            if (hopCount > 0) hopOwners = new object[hopCount];");
+        }
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         // The presenter owns a template trigger. Its first named target may override
@@ -670,24 +1069,91 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("            Refresh(new Changes { All = true });");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("        private void SyncSource()");
-        sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            var notifier = currentRow as global::System.ComponentModel.INotifyPropertyChanged;");
-        sb.Append(indent).AppendLine("            if (global::System.Object.ReferenceEquals(source, notifier)) return;");
-        sb.Append(indent).AppendLine("            DetachSource();");
-        sb.Append(indent).AppendLine("            if (invalidated || notifier == null) return;");
-        sb.Append(indent).AppendLine("            source = notifier;");
-        sb.Append(indent).AppendLine("            if (listener == null)");
-        sb.Append(indent).AppendLine("                listener = new PropertyLink(new global::System.WeakReference<TriggerState>(this));");
-        sb.Append(indent).AppendLine("            listener.Attach(notifier);");
-        sb.Append(indent).AppendLine("        }");
-        sb.AppendLine();
-        sb.Append(indent).AppendLine("        private void DetachSource()");
-        sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            source = null;");
-        sb.Append(indent).AppendLine("            unchecked { rowGeneration++; }");
-        sb.Append(indent).AppendLine("            listener?.Detach();");
-        sb.Append(indent).AppendLine("        }");
+        if (hasAnyHops)
+        {
+            sb.Append(indent).AppendLine("        private PropertyLink CreateLink()");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            if (weakSelf == null) weakSelf = new global::System.WeakReference<TriggerState>(this);");
+            sb.Append(indent).AppendLine("            return new PropertyLink(weakSelf);");
+            sb.Append(indent).AppendLine("        }");
+            sb.AppendLine();
+            if (hasNestedHops)
+            {
+                sb.Append(indent).AppendLine("        internal object GetHopOwner(int index) => hopOwners[index];");
+                sb.AppendLine();
+            }
+            sb.Append(indent).AppendLine("        internal void ObserveHop(int index, object owner)");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            if (invalidated) return;");
+            sb.Append(indent).AppendLine("            if (global::System.Object.ReferenceEquals(hopOwners[index], owner)) return;");
+            sb.Append(indent).AppendLine("            DetachHop(index);");
+            sb.Append(indent).AppendLine("            if (invalidated || owner == null) return;");
+            sb.Append(indent).AppendLine("            global::System.Threading.Volatile.Write(ref hopOwners[index], owner);");
+            sb.Append(indent).AppendLine("            if (owner is global::System.ComponentModel.INotifyPropertyChanged notifier)");
+            sb.Append(indent).AppendLine("            {");
+            sb.Append(indent).AppendLine("                if (hopLinks == null) hopLinks = new PropertyLink[hopOwners.Length];");
+            sb.Append(indent).AppendLine("                if (hopLinks[index] == null) hopLinks[index] = CreateLink();");
+            sb.Append(indent).AppendLine("                hopLinks[index].Attach(notifier);");
+            sb.Append(indent).AppendLine("            }");
+            sb.Append(indent).AppendLine("        }");
+            sb.AppendLine();
+            sb.Append(indent).AppendLine("        internal void DetachHop(int index)");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            global::System.Threading.Volatile.Write(ref hopOwners[index], null);");
+            sb.Append(indent).AppendLine("            if (hopLinks != null) hopLinks[index]?.Detach();");
+            sb.Append(indent).AppendLine("        }");
+            sb.AppendLine();
+            sb.Append(indent).AppendLine("        internal void DetachAllHops()");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            if (hopOwners == null) return;");
+            sb.Append(indent).AppendLine("            for (var i = hopOwners.Length - 1; i >= 0; i--)");
+            sb.Append(indent).AppendLine("                DetachHop(i);");
+            sb.Append(indent).AppendLine("        }");
+            sb.AppendLine();
+            sb.Append(indent).AppendLine("        private void SyncSource()");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            var notifier = currentRow as global::System.ComponentModel.INotifyPropertyChanged;");
+            sb.Append(indent).AppendLine("            if (global::System.Object.ReferenceEquals(observedRow, currentRow) &&");
+            sb.Append(indent).AppendLine("                global::System.Object.ReferenceEquals(source, notifier)) return;");
+            sb.Append(indent).AppendLine("            DetachSource();");
+            sb.Append(indent).AppendLine("            if (invalidated) return;");
+            sb.Append(indent).AppendLine("            observedRow = currentRow;");
+            sb.Append(indent).AppendLine("            if (notifier == null) return;");
+            sb.Append(indent).AppendLine("            source = notifier;");
+            sb.Append(indent).AppendLine("            if (listener == null) listener = CreateLink();");
+            sb.Append(indent).AppendLine("            listener.Attach(notifier);");
+            sb.Append(indent).AppendLine("        }");
+            sb.AppendLine();
+            sb.Append(indent).AppendLine("        private void DetachSource()");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            observedRow = null;");
+            sb.Append(indent).AppendLine("            source = null;");
+            sb.Append(indent).AppendLine("            unchecked { rowGeneration++; }");
+            sb.Append(indent).AppendLine("            listener?.Detach();");
+            sb.Append(indent).AppendLine("            DetachAllHops();");
+            sb.Append(indent).AppendLine("        }");
+        }
+        else
+        {
+            sb.Append(indent).AppendLine("        private void SyncSource()");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            var notifier = currentRow as global::System.ComponentModel.INotifyPropertyChanged;");
+            sb.Append(indent).AppendLine("            if (global::System.Object.ReferenceEquals(source, notifier)) return;");
+            sb.Append(indent).AppendLine("            DetachSource();");
+            sb.Append(indent).AppendLine("            if (invalidated || notifier == null) return;");
+            sb.Append(indent).AppendLine("            source = notifier;");
+            sb.Append(indent).AppendLine("            if (listener == null)");
+            sb.Append(indent).AppendLine("                listener = new PropertyLink(new global::System.WeakReference<TriggerState>(this));");
+            sb.Append(indent).AppendLine("            listener.Attach(notifier);");
+            sb.Append(indent).AppendLine("        }");
+            sb.AppendLine();
+            sb.Append(indent).AppendLine("        private void DetachSource()");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            source = null;");
+            sb.Append(indent).AppendLine("            unchecked { rowGeneration++; }");
+            sb.Append(indent).AppendLine("            listener?.Detach();");
+            sb.Append(indent).AppendLine("        }");
+        }
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void OnLoaded(object sender, global::System.Windows.RoutedEventArgs args)");
         sb.Append(indent).AppendLine("        {");
@@ -721,21 +1187,28 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("        internal void OnSourcePropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            var generation = rowGeneration;");
-        sb.Append(indent).AppendLine("            if (sender == null || !global::System.Object.ReferenceEquals(sender, source)) return;");
+        if (hasAnyHops)
+            sb.Append(indent).AppendLine("            if (sender == null) return;");
+        else
+            sb.Append(indent).AppendLine("            if (sender == null || !global::System.Object.ReferenceEquals(sender, source)) return;");
         sb.Append(indent).AppendLine("            var name = args?.PropertyName;");
         sb.Append(indent).AppendLine("            if (element.Dispatcher.CheckAccess())");
         sb.Append(indent).AppendLine("            {");
         sb.Append(indent).AppendLine("                Changes changes = default;");
-        sb.Append(indent).AppendLine("                if (RecordChange(slot, name, ref changes)) Refresh(changes);");
+        sb.Append(indent).AppendLine(hasAnyHops
+            ? "                if (RecordChange(slot, source, hopOwners, sender, name, ref changes)) Refresh(changes);"
+            : "                if (RecordChange(slot, name, ref changes)) Refresh(changes);");
         sb.Append(indent).AppendLine("                return;");
         sb.Append(indent).AppendLine("            }");
         // Queue only properties that changed in this row's current subscription. A single
         // dispatch can service a newly attached row but may never replay the old flags.
-        sb.Append(indent).AppendLine("            lock (listener)");
+        sb.Append(indent).AppendLine("            lock (this)");
         sb.Append(indent).AppendLine("            {");
         sb.Append(indent).AppendLine("                if (generation != rowGeneration) return;");
         sb.Append(indent).AppendLine("                if (generation != queuedGeneration) queued = default;");
-        sb.Append(indent).AppendLine("                if (!RecordChange(slot, name, ref queued)) return;");
+        sb.Append(indent).AppendLine(hasAnyHops
+            ? "                if (!RecordChange(slot, source, hopOwners, sender, name, ref queued)) return;"
+            : "                if (!RecordChange(slot, name, ref queued)) return;");
         sb.Append(indent).AppendLine("                queuedGeneration = generation;");
         sb.Append(indent).AppendLine("                if (pending) return;");
         sb.Append(indent).AppendLine("                pending = true;");
@@ -770,7 +1243,7 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("        private void OnFlush()");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            Changes changes;");
-        sb.Append(indent).AppendLine("            lock (listener)");
+        sb.Append(indent).AppendLine("            lock (this)");
         sb.Append(indent).AppendLine("            {");
         sb.Append(indent).AppendLine("                pending = false;");
         sb.Append(indent).AppendLine("                changes = queued;");
@@ -782,7 +1255,7 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void OnAborted(object sender, global::System.EventArgs e)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            lock (listener) { pending = false; queued = default; }");
+        sb.Append(indent).AppendLine("            lock (this) { pending = false; queued = default; }");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         // An event accessor, getter or setter can change the row. Finish the current
@@ -803,7 +1276,9 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("                        SyncSource();");
         sb.Append(indent).AppendLine("                        if (invalidated) continue;");
         sb.Append(indent).AppendLine("                    }");
-        sb.Append(indent).AppendLine("                    ApplySlot(slot, element, currentRow, changes, ref values, ref lastMask, ref invalidated);");
+        sb.Append(indent).AppendLine(hasAnyHops
+            ? "                    ApplySlot(slot, this, element, currentRow, changes, ref values, ref lastMask, ref invalidated);"
+            : "                    ApplySlot(slot, element, currentRow, changes, ref values, ref lastMask, ref invalidated);");
         sb.Append(indent).AppendLine("                    changes.All = true;");
         sb.Append(indent).AppendLine("                } while (invalidated && connected);");
         sb.Append(indent).AppendLine("            }");
@@ -904,13 +1379,25 @@ internal sealed class WpfNativeDirectDataTriggers
                 return false;
         }
 
-        if (binding is null || value is null ||
-            !TryParseSimpleBindProperty(binding.Value, context, out var propName) ||
-            !TryResolveTriggerCondition(rowType, propName, value, context.Compilation, out var condition, out var property))
+        if (binding is null || value is null)
             return false;
 
-        test = new Test(condition, binding, property);
-        return true;
+        if (TryParseSimpleBindProperty(binding.Value, context, out var propName))
+        {
+            if (!TryResolveTriggerCondition(rowType, propName, value, context.Compilation, out var condition, out var property))
+                return false;
+            test = new Test(condition, binding, property);
+            return true;
+        }
+
+        if (TryParseExpressionBinding(binding.Value, context, out var rawExpr) &&
+            TryResolveExpressionTriggerCondition(rowType, rawExpr, value, context, out var exprCondition, out var primaryProperty))
+        {
+            test = new Test(exprCondition, binding, primaryProperty);
+            return true;
+        }
+
+        return false;
     }
 
     private static bool HasEnclosingTemplateTriggers(XElement templateRoot, XElement targetElement, HashSet<string> triggeredProperties)
@@ -1001,6 +1488,224 @@ internal sealed class WpfNativeDirectDataTriggers
         return true;
     }
 
+    private static bool TryParseExpressionBinding(string raw, BindingContext context, out string expressionCode)
+    {
+        expressionCode = string.Empty;
+        if (!context.CSharpExpressionsEnabled || !WpfMarkupExtensionSemantics.IsMarkupAttribute(raw))
+            return false;
+        var trimmed = raw.Trim();
+        if (trimmed.Length < 4 || trimmed[0] != '{' || trimmed[trimmed.Length - 1] != '}' ||
+            trimmed.StartsWith("{cs:", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("{csharp:", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var inner = trimmed.Substring(1, trimmed.Length - 2).Trim();
+        if (inner.Length == 0)
+            return false;
+
+        string candidate;
+        if (inner[0] == '=')
+        {
+            candidate = inner.Substring(1).Trim();
+        }
+        else
+        {
+            var space = inner.IndexOfAny([' ', '\t', '\r', '\n']);
+            if (space <= 0) return false;
+
+            var head = inner.Substring(0, space);
+            var colon = head.IndexOf(':');
+            if (colon >= 0)
+            {
+                var prefix = head.Substring(0, colon);
+                var ext = head.Substring(colon + 1);
+                if (ext != "Bind") return false;
+                if (!context.XmlNamespaces.TryGetValue(prefix, out var ns) || !WpfXmlNamespaces.IsTypedXaml(ns))
+                    return false;
+            }
+            else
+            {
+                if (head != "Bind" || !WpfMarkupExtensionSemantics.IsImplicitExtension(head, raw, context))
+                    return false;
+            }
+
+            var rest = inner.Substring(space).Trim();
+            if (rest.Length == 0 || rest[0] != '=')
+                return false;
+            candidate = rest.Substring(1).Trim();
+        }
+
+        if (candidate.Length == 0)
+            return false;
+
+        expressionCode = candidate;
+        return true;
+    }
+
+    private static bool TryResolveExpressionTriggerCondition(
+        INamedTypeSymbol rowType,
+        string rawExpr,
+        string rawValue,
+        BindingContext context,
+        out TriggerCondition condition,
+        out IPropertySymbol primaryProperty)
+    {
+        condition = null!;
+        primaryProperty = null!;
+        if (context.Compilation.Language != LanguageNames.CSharp || !context.Document.IsClassBacked)
+            return false;
+        if (!WpfCompiledBinding.IsReadSource(rowType, requiresNotifications: false, explicitSource: false))
+            return false;
+        if (rawValue.Trim().StartsWith("{", StringComparison.Ordinal))
+            return false;
+
+        var exprContext = context.WithDataType(rowType).WithoutElementNames();
+        var normalized = WpfExpressionText.Normalize(rawExpr, exprContext);
+        if (string.IsNullOrWhiteSpace(normalized))
+            return false;
+
+        var parseOptions = context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
+        var syntax = SyntaxFactory.ParseExpression(normalized, options: parseOptions);
+        if (syntax.ContainsDiagnostics)
+            return false;
+
+        var rewritten = WpfExpressionBinding.RewriteCallExpression(syntax, exprContext, eventOperands: false, out var rewriteError);
+        if (rewritten is null || rewriteError is not null)
+            return false;
+
+        var modelName = rowType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var validation = WpfBindingValidationContext.GetSnapshot(exprContext, "__WXSG_ValidateDirectTriggerExpr",
+            modelName + " __context", "(object)(" + rewritten + ")");
+        if (validation.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
+            return false;
+
+        var resultSyntax = ((CastExpressionSyntax)validation.Tree.GetRoot().DescendantNodes()
+            .OfType<ArrowExpressionClauseSyntax>().Single().Expression).Expression;
+        var semanticModel = validation.Model;
+        var resultType = semanticModel.GetTypeInfo(resultSyntax).Type;
+        if (resultType is null || resultType.TypeKind is TypeKind.Error or TypeKind.Dynamic or TypeKind.TypeParameter)
+            return false;
+
+        // Reject method calls (including string.Format), language-sensitive interpolations,
+        // or references to types nested directly inside the view class (the generated trigger
+        // helper is emitted as a sibling class in the view's namespace).
+        foreach (var node in resultSyntax.DescendantNodesAndSelf())
+        {
+            if (node is InvocationExpressionSyntax)
+                return false;
+            if (node is InterpolatedStringExpressionSyntax interpolated)
+            {
+                foreach (var hole in interpolated.Contents.OfType<InterpolationSyntax>())
+                {
+                    var holeType = semanticModel.GetTypeInfo(hole.Expression).Type;
+                    var unwrappedHole = holeType is null ? null : WpfExpressionPaths.UnwrapNullable(holeType);
+                    if (hole.FormatClause is not null || WpfExpressionBinding.IsLanguageSensitiveType(unwrappedHole))
+                        return false;
+                }
+            }
+            if (node is IdentifierNameSyntax or QualifiedNameSyntax)
+            {
+                if (semanticModel.GetSymbolInfo(node).Symbol is INamedTypeSymbol { ContainingType: { } container } &&
+                    container.ToDisplayString() == context.Document.ClassFullName)
+                    return false;
+            }
+        }
+
+        if (!WpfValidationTargetTypes.TryMap(resultType, validation.Compilation, context.Compilation, out var mappedResultType))
+            return false;
+
+        if (!TryResolveComparison(mappedResultType, rawValue, out var kind, out var literalCode, out var isNullable))
+            return false;
+
+        if (!WpfExpressionPaths.TryCollect(resultSyntax, semanticModel, static (_, _) => false,
+                out var observedPaths, out var pathError) ||
+            pathError is not null || observedPaths.Count == 0)
+            return false;
+
+        var resolvedPaths = ImmutableArray.CreateBuilder<ImmutableArray<IPropertySymbol>>(observedPaths.Count);
+        foreach (var path in observedPaths)
+        {
+            if (!TryResolveObservedPath(rowType, path, context.Compilation, out var steps))
+                return false;
+            resolvedPaths.Add(steps);
+        }
+
+        primaryProperty = resolvedPaths[0][0];
+        condition = new TriggerCondition(
+            propertyName: null,
+            expressionCode: rewritten.ToString().Trim(),
+            kind: kind,
+            literalCode: literalCode,
+            isNullable: isNullable,
+            observedPaths: resolvedPaths.MoveToImmutable());
+        return true;
+    }
+
+    private static bool TryResolveObservedPath(
+        INamedTypeSymbol rowType,
+        WpfExpressionPaths.ObservedPath validationPath,
+        Compilation compilation,
+        out ImmutableArray<IPropertySymbol> resolvedSteps)
+    {
+        resolvedSteps = default;
+        if (validationPath.Root != "__context" || validationPath.Properties.Count == 0)
+            return false;
+
+        var builder = ImmutableArray.CreateBuilder<IPropertySymbol>(validationPath.Properties.Count);
+        ITypeSymbol currentType = rowType;
+        for (var i = 0; i < validationPath.Properties.Count; i++)
+        {
+            var stepName = validationPath.Properties[i].Name;
+            var receiver = WpfExpressionPaths.UnwrapNullable(currentType) as INamedTypeSymbol;
+            if (receiver is null)
+                return false;
+            if (i == 0 && !WpfCompiledBinding.IsReadSource(receiver, requiresNotifications: false, explicitSource: false))
+                return false;
+            if (i > 0 && CanNotify(receiver) &&
+                !WpfCompiledBinding.IsReadSource(receiver, requiresNotifications: false, explicitSource: false))
+                return false;
+
+            var membersByName = TypeMemberFinder.EnumerateInstanceMemberLookupTypes(receiver)
+                .Select(type => type.GetMembers(stepName)).FirstOrDefault(members => !members.IsEmpty);
+            var prop = membersByName.IsDefaultOrEmpty ? null : membersByName.OfType<IPropertySymbol>().FirstOrDefault();
+            if (prop is null || !WpfCompiledBinding.IsSupportedPathProperty(prop, allowSetterOnly: false) ||
+                IsObsoleteError(prop) || IsObsoleteError(prop.GetMethod!) ||
+                receiver.TypeKind == TypeKind.Interface && receiver.GetMembers(stepName).IsEmpty &&
+                    receiver.AllInterfaces.Count(type => !type.GetMembers(stepName).IsEmpty) > 1)
+                return false;
+
+            if (WpfCompiledBinding.HasNativeSignal(receiver, prop, compilation))
+                return false;
+
+            if (prop.Name == "Count" && prop.Type.SpecialType == SpecialType.System_Int32 &&
+                IsCollectionType(receiver, compilation))
+                return false;
+
+            builder.Add(prop);
+            currentType = prop.Type;
+        }
+        resolvedSteps = builder.MoveToImmutable();
+        return true;
+    }
+
+    private static bool CanNotify(ITypeSymbol type)
+    {
+        if (type.IsValueType) return false;
+        if (type is INamedTypeSymbol named && named.IsSealed)
+            return named.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.INotifyPropertyChanged");
+        return true;
+    }
+
+    private static bool IsCollectionType(INamedTypeSymbol receiver, Compilation compilation)
+    {
+        var notifying = compilation.GetTypeByMetadataName("System.Collections.Specialized.INotifyCollectionChanged");
+        return IsCollection(receiver) || receiver.AllInterfaces.Any(IsCollection);
+
+        bool IsCollection(INamedTypeSymbol candidate) =>
+            candidate.SpecialType == SpecialType.System_Collections_IEnumerable ||
+            (notifying is not null && SymbolEqualityComparer.Default.Equals(candidate, notifying));
+    }
+
     private static bool TryResolveTriggerCondition(
         INamedTypeSymbol rowType,
         string propName,
@@ -1025,8 +1730,30 @@ internal sealed class WpfNativeDirectDataTriggers
             WpfCompiledBinding.HasNativeSignal(rowType, prop, compilation))
             return false;
 
-        var isNullable = false;
-        var propType = prop.Type;
+        if (!TryResolveComparison(prop.Type, rawValue, out var kind, out var literalCode, out var isNullable))
+            return false;
+
+        condition = new TriggerCondition(
+            propertyName: prop.Name,
+            expressionCode: null,
+            kind: kind,
+            literalCode: literalCode,
+            isNullable: isNullable,
+            observedPaths: ImmutableArray.Create(ImmutableArray.Create(prop)));
+        return true;
+    }
+
+    private static bool TryResolveComparison(
+        ITypeSymbol valueType,
+        string rawValue,
+        out ConditionKind kind,
+        out string literalCode,
+        out bool isNullable)
+    {
+        kind = default;
+        literalCode = string.Empty;
+        isNullable = false;
+        var propType = valueType;
         if (propType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
         {
             isNullable = true;
@@ -1041,26 +1768,27 @@ internal sealed class WpfNativeDirectDataTriggers
         {
             case SpecialType.System_Boolean:
                 if (!bool.TryParse(trimmed, out var boolVal)) return false;
-                condition = new TriggerCondition(prop.Name, boolVal ? ConditionKind.BoolTrue : ConditionKind.BoolFalse,
-                    boolVal ? "true" : "false", isNullable);
+                kind = boolVal ? ConditionKind.BoolTrue : ConditionKind.BoolFalse;
+                literalCode = boolVal ? "true" : "false";
                 return true;
 
             case SpecialType.System_String:
                 if (rawValue.StartsWith("{", StringComparison.Ordinal)) return false;
-                condition = new TriggerCondition(prop.Name, ConditionKind.String,
-                    CodeGenUtilities.EscapeStringLiteral(rawValue), IsNullable: false);
+                kind = ConditionKind.String;
+                literalCode = CodeGenUtilities.EscapeStringLiteral(rawValue);
+                isNullable = false;
                 return true;
 
             case SpecialType.System_Int32:
                 if (!int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intVal)) return false;
-                condition = new TriggerCondition(prop.Name, ConditionKind.Int32,
-                    intVal.ToString(CultureInfo.InvariantCulture), isNullable);
+                kind = ConditionKind.Int32;
+                literalCode = intVal.ToString(CultureInfo.InvariantCulture);
                 return true;
 
             case SpecialType.System_Int64:
                 if (!long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var longVal)) return false;
-                condition = new TriggerCondition(prop.Name, ConditionKind.Int64,
-                    longVal.ToString(CultureInfo.InvariantCulture) + "L", isNullable);
+                kind = ConditionKind.Int64;
+                literalCode = longVal.ToString(CultureInfo.InvariantCulture) + "L";
                 return true;
         }
 
@@ -1074,9 +1802,9 @@ internal sealed class WpfNativeDirectDataTriggers
                 .Take(2).ToArray();
             if (matches.Length != 1 || IsObsoleteError(matches[0]) || IsObsoleteError(propType)) return false;
             var member = matches[0];
-            var enumExpr = propType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." +
+            kind = ConditionKind.Enum;
+            literalCode = propType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." +
                 CodeGenUtilities.EscapeIdentifier(member.Name);
-            condition = new TriggerCondition(prop.Name, ConditionKind.Enum, enumExpr, isNullable);
             return true;
         }
 

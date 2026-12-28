@@ -18,7 +18,7 @@ namespace TypedXaml.Wpf.Core.Native;
 internal sealed partial class WpfNativeMarkupRewriter
 {
     private List<(XElement Column, XAttribute Source, XAttribute Binding, bool IsReadOnly,
-        bool Check, bool ThreeState, bool Direct, bool SetAutoGenerate, bool IsCompiledClipboard)>? compactColumns;
+        bool Check, bool ThreeState, bool Direct, bool SetAutoGenerate, bool IsCompiledClipboard, bool IsExpression)>? compactColumns;
 
     // Only offer a snapshot for a DataGrid whose columns actually passed the compact binder.
     internal bool HasPreviewColumnsAt(int line) => compactColumns?.Any(item =>
@@ -154,9 +154,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
                 (a.Name.NamespaceName.Length != 0 || a.Name.LocalName != formatProbe &&
                  a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "Editable" or "IsReadOnly" or
-                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter" or "ClipboardContentBinding" or "Summary"))))
+                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter" or "ClipboardContentBinding" or "Summary" or "SortMemberPath"))))
         {
-            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, Searchable, Filter, ClipboardContentBinding and Summary.");
+            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, SortMemberPath, Searchable, Filter, ClipboardContentBinding and Summary.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
@@ -202,6 +202,62 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
         var path = bind.Value.Trim();
         var span = new TextSpan(bind.Value.Length - bind.Value.TrimStart().Length, path.Length);
+        var columnContext = context.WithXmlNamespaces(column.XmlNamespaces);
+        if (isReadOnly && !lookup && !editor && TryExtractColumnExpression(bind, columnContext, out var exprAssignment))
+        {
+            if (summaryKind is not null)
+            {
+                ReportColumnOption(context, summaryAssignment!, "cannot be used with an expression in Bind.");
+                return;
+            }
+            if (context.NativePathQuery is { ProbeMember: { } summaryMarker, Members: not null } &&
+                summaryAssignment?.Value.Trim() == summaryMarker)
+                return;
+            try
+            {
+                var rowContext = columnContext.WithDataType(rowType);
+                var savedDiagnostics = context.Diagnostics.Count;
+                WpfCompiledBinding.BoundValueType? capturedType = null;
+                var bound = WpfExpressionBinding.TryBind(
+                    exprAssignment,
+                    context.Compilation.GetSpecialType(SpecialType.System_Object),
+                    rowContext,
+                    out var expression,
+                    captureBoxedResult: result => capturedType = result);
+                if (!bound || context.Diagnostics.Count > savedDiagnostics)
+                    return;
+                if (formatProbe is not null)
+                {
+                    if (format is null && capturedType is { } resolved)
+                    {
+                        var mapped = ReferenceEquals(resolved.Compilation, context.Compilation)
+                            ? resolved.Type
+                            : WpfValidationTargetTypes.TryMap(resolved.Type, resolved.Compilation, context.Compilation, out var mappedType)
+                                ? mappedType
+                                : resolved.Type;
+                        if (IsDirectColumnFormattable(WpfExpressionPaths.UnwrapNullable(mapped)))
+                            context.NativePathQuery!.Members!.Add("Format");
+                    }
+                    return;
+                }
+                if (!TryBindCompactColumnClipboard(column, element, rowType, context, bindings, Fail, out _, out var isCompiledClipboard))
+                    return;
+                if (format is not null && !IsDesignerPreview)
+                    expression = ApplyExpressionColumnFormat(expression, format);
+                if (!IsDesignerPreview)
+                    TryPrepareDirectExpressionColumn(element, bind, exprAssignment, rowType, format, rowContext);
+                var target = new XAttribute("Binding", "");
+                RegisterExpressionColumn(bind, expression, target, bindings);
+                (compactColumns ??= new()).Add((element, matches[0], target, true,
+                    false, false, container is null, auto is null, isCompiledClipboard, true));
+            }
+            catch (WpfPendingBindingValidationException pending) when (
+                ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+            {
+                // The batched compiler replays this view once all paths have been discovered.
+            }
+            return;
+        }
         static bool IsMember(string member) =>
             SyntaxFacts.IsValidIdentifier(member) && !member.StartsWith("@", StringComparison.Ordinal);
         if (!path.Split('.').All(IsMember))
@@ -259,70 +315,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (summaryKind is { } resolvedSummary &&
                 !TryPrepareColumnSummary(element, rowType, path, type, resolvedSummary, summaryAssignment!, format, context))
                 return;
-            var clipboard = column.PropertyAssignments.FirstOrDefault(p =>
-                p.PropertyName == "ClipboardContentBinding" && p.XmlNamespace.Length == 0);
-            var isCompiledClipboard = false;
-            if (clipboard is not null)
-            {
-                if (clipboard.Condition is not null)
-                {
-                    ReportColumnOption(context, clipboard, "cannot be conditional.");
-                    return;
-                }
-                var clipboardContext = context.WithXmlNamespaces(column.XmlNamespaces);
-                if (WpfCompiledBinding.IsDirectMarker(clipboard.Value, clipboardContext))
-                {
-                    isCompiledClipboard = true;
-                    var columnType = WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement",
-                            context.Compilation, out var frameworkElement) && frameworkElement is not null
-                        ? frameworkElement.ContainingAssembly.GetTypeByMetadataName("System.Windows.Controls.DataGridColumn") ??
-                          frameworkElement.ContainingAssembly.ResolveForwardedType("System.Windows.Controls.DataGridColumn")
-                        : null;
-                    if (columnType is null)
-                    {
-                        Fail("ClipboardContentBinding requires System.Windows.Controls.DataGridColumn.");
-                        return;
-                    }
-                    if (!WpfCompiledBinding.TryBindNativeColumn(clipboard, column, columnType,
-                            clipboardContext.WithDataType(rowType), out var clipboardExpression, out _, out var clipboardKind))
-                        return;
-                    if (!IsDesignerPreview)
-                    {
-                        if (context.NativeBindingArguments is { } nativeArgs &&
-                            nativeArgs.TryGetValue((clipboard.Line, clipboard.Column), out var args))
-                        {
-                            ImmutableArray<(string Name, string Value)>.Builder? updated = null;
-                            for (var argIndex = 0; argIndex < args.Length; argIndex++)
-                            {
-                                var rewritten = Rewrite(args[argIndex].Value, clipboardContext, clipboard.Line, clipboard.Column);
-                                if (!string.Equals(rewritten, args[argIndex].Value, StringComparison.Ordinal))
-                                {
-                                    updated ??= args.ToBuilder();
-                                    updated[argIndex] = (args[argIndex].Name, rewritten);
-                                }
-                            }
-                            if (updated is not null)
-                                nativeArgs[(clipboard.Line, clipboard.Column)] = updated.MoveToImmutable();
-                        }
-                        if (element.Attribute("ClipboardContentBinding") is { } clipboardAttribute)
-                            RegisterColumn(clipboard, clipboardExpression, clipboardAttribute, bindings,
-                                editable: clipboardKind == WpfCompiledBinding.TwoWayBindingKind);
-                    }
-                }
-                else
-                {
-                    var valueText = clipboard.Value.TrimStart();
-                    if (!valueText.StartsWith("{", StringComparison.Ordinal) ||
-                        valueText.StartsWith("{}", StringComparison.Ordinal) ||
-                        WpfExpressionOptions.ContainsMarker(clipboard.Value, clipboardContext))
-                    {
-                        ReportColumnOption(context, clipboard, "requires a binding. Use {tx:Bind Name} or {Binding Name} to copy a row property.");
-                        return;
-                    }
-                    if (!IsDesignerPreview && element.Attribute("ClipboardContentBinding") is { } clipboardAttribute)
-                        clipboardAttribute.Value = Rewrite(clipboard.Value, clipboardContext, clipboard.Line, clipboard.Column);
-                }
-            }
+            if (!TryBindCompactColumnClipboard(column, element, rowType, context, bindings, Fail, out var clipboard, out var isCompiledClipboard))
+                return;
             if (format is not null && clipboard is null && !IsDesignerPreview &&
                 expression.EndsWith(" }", StringComparison.Ordinal))
             {
@@ -346,7 +340,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             var target = new XAttribute(targetName, "{Binding " + path + ", Mode=" + (writes ? "TwoWay" : "OneWay") + "}");
             RegisterColumn(bind, expression, target, bindings, editable: writes);
             (compactColumns ??= new()).Add((element, matches[0], target, isReadOnly,
-                check && !lookup && !editor, nullable && !lookup && !editor, container is null, auto is null, isCompiledClipboard));
+                check && !lookup && !editor, nullable && !lookup && !editor, container is null, auto is null, isCompiledClipboard, false));
         }
         catch (WpfPendingBindingValidationException pending) when (
             ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
@@ -356,6 +350,146 @@ internal sealed partial class WpfNativeMarkupRewriter
 
         void Fail(string reason) => context.Diagnostics.Add(new DiagnosticInfo("TX0218", "Column " + reason,
             context.Document.FilePath, column.Line, column.Column, true));
+    }
+
+    private static bool TryExtractColumnExpression(XamlPropertyAssignment bind, BindingContext context,
+        out XamlPropertyAssignment normalized)
+    {
+        normalized = bind;
+        var raw = bind.Value.Trim();
+        if (raw.Length < 3 || raw[0] != '{' || raw[raw.Length - 1] != '}' ||
+            raw.StartsWith("{}", StringComparison.Ordinal))
+            return false;
+
+        if (WpfExpressionOptions.IsMarker(raw, context))
+            return true;
+
+        var inner = raw.Substring(1, raw.Length - 2).Trim();
+        if (inner.StartsWith("=", StringComparison.Ordinal))
+            return true;
+
+        var space = inner.IndexOfAny([' ', '\t', '\r', '\n']);
+        if (space <= 0) return false;
+        var head = inner.Substring(0, space);
+        var isBindHead = head == "Bind";
+        if (!isBindHead &&
+            XamlTokenSplitSemantics.TrySplitAtFirstSeparator(head, ':', out var prefix, out var local) &&
+            local == "Bind" &&
+            context.XmlNamespaces.TryGetValue(prefix, out var uri) &&
+            WpfXmlNamespaces.IsTypedXaml(uri))
+        {
+            isBindHead = true;
+        }
+        if (!isBindHead) return false;
+
+        var rest = inner.Substring(space).Trim();
+        if (!rest.StartsWith("=", StringComparison.Ordinal)) return false;
+
+        normalized = new XamlPropertyAssignment(
+            bind.PropertyName,
+            bind.XmlNamespace,
+            "{= " + rest.Substring(1).Trim() + "}",
+            bind.IsAttached,
+            bind.Line,
+            bind.Column,
+            bind.Condition);
+        return true;
+    }
+
+    private static string ApplyExpressionColumnFormat(string expression, string format)
+    {
+        const string prefix = "new global::System.Windows.Data.MultiBinding { ";
+        const string bindingsMarker = "), Bindings = { ";
+        if (!expression.StartsWith(prefix, StringComparison.Ordinal) ||
+            expression.IndexOf("StringFormat = ", StringComparison.Ordinal) >= 0)
+            return expression;
+        var formatLiteral = CodeGenUtilities.EscapeStringLiteral("{0:" + format + "}");
+        var updated = expression.Insert(prefix.Length, "StringFormat = " + formatLiteral + ", ");
+        var markerIndex = updated.LastIndexOf(bindingsMarker, StringComparison.Ordinal);
+        if (markerIndex >= 0 && updated.IndexOf("preserveResult:", StringComparison.Ordinal) < 0)
+            updated = updated.Insert(markerIndex, ", preserveResult: true");
+        return updated;
+    }
+
+    private void RegisterExpressionColumn(XamlPropertyAssignment list, string expression, XAttribute target,
+        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
+    {
+        var binding = new ResolvedPropertyAssignment("Binding", expression, null, null, list.Line, list.Column,
+            ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
+            FrameworkPayload: new ResolvedFrameworkPropertyPayload(FrameworkId: "WPF", PropertyOwnerTypeName: null,
+                PropertyFieldName: null, BindingKind: "ReactiveExpression"));
+        (columnTargets ??= new()).Add(binding, target);
+        bindings.Add(binding);
+    }
+
+    private bool TryBindCompactColumnClipboard(XamlObjectNode column, XElement element, INamedTypeSymbol rowType,
+        BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, Action<string> fail,
+        out XamlPropertyAssignment? clipboard, out bool isCompiledClipboard)
+    {
+        clipboard = column.PropertyAssignments.FirstOrDefault(p =>
+            p.PropertyName == "ClipboardContentBinding" && p.XmlNamespace.Length == 0);
+        isCompiledClipboard = false;
+        if (clipboard is null) return true;
+
+        if (clipboard.Condition is not null)
+        {
+            ReportColumnOption(context, clipboard, "cannot be conditional.");
+            return false;
+        }
+        var clipboardContext = context.WithXmlNamespaces(column.XmlNamespaces);
+        if (WpfCompiledBinding.IsDirectMarker(clipboard.Value, clipboardContext))
+        {
+            isCompiledClipboard = true;
+            var columnType = WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement",
+                    context.Compilation, out var frameworkElement) && frameworkElement is not null
+                ? frameworkElement.ContainingAssembly.GetTypeByMetadataName("System.Windows.Controls.DataGridColumn") ??
+                  frameworkElement.ContainingAssembly.ResolveForwardedType("System.Windows.Controls.DataGridColumn")
+                : null;
+            if (columnType is null)
+            {
+                fail("ClipboardContentBinding requires System.Windows.Controls.DataGridColumn.");
+                return false;
+            }
+            if (!WpfCompiledBinding.TryBindNativeColumn(clipboard, column, columnType,
+                    clipboardContext.WithDataType(rowType), out var clipboardExpression, out _, out var clipboardKind))
+                return false;
+            if (!IsDesignerPreview)
+            {
+                if (context.NativeBindingArguments is { } nativeArgs &&
+                    nativeArgs.TryGetValue((clipboard.Line, clipboard.Column), out var args))
+                {
+                    ImmutableArray<(string Name, string Value)>.Builder? updated = null;
+                    for (var argIndex = 0; argIndex < args.Length; argIndex++)
+                    {
+                        var rewritten = Rewrite(args[argIndex].Value, clipboardContext, clipboard.Line, clipboard.Column);
+                        if (!string.Equals(rewritten, args[argIndex].Value, StringComparison.Ordinal))
+                        {
+                            updated ??= args.ToBuilder();
+                            updated[argIndex] = (args[argIndex].Name, rewritten);
+                        }
+                    }
+                    if (updated is not null)
+                        nativeArgs[(clipboard.Line, clipboard.Column)] = updated.MoveToImmutable();
+                }
+                if (element.Attribute("ClipboardContentBinding") is { } clipboardAttribute)
+                    RegisterColumn(clipboard, clipboardExpression, clipboardAttribute, bindings,
+                        editable: clipboardKind == WpfCompiledBinding.TwoWayBindingKind);
+            }
+        }
+        else
+        {
+            var valueText = clipboard.Value.TrimStart();
+            if (!valueText.StartsWith("{", StringComparison.Ordinal) ||
+                valueText.StartsWith("{}", StringComparison.Ordinal) ||
+                WpfExpressionOptions.ContainsMarker(clipboard.Value, clipboardContext))
+            {
+                ReportColumnOption(context, clipboard, "requires a binding. Use {tx:Bind Name} or {Binding Name} to copy a row property.");
+                return false;
+            }
+            if (!IsDesignerPreview && element.Attribute("ClipboardContentBinding") is { } clipboardAttribute)
+                clipboardAttribute.Value = Rewrite(clipboard.Value, clipboardContext, clipboard.Line, clipboard.Column);
+        }
+        return true;
     }
 
     // Split at word boundaries while keeping acronyms such as "URL" together.
@@ -450,7 +584,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (compactColumns is null) return;
         XNamespace wpf = WpfXmlNamespaces.Presentation;
         var groups = new Dictionary<XElement, XElement>();
-        foreach (var (column, source, target, isReadOnly, check, nullable, direct, setAutoGenerate, isCompiledClipboard) in compactColumns)
+        foreach (var (column, source, target, isReadOnly, check, nullable, direct, setAutoGenerate, isCompiledClipboard, isExpression) in compactColumns)
         {
             var grid = direct ? column.Parent! : column.Parent!.Parent!;
             if (setAutoGenerate) grid.SetAttributeValue("AutoGenerateColumns", "False");
@@ -462,13 +596,16 @@ internal sealed partial class WpfNativeMarkupRewriter
                 check ? "DataGridCheckBoxColumn" : "DataGridTextColumn");
             var autoHeader = column.Attribute("AutoHeader");
             autoHeader?.Remove();
-            if (column.Attribute("Header") is null)
+            if (!isExpression)
             {
-                var member = path.Substring(path.LastIndexOf('.') + 1);
-                column.SetAttributeValue("Header", bool.TryParse(autoHeader?.Value, out var split) && split
-                    ? SplitHeader(member) : member);
+                if (column.Attribute("Header") is null)
+                {
+                    var member = path.Substring(path.LastIndexOf('.') + 1);
+                    column.SetAttributeValue("Header", bool.TryParse(autoHeader?.Value, out var split) && split
+                        ? SplitHeader(member) : member);
+                }
+                if (column.Attribute("SortMemberPath") is null) column.SetAttributeValue("SortMemberPath", path);
             }
-            if (column.Attribute("SortMemberPath") is null) column.SetAttributeValue("SortMemberPath", path);
             column.Attribute("Editable")?.Remove();
             column.Attribute("Filter")?.Remove();
             if (column.Attribute("IsReadOnly") is null)
@@ -485,6 +622,10 @@ internal sealed partial class WpfNativeMarkupRewriter
                 column.Add(new XElement(wpf + "DataGridTemplateColumn.CellTemplate",
                     new XElement(wpf + "DataTemplate", new XElement(wpf + "TextBlock",
                         new XAttribute("VerticalAlignment", "Center"), target))));
+            }
+            else if (IsDesignerPreview && isExpression)
+            {
+                // Expression bindings cannot evaluate against a design-time snapshot.
             }
             else if (IsDesignerPreview && format is not null)
             {

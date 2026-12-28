@@ -26,6 +26,7 @@ using XamlToCSharpGenerator.Core.Models;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Generator;
 using TypedXaml.Wpf.Core.Framework;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
 
@@ -150,8 +151,11 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
             namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token);
         if (editor36)
+        {
             fix ??= WpfBindingMigrationService.FindLocalizationKeyFix(input, compilation, selection, generatorOptions,
                 namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token);
+            fix ??= FindThemeParityFix(project, input, compilation, generatorOptions, selection, token);
+        }
         if (fix is not null || dictionary ||
             !WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlValidateBindings"))
             return fix;
@@ -208,6 +212,38 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         return (input, compilation, generatorOptions, page.Dictionary);
     }
 
+    private static WpfBindingMigrationQuickFix? FindThemeParityFix(Project project, XamlFileInput input,
+        Compilation compilation, GeneratorOptions options, TextSpan selection, CancellationToken token)
+    {
+        if (!WpfBindingMigrationService.CanOfferThemeParityFix(input, compilation, selection, options))
+            return null;
+
+        var analyzer = project.AnalyzerOptions;
+        var provider = analyzer.AnalyzerConfigOptionsProvider;
+        var globals = provider.GlobalOptions;
+        var implicitProperties = UsesImplicitProperties(project);
+        var implicitExtensions = UsesImplicitExtensions(project);
+        new WpfAnalyzerConfigOptions(globals).TryGetValue("build_property.AvaloniaSourceGenGlobalXmlnsPrefixes", out var aliases);
+        var discovery = new WpfNativeXamlDiscovery(aliases, implicitProperties, implicitExtensions, options.ImplicitProjectNamespacesEnabled);
+        var peerInputs = new List<XamlFileInput>();
+        foreach (var page in WpfNativeDesignTimeSupport.GetInputs(analyzer.AdditionalFiles, provider, token,
+            (_, _) => { }, includeResourceContext: true, discovery: discovery, compilation: compilation))
+        {
+            if (XamlEditorDiagnostics.PathsEqual(page.Input.FilePath, input.FilePath)) continue;
+            peerInputs.Add(page.Input);
+        }
+        if (peerInputs.Count == 0) return null;
+
+        var profile = WpfFrameworkProfile.Instance;
+        var settings = profile.BuildParserSettings(compilation, options);
+        var parser = profile.CreateNativeParser(compilation, options, settings);
+        var referenced = WpfNativeDesignTimeSupport.ReadReferencedResources(compilation, parser, globals, token);
+        globals.TryGetValue("build_property._TypedXamlDesignTimeResourceConstants", out var constants);
+        var resourceConstants = WpfNativeThemeParity.ParseResourceConstants(constants);
+        return WpfBindingMigrationService.FindThemeParityFix(
+            input, peerInputs, referenced, compilation, selection, options, resourceConstants, token);
+    }
+
     private static bool PathsEqual(string? first, string second)
         => !string.IsNullOrEmpty(first) && Path.IsPathRooted(first) &&
            string.Equals(Path.GetFullPath(first), second, StringComparison.OrdinalIgnoreCase);
@@ -220,15 +256,21 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
            first.SuggestedTemplate == second.SuggestedTemplate && first.CompactSpelling == second.CompactSpelling &&
            string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
            string.Equals(first.SuggestedLocalizationKey, second.SuggestedLocalizationKey, StringComparison.Ordinal) &&
+           string.Equals(first.SuggestedThemeResource, second.SuggestedThemeResource, StringComparison.Ordinal) &&
+           string.Equals(first.SuggestedThemeSource, second.SuggestedThemeSource, StringComparison.Ordinal) &&
            string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
 
-    private static string GetActionLabel(WpfBindingMigrationQuickFix fix)
+    internal static string GetActionLabel(WpfBindingMigrationQuickFix fix)
     {
         if (fix.ImportsTypedNamespace) return "Import xmlns:tx for Typed XAML";
         if (fix.CompactSpelling is { } alias) return "Use compact spelling '" + alias + "'";
         if (fix.AddedPart is { } required) return "Add required template part '" + required + "'";
         if (fix.SuggestedPart is { } part) return "Use template part '" + part + "'";
         if (fix.SuggestedTemplate is { } key) return "Use compatible data template '" + key + "'";
+        if (fix.SuggestedThemeResource is { } themeResource)
+            return fix.SuggestedThemeSource is { Length: > 0 } themeSource
+                ? "Add missing resource '" + themeResource + "' from '" + themeSource + "'"
+                : "Add missing resource '" + themeResource + "'";
         if (fix.SuggestedLocalizationKey is { } locKey)
             return fix.IsPrefixCompletion ? "Complete localization key with '" + locKey + "'" :
                 "Replace localization key with '" + locKey + "'";

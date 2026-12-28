@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1301,6 +1302,326 @@ public sealed class PerfAnalyzerTests
         var (badExit, _, badErr) = await RunToolAsync("analyze", "--perf", "--unknown-flag");
         Assert.Equal(2, badExit);
         Assert.Contains("--perf", badErr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PerfFix_PreviewLeavesFilesUntouchedAndReportsProposedFixes()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-fix-preview-");
+        try
+        {
+            var project = WriteWpfProject(dir.FullName, "PerfFixPreviewApp");
+            var xamlPath = Path.Combine(dir.FullName, "MainWindow.xaml");
+            var originalContent = """
+                <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        xmlns:tx="urn:typed-xaml"
+                        xmlns:vm="clr-namespace:Demo">
+                    <StackPanel>
+                        <ItemsControl ItemsSource="{Bind Items}" />
+                        <ListBox ItemsSource="{Bind Orders}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:OrderVm">
+                                    <TextBlock Text="{Binding Customer}" />
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Window>
+                """;
+            File.WriteAllText(xamlPath, originalContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var originalBytes = File.ReadAllBytes(xamlPath);
+
+            var (exitCode, stdout, stderr) = await RunToolAsync("analyze", project, "--perf", "--fix");
+            Assert.Equal(0, exitCode);
+            Assert.Equal("", stderr);
+
+            // Preview must NEVER modify files on disk.
+            Assert.Equal(originalBytes, File.ReadAllBytes(xamlPath));
+
+            Assert.Contains("Proposed fixes (preview):", stdout, StringComparison.Ordinal);
+            Assert.Contains($"{xamlPath}(6,10) PERF001:", stdout, StringComparison.Ordinal);
+            Assert.Contains("tx:Items.Virtualize=\"True\"", stdout, StringComparison.Ordinal);
+            Assert.Contains($"{xamlPath}(10,32) PERF005: {{Binding Customer}} -> {{tx:Bind Customer}}", stdout, StringComparison.Ordinal);
+            Assert.Contains("Run with --apply to write 2 fix(es).", stdout, StringComparison.Ordinal);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_ApplyWritesVirtualizeAndBindPreservesFormattingAndEliminatesPerfFindings()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-fix-apply-");
+        try
+        {
+            var project = WriteWpfProject(dir.FullName, "PerfFixApplyApp");
+
+            // File 1: UTF-8 WITH BOM, CRLF line endings, explicit xmlns:tx="urn:typed-xaml"
+            var withPrefixPath = Path.Combine(dir.FullName, "WithPrefix.xaml");
+            var withPrefixSource = string.Join("\r\n",
+                """<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" """,
+                """        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" """,
+                """        xmlns:tx="urn:typed-xaml" """,
+                """        xmlns:vm="clr-namespace:Demo">""",
+                """    <!-- preserve formatting -->""",
+                """    <StackPanel>""",
+                """        <ItemsControl ItemsSource="{Bind Rows}">""",
+                """            <ItemsControl.ItemTemplate>""",
+                """                <DataTemplate x:DataType="vm:RowVm">""",
+                """                    <StackPanel>""",
+                """                        <TextBlock Text="{Binding Name}" />""",
+                """                        <TextBlock Text="{Binding Price, StringFormat=C}" />""",
+                """                    </StackPanel>""",
+                """                </DataTemplate>""",
+                """            </ItemsControl.ItemTemplate>""",
+                """        </ItemsControl>""",
+                """        <TreeView ItemsSource="{Bind Roots}">""",
+                """            <TreeView.ItemTemplate>""",
+                """                <HierarchicalDataTemplate tx:DataType="vm:NodeVm" ItemsSource="{Binding Children}">""",
+                """                    <TextBlock Text="{Binding Label}" />""",
+                """                </HierarchicalDataTemplate>""",
+                """            </TreeView.ItemTemplate>""",
+                """        </TreeView>""",
+                """    </StackPanel>""",
+                """</Window>""");
+            File.WriteAllText(withPrefixPath, withPrefixSource, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+            // File 2: UTF-8 WITHOUT BOM, LF line endings, no urn:typed-xaml prefix
+            var implicitPath = Path.Combine(dir.FullName, "ImplicitView.xaml");
+            var implicitSource = string.Join("\n",
+                """<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" """,
+                """             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" """,
+                """             xmlns:vm="clr-namespace:Demo">""",
+                """    <StackPanel>""",
+                """        <ItemsControl ItemsSource="{Bind Tags}" />""",
+                """        <ListBox ItemsSource="{Bind Cards}">""",
+                """            <ListBox.ItemTemplate>""",
+                """                <DataTemplate DataType="{x:Type vm:TagVm}">""",
+                """                    <TextBlock Text="{Binding Text}" />""",
+                """                </DataTemplate>""",
+                """            </ListBox.ItemTemplate>""",
+                """        </ListBox>""",
+                """    </StackPanel>""",
+                """</UserControl>""");
+            File.WriteAllText(implicitPath, implicitSource, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            var (applyExit, applyOut, applyErr) = await RunToolAsync("analyze", project, "--perf", "--fix", "--apply");
+            Assert.Equal(0, applyExit);
+            Assert.Equal("", applyErr);
+            Assert.Contains("Applied fixes:", applyOut, StringComparison.Ordinal);
+            Assert.Contains("Applied 7 fix(es) in 2 file(s).", applyOut, StringComparison.Ordinal);
+
+            // Verify BOM, line endings, comments, and edits on WithPrefix.xaml
+            var withPrefixBytes = File.ReadAllBytes(withPrefixPath);
+            Assert.True(withPrefixBytes.Length >= 3 && withPrefixBytes[0] == 0xEF && withPrefixBytes[1] == 0xBB && withPrefixBytes[2] == 0xBF);
+            var withPrefixUpdated = Encoding.UTF8.GetString(withPrefixBytes, 3, withPrefixBytes.Length - 3);
+            Assert.Contains("\r\n", withPrefixUpdated, StringComparison.Ordinal);
+            Assert.Contains("<!-- preserve formatting -->", withPrefixUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<ItemsControl ItemsSource="{Bind Rows}" tx:Items.Virtualize="True">""", withPrefixUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{tx:Bind Name}" />""", withPrefixUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{tx:Bind Price, StringFormat=C}" />""", withPrefixUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<HierarchicalDataTemplate tx:DataType="vm:NodeVm" ItemsSource="{tx:Bind Children}">""", withPrefixUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{tx:Bind Label}" />""", withPrefixUpdated, StringComparison.Ordinal);
+
+            // Verify no BOM, LF line endings, and edits on ImplicitView.xaml
+            var implicitBytes = File.ReadAllBytes(implicitPath);
+            Assert.False(implicitBytes.Length >= 3 && implicitBytes[0] == 0xEF && implicitBytes[1] == 0xBB && implicitBytes[2] == 0xBF);
+            var implicitUpdated = Encoding.UTF8.GetString(implicitBytes);
+            Assert.DoesNotContain("\r\n", implicitUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<ItemsControl ItemsSource="{Bind Tags}" Virtualize="True" />""", implicitUpdated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Bind Text}" />""", implicitUpdated, StringComparison.Ordinal);
+
+            // Re-running analyze --perf afterward must report 0 PERF001 and 0 PERF005 findings!
+            var (recheckExit, recheckOut, recheckErr) = await RunToolAsync("analyze", project, "--perf", "--json");
+            Assert.Equal(0, recheckExit);
+            Assert.Equal("", recheckErr);
+
+            using var doc = JsonDocument.Parse(recheckOut);
+            var summary = doc.RootElement.GetProperty("summary");
+            Assert.Equal(0, summary.GetProperty("totalFindings").GetInt32());
+            Assert.Equal(0, summary.GetProperty("byRule").GetProperty("PERF001").GetInt32());
+            Assert.Equal(0, summary.GetProperty("byRule").GetProperty("PERF005").GetInt32());
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_DoesNotAutoModifyUnsafeBindingsUntypedTemplatesOrExplicitItemsPanel()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-fix-unsafe-");
+        try
+        {
+            var xamlPath = Path.Combine(dir.FullName, "UnsafeCases.xaml");
+            File.WriteAllText(xamlPath, """
+                <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        xmlns:tx="urn:typed-xaml"
+                        xmlns:vm="clr-namespace:Demo">
+                    <Window.Resources>
+                        <ItemsPanelTemplate x:Key="Wrap"><WrapPanel /></ItemsPanelTemplate>
+                        <DataTemplate x:Key="Typed" x:DataType="vm:ItemVm">
+                            <StackPanel>
+                                <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                <TextBlock Text="{Binding Text, ElementName=SearchBox}" />
+                                <TextBlock Text="{Binding GlobalName, Source={StaticResource AppInfo}}" />
+                                <TextBlock Text="{Binding Amount, Converter={StaticResource Money}}" />
+                                <TextBlock Text="{Binding Name, Converter={x:Null}}" />
+                                <TextBlock Text="{Binding XPath=@Id}" />
+                                <TextBlock Text="{Binding ., BindsDirectlyToSource=True}" />
+                                <TextBlock Text="{Binding SafeProp}" />
+                            </StackPanel>
+                        </DataTemplate>
+                        <DataTemplate x:Key="Untyped">
+                            <TextBlock Text="{Binding UntypedProp}" />
+                        </DataTemplate>
+                        <DataTemplate x:Key="Nested" x:DataType="vm:OuterVm">
+                            <ItemsControl ItemsSource="{Binding SubRows}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding InnerUntyped}" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </DataTemplate>
+                    </Window.Resources>
+                    <StackPanel>
+                        <ItemsControl ItemsSource="{Bind ManualPanel}" ItemsPanel="{StaticResource Wrap}" />
+                        <ItemsControl ItemsSource="{Bind Disabled}" Virtualize="False" />
+                    </StackPanel>
+                </Window>
+                """);
+
+            var (exitCode, stdout, stderr) = await RunToolAsync("analyze", xamlPath, "--perf", "--fix", "--apply", "--json");
+            Assert.Equal(0, exitCode);
+            Assert.Equal("", stderr);
+
+            using var doc = JsonDocument.Parse(stdout);
+            var fixes = doc.RootElement.GetProperty("fixes").EnumerateArray().ToArray();
+            Assert.Equal(3, fixes.Length);
+            Assert.Equal(["PERF005", "PERF001", "PERF005"], fixes.Select(f => f.GetProperty("ruleId").GetString()!).ToArray());
+            Assert.All(fixes, f => Assert.True(f.GetProperty("applied").GetBoolean()));
+
+            var updated = File.ReadAllText(xamlPath);
+            // Safe fixes applied (including combined PERF001 + PERF005 on the same <ItemsControl>)
+            Assert.Contains("""<TextBlock Text="{tx:Bind SafeProp}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<ItemsControl ItemsSource="{tx:Bind SubRows}" tx:Items.Virtualize="True">""", updated, StringComparison.Ordinal);
+
+            // Unsafe bindings and untyped templates MUST remain untouched
+            Assert.Contains("""<TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Binding Text, ElementName=SearchBox}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Binding GlobalName, Source={StaticResource AppInfo}}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Binding Amount, Converter={StaticResource Money}}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Binding Name, Converter={x:Null}}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Binding XPath=@Id}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Binding ., BindsDirectlyToSource=True}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Binding UntypedProp}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<TextBlock Text="{Binding InnerUntyped}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<ItemsControl ItemsSource="{Bind ManualPanel}" ItemsPanel="{StaticResource Wrap}" />""", updated, StringComparison.Ordinal);
+            Assert.Contains("""<ItemsControl ItemsSource="{Bind Disabled}" Virtualize="False" />""", updated, StringComparison.Ordinal);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_JsonOutputIncludesFixesArrayAndPreservesBackwardCompatibleSchema()
+    {
+        var dir = Directory.CreateTempSubdirectory("typed-xaml-perf-fix-json-");
+        try
+        {
+            var project = WriteWpfProject(dir.FullName, "PerfFixJsonApp");
+            var xamlPath = Path.Combine(dir.FullName, "View.xaml");
+            var original = """
+                <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        xmlns:tx="urn:typed-xaml"
+                        xmlns:vm="clr-namespace:Demo">
+                    <ItemsControl ItemsSource="{Bind Rows}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:RowVm">
+                                <TextBlock Text="{Binding Title}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Window>
+                """;
+            File.WriteAllText(xamlPath, original);
+
+            // Without --fix, JSON keeps exact backward-compatible schema without "fixes"
+            var (baseExit, baseOut, baseErr) = await RunToolAsync("analyze", project, "--perf", "--json");
+            Assert.Equal(0, baseExit);
+            Assert.Equal("", baseErr);
+            using (var baseDoc = JsonDocument.Parse(baseOut))
+            {
+                Assert.False(baseDoc.RootElement.TryGetProperty("fixes", out _));
+            }
+
+            // With --perf --fix --json (preview): valid JSON with fixes array, applied == false, file untouched
+            var (previewExit, previewOut, previewErr) = await RunToolAsync("analyze", project, "--perf", "--fix", "--json");
+            Assert.Equal(0, previewExit);
+            Assert.Equal("", previewErr);
+            Assert.Equal(original, File.ReadAllText(xamlPath));
+
+            using (var previewDoc = JsonDocument.Parse(previewOut))
+            {
+                var root = previewDoc.RootElement;
+                Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
+                Assert.Equal("perf", root.GetProperty("mode").GetString());
+                Assert.Equal(2, root.GetProperty("summary").GetProperty("totalFindings").GetInt32());
+                Assert.Single(root.GetProperty("files").EnumerateArray());
+                Assert.Equal(2, root.GetProperty("findings").GetArrayLength());
+
+                var fixes = root.GetProperty("fixes").EnumerateArray().ToArray();
+                Assert.Equal(2, fixes.Length);
+
+                Assert.Equal("PERF001", fixes[0].GetProperty("ruleId").GetString());
+                Assert.Equal(xamlPath, fixes[0].GetProperty("filePath").GetString(), StringComparer.OrdinalIgnoreCase);
+                Assert.Equal(5, fixes[0].GetProperty("line").GetInt32());
+                Assert.True(fixes[0].GetProperty("column").GetInt32() >= 1);
+                Assert.Contains("ItemsControl", fixes[0].GetProperty("before").GetString(), StringComparison.Ordinal);
+                Assert.Contains("tx:Items.Virtualize=\"True\"", fixes[0].GetProperty("after").GetString(), StringComparison.Ordinal);
+                Assert.False(fixes[0].GetProperty("applied").GetBoolean());
+
+                Assert.Equal("PERF005", fixes[1].GetProperty("ruleId").GetString());
+                Assert.Equal(xamlPath, fixes[1].GetProperty("filePath").GetString(), StringComparer.OrdinalIgnoreCase);
+                Assert.Equal(8, fixes[1].GetProperty("line").GetInt32());
+                Assert.True(fixes[1].GetProperty("column").GetInt32() >= 1);
+                Assert.Equal("{Binding Title}", fixes[1].GetProperty("before").GetString());
+                Assert.Equal("{tx:Bind Title}", fixes[1].GetProperty("after").GetString());
+                Assert.False(fixes[1].GetProperty("applied").GetBoolean());
+            }
+
+            // With --perf --fix --apply --json: applied == true and file updated
+            var (applyExit, applyOut, applyErr) = await RunToolAsync("analyze", project, "--perf", "--fix", "--apply", "--json");
+            Assert.Equal(0, applyExit);
+            Assert.Equal("", applyErr);
+
+            using (var applyDoc = JsonDocument.Parse(applyOut))
+            {
+                var fixes = applyDoc.RootElement.GetProperty("fixes").EnumerateArray().ToArray();
+                Assert.Equal(2, fixes.Length);
+                Assert.All(fixes, f => Assert.True(f.GetProperty("applied").GetBoolean()));
+            }
+            Assert.Contains("tx:Items.Virtualize=\"True\"", File.ReadAllText(xamlPath), StringComparison.Ordinal);
+            Assert.Contains("{tx:Bind Title}", File.ReadAllText(xamlPath), StringComparison.Ordinal);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PerfFix_RejectsApplyWithoutFixAndDocumentsFixInHelp()
+    {
+        var (badExit, _, badErr) = await RunToolAsync("analyze", "--perf", "--apply");
+        Assert.Equal(2, badExit);
+        Assert.Contains("--fix", badErr, StringComparison.Ordinal);
+
+        var (helpExit, helpOut, _) = await RunToolAsync("--help");
+        Assert.Equal(0, helpExit);
+        Assert.Contains("--perf [--fix [--apply]] [--json]", helpOut, StringComparison.Ordinal);
+
+        var (perfHelpExit, perfHelpOut, _) = await RunToolAsync("analyze", "--perf", "--help");
+        Assert.Equal(0, perfHelpExit);
+        Assert.Contains("--fix", perfHelpOut, StringComparison.Ordinal);
+        Assert.Contains("--apply", perfHelpOut, StringComparison.Ordinal);
     }
 
     private static async Task<JsonElement[]> AnalyzeXamlAsync(string xaml)

@@ -453,5 +453,88 @@ internal static partial class Program
                 !old.Content.Contains("Direct binding") && old.Content.Contains("WPF binding:"),
                 "Pre-3.6 projects should retain source navigation and WPF fallback badges. " + oldHover?.Content);
         }
+
+        // 8. TX0242 Quick Fix for missing theme parity resource keys (including multi-TFM agreement and 3.6 gate)
+        var lightPath = Path.Combine(root, "Themes", "Light.xaml");
+        var darkPath = Path.Combine(root, "Themes", "Dark.xaml");
+        var themeOwner = Path.Combine(root, "ThemeParity.csproj");
+        const string lightThemeXaml = """
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:tx="urn:typed-xaml"
+                                tx:ThemeGroup="AppTheme">
+                <SolidColorBrush x:Key="AccentBrush" Color="#0078D4" />
+                <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
+            </ResourceDictionary>
+            """;
+        const string darkThemeXaml = """
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:tx="urn:typed-xaml"
+                                tx:ThemeGroup="AppTheme">
+                <SolidColorBrush x:Key="SurfaceBrush" Color="#1E1E1E" />
+            </ResourceDictionary>
+            """;
+
+        string CreateThemeConfig(string targetFramework, string targetFrameworks, bool editor36)
+        {
+            var baseCfg = CreateConfig(darkPath, itemGroup: "WxsgNativeResourceDictionary",
+                targetFramework: targetFramework, targetFrameworks: targetFrameworks, grid35: true)
+                .Replace("is_global = true", $"""
+                    is_global = true
+                    {(editor36 ? "build_property._TypedXamlSupportsEditor36 = true" : "")}
+                    """)
+                .Replace("TargetPath = Editor.xaml", "TargetPath = Themes/Dark.xaml");
+            return baseCfg + $"""
+
+                [{lightPath.Replace('\\', '/')}]
+                build_metadata.AdditionalFiles.SourceItemGroup = WxsgNativeResourceDictionary
+                build_metadata.AdditionalFiles.TypedXamlAutomaticSelection = False
+                build_metadata.AdditionalFiles.TargetPath = Themes/Light.xaml
+                """;
+        }
+
+        Project AddThemeProject(Solution targetSolution, string targetFramework, string targetFrameworks, bool editor36, out Solution nextSolution)
+        {
+            var (added, projId, _, _) = AddProject(targetSolution, themeOwner, darkPath, darkThemeXaml,
+                CreateThemeConfig(targetFramework, targetFrameworks, editor36));
+            nextSolution = added.AddAdditionalDocument(DocumentId.CreateNewId(projId), "Light.xaml",
+                SourceText.From(lightThemeXaml), filePath: lightPath);
+            return nextSolution.GetProject(projId)!;
+        }
+
+        using var themeWorkspace = new AdhocWorkspace();
+        var themeProjectNet48 = AddThemeProject(themeWorkspace.CurrentSolution, "net48", "net48,net481", editor36: true, out var themeSolution);
+        var themeProjectNet481 = AddThemeProject(themeSolution, "net481", "net48,net481", editor36: true, out themeSolution);
+        var themeContexts = new[] { themeSolution.GetProject(themeProjectNet48.Id)!, themeSolution.GetProject(themeProjectNet481.Id)! };
+
+        var themeGroupPos = darkThemeXaml.IndexOf("tx:ThemeGroup", StringComparison.Ordinal) + 3;
+        var themeFix = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(
+            themeContexts, new[] { themeOwner }, darkPath, darkThemeXaml, new TextSpan(themeGroupPos, 0), token).ConfigureAwait(false);
+        string fixedDarkTheme = string.Empty;
+        Require(themeFix is { SuggestedThemeResource: "AccentBrush", SuggestedThemeSource: "Light.xaml" } &&
+            XamlBindingQuickFixProvider.GetActionLabel(themeFix) == "Add missing resource 'AccentBrush' from 'Light.xaml'" &&
+            themeFix.TryApply(darkThemeXaml, out fixedDarkTheme) &&
+            fixedDarkTheme.IndexOf("<SolidColorBrush x:Key=\"AccentBrush\" Color=\"#0078D4\" />", StringComparison.Ordinal) >= 0 &&
+            fixedDarkTheme.IndexOf("</ResourceDictionary>", StringComparison.Ordinal) >
+                fixedDarkTheme.IndexOf("AccentBrush", StringComparison.Ordinal),
+            "Expected agreed multi-TFM TX0242 quick fix to insert AccentBrush from Light.xaml.");
+
+        Require(await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(
+            themeContexts, new[] { themeOwner }, darkPath, fixedDarkTheme, new TextSpan(themeGroupPos, 0), token).ConfigureAwait(false) is null,
+            "Applying the TX0242 quick fix must clear the missing-key quick fix.");
+
+        var conflictDarkTheme = darkThemeXaml.Replace(
+            "<SolidColorBrush x:Key=\"SurfaceBrush\" Color=\"#1E1E1E\" />",
+            "<SolidColorBrush x:Key=\"AccentBrush\" Color=\"#0078D4\" />\r\n    <Color x:Key=\"SurfaceBrush\">#FF1E1E1E</Color>");
+        Require(await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(
+            themeContexts, new[] { themeOwner }, darkPath, conflictDarkTheme, new TextSpan(1, 0), token).ConfigureAwait(false) is null,
+            "Incompatible-type TX0242 must not offer an insert quick fix.");
+
+        using var pre36ThemeWorkspace = new AdhocWorkspace();
+        var pre36ThemeProject = AddThemeProject(pre36ThemeWorkspace.CurrentSolution, "net48", "", editor36: false, out _);
+        Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(
+            pre36ThemeProject, darkPath, darkThemeXaml, new TextSpan(themeGroupPos, 0), token).ConfigureAwait(false) is null,
+            "A project missing the 3.6 capability must not get a TX0242 quick fix.");
     }
 }

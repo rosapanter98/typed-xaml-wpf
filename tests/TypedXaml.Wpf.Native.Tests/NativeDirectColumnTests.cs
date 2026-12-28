@@ -11,6 +11,10 @@ using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
@@ -1624,5 +1628,291 @@ public sealed partial class DirectBindingTests
             vm.Rows[0].Child.Notify((PropertyChangedEventArgs)Activator.CreateInstance(argsType, dispatcher, "Name")!);
             Assert.Equal("FromUiChild", childText.Text);
         });
+    }
+
+    private const string ExpressionColumnModel = """
+        using System;
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+        using System.Threading;
+        namespace NativePrepareFixture;
+        public enum ExprRowState { Open, Closed }
+        public sealed class ExprCustomer : INotifyPropertyChanged
+        {
+            private decimal discount;
+            private PropertyChangedEventHandler? changed;
+            public ExprCustomer(decimal discount) => this.discount = discount;
+            public int Subscribers => changed?.GetInvocationList().Length ?? 0;
+            public decimal Discount
+            {
+                get => discount;
+                set { discount = value; changed?.Invoke(this, new(nameof(Discount))); }
+            }
+            public event PropertyChangedEventHandler? PropertyChanged
+            {
+                add => changed += value;
+                remove => changed -= value;
+            }
+        }
+        public sealed class ExprOrderRow : INotifyPropertyChanged
+        {
+            private string firstName;
+            private string lastName;
+            private decimal price;
+            private int quantity;
+            private ExprRowState status;
+            private ExprCustomer? customer;
+            public event PropertyChangedEventHandler? PropertyChanged;
+
+            public ExprOrderRow(string firstName, string lastName, decimal price, int quantity, ExprRowState status, ExprCustomer? customer)
+            {
+                this.firstName = firstName;
+                this.lastName = lastName;
+                this.price = price;
+                this.quantity = quantity;
+                this.status = status;
+                this.customer = customer;
+            }
+
+            public string FirstName { get => Volatile.Read(ref firstName); set { Volatile.Write(ref firstName, value); Raise(nameof(FirstName)); } }
+            public string LastName { get => Volatile.Read(ref lastName); set { Volatile.Write(ref lastName, value); Raise(nameof(LastName)); } }
+            public decimal Price { get => price; set { price = value; Raise(nameof(Price)); } }
+            public int Quantity { get => quantity; set { quantity = value; Raise(nameof(Quantity)); } }
+            public ExprRowState Status { get => status; set { status = value; Raise(nameof(Status)); } }
+            public ExprCustomer? Customer { get => customer; set { customer = value; Raise(nameof(Customer)); } }
+
+            private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
+        }
+        public sealed class ExprOrderVm
+        {
+            public ObservableCollection<ExprOrderRow> Rows { get; } =
+            [
+                new ExprOrderRow("Ada", "Lovelace", 125.50m, 4, ExprRowState.Open, new ExprCustomer(0.8m)),
+                new ExprOrderRow("Grace", "Hopper", 50.00m, 3, ExprRowState.Closed, null)
+            ];
+            public ExprCustomer AlternateCustomer { get; } = new ExprCustomer(0.5m);
+        }
+        """;
+
+    [Fact]
+    public void Direct_DataGrid_expression_columns_evaluate_arithmetic_interpolation_conditionals_and_dotted_paths_live()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
+                <Column Header="Total" Bind="{= Price * Quantity}" Format="N2" />
+                <Column Header="Full Name" Bind="{= $'{FirstName} {LastName}'}" />
+                <Column Header="State" Bind="{= Status == ExprRowState.Closed ? 'Done' : 'Open'}" />
+                <Column Header="Discounted" Bind="{= Customer.Discount * Price}" Format="N2" />
+                <Column Header="BindExpr" Bind="{Bind = Price * Quantity}" Format="N2" SortMemberPath="Price" />
+                <Column Header="TxBindExpr" Bind="{wx:Bind = $'{FirstName}: {Price:N2}'}" />
+                <Column Bind="{= FirstName + ' ' + LastName}" />
+            </DataGrid>
+            """, dataType: "local:ExprOrderVm", extraSource: ExpressionColumnModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: true);
+
+        fixture.AssertSuccess(8);
+        Assert.Contains("__WXSG_DirectColumn_", fixture.Result.PreparedXaml);
+        Assert.DoesNotContain("new global::System.Windows.Controls", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        // Verify TX0241 counts all 7 expression columns + ItemsSource as 100% direct.
+        var summary = Assert.Single(fixture.Result.Diagnostics,
+            d => d.Id == "TX0241" && d.Message.StartsWith("Direct bindings:", StringComparison.Ordinal));
+        Assert.Equal("Direct bindings: 8/8 (100%).", summary.Message);
+
+        // Verify SortMemberPath / Header / IsReadOnly metadata in prepared XAML.
+        var preparedColumns = XDocument.Parse(fixture.Result.PreparedXaml)
+            .Descendants()
+            .Where(e => e.Name.LocalName.StartsWith("__WXSG_DirectColumn_", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(7, preparedColumns.Length);
+        Assert.All(preparedColumns, c => Assert.Equal("True", (string?)c.Attribute("IsReadOnly")));
+        Assert.Null(preparedColumns[0].Attribute("SortMemberPath"));
+        Assert.Null(preparedColumns[1].Attribute("SortMemberPath"));
+        Assert.Equal("Price", (string?)preparedColumns[4].Attribute("SortMemberPath"));
+        Assert.Null(preparedColumns[6].Attribute("Header"));
+        Assert.Null(preparedColumns[6].Attribute("SortMemberPath"));
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.ExprOrderVm", true)!)!;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            using var host = new HwndSource(new HwndSourceParameters("DirectExprGridHost") { WindowStyle = 0, Width = 800, Height = 300 });
+            host.RootVisual = view;
+            dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+            var row0 = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var row1 = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(1);
+            Assert.NotNull(row0);
+            Assert.NotNull(row1);
+
+            TextBlock Cell(DataGridRow row, int index)
+            {
+                var tb = Assert.IsAssignableFrom<TextBlock>(grid.Columns[index].GetCellContent(row));
+                Assert.False(BindingOperations.IsDataBound(tb, TextBlock.TextProperty));
+                Assert.Null(BindingOperations.GetBindingExpression(tb, TextBlock.TextProperty));
+                Assert.Null(BindingOperations.GetMultiBindingExpression(tb, TextBlock.TextProperty));
+                return tb;
+            }
+
+            var total0 = Cell(row0, 0);
+            var fullName0 = Cell(row0, 1);
+            var state0 = Cell(row0, 2);
+            var discounted0 = Cell(row0, 3);
+            var bindExpr0 = Cell(row0, 4);
+            var txBindExpr0 = Cell(row0, 5);
+            var concat0 = Cell(row0, 6);
+
+            // Initial values on row 0 (Customer != null)
+            Assert.Equal("502.00", total0.Text);
+            Assert.Equal("Ada Lovelace", fullName0.Text);
+            Assert.Equal("Open", state0.Text);
+            Assert.Equal("100.40", discounted0.Text);
+            Assert.Equal("502.00", bindExpr0.Text);
+            Assert.Equal("Ada: 125.50", txBindExpr0.Text);
+            Assert.Equal("Ada Lovelace", concat0.Text);
+
+            // Initial values on row 1 (Customer == null must render empty without throwing)
+            var discounted1 = Cell(row1, 3);
+            Assert.Equal("150.00", Cell(row1, 0).Text);
+            Assert.Equal("Grace Hopper", Cell(row1, 1).Text);
+            Assert.Equal("Done", Cell(row1, 2).Text);
+            Assert.Equal("", discounted1.Text);
+
+            // Updating either arithmetic operand updates the cell immediately
+            vm.Rows[0].Price = 200.00m;
+            Assert.Equal("800.00", total0.Text);
+            Assert.Equal("160.00", discounted0.Text);
+            Assert.Equal("800.00", bindExpr0.Text);
+            Assert.Equal("Ada: 200.00", txBindExpr0.Text);
+
+            vm.Rows[0].Quantity = 5;
+            Assert.Equal("1,000.00", total0.Text);
+            Assert.Equal("1,000.00", bindExpr0.Text);
+
+            // Updating either string interpolation property updates immediately
+            vm.Rows[0].FirstName = "Augusta";
+            Assert.Equal("Augusta Lovelace", fullName0.Text);
+            Assert.Equal("Augusta: 200.00", txBindExpr0.Text);
+            Assert.Equal("Augusta Lovelace", concat0.Text);
+
+            vm.Rows[0].LastName = "King";
+            Assert.Equal("Augusta King", fullName0.Text);
+            Assert.Equal("Augusta King", concat0.Text);
+
+            // Updating enum property updates ternary expression
+            var closedEnum = Enum.Parse(asm.GetType("NativePrepareFixture.ExprRowState", true)!, "Closed");
+            vm.Rows[0].Status = (dynamic)closedEnum;
+            Assert.Equal("Done", state0.Text);
+
+            // Dotted Customer.Discount updates, null transitions detach cleanly, and non-null recovery works
+            dynamic originalCustomer = vm.Rows[0].Customer;
+            Assert.Equal(1, (int)originalCustomer.Subscribers);
+            originalCustomer.Discount = 0.75m;
+            Assert.Equal("150.00", discounted0.Text);
+
+            vm.Rows[0].Customer = null;
+            Assert.Equal("", discounted0.Text);
+            Assert.Equal(0, (int)originalCustomer.Subscribers);
+            originalCustomer.Discount = 0.25m;
+            Assert.Equal("", discounted0.Text);
+
+            vm.Rows[0].Customer = vm.AlternateCustomer;
+            Assert.Equal("100.00", discounted0.Text);
+            Assert.Equal(1, (int)vm.AlternateCustomer.Subscribers);
+            vm.AlternateCustomer.Discount = 0.60m;
+            Assert.Equal("120.00", discounted0.Text);
+
+            // Row 1 recovers cleanly when Customer transitions from null -> non-null
+            vm.Rows[1].Customer = originalCustomer;
+            Assert.Equal("12.50", discounted1.Text);
+            Assert.Equal(1, (int)originalCustomer.Subscribers);
+
+            // Language change updates both Format="N2" and culture-sensitive interpolated strings
+            grid.Language = XmlLanguage.GetLanguage("de-DE");
+            Assert.Equal("1.000,00", total0.Text);
+            Assert.Equal("120,00", discounted0.Text);
+            Assert.Equal("Augusta: 200,00", txBindExpr0.Text);
+
+            // Clipboard copy returns formatted expression text respecting grid Language
+            Assert.Equal("1.000,00", grid.Columns[0].OnCopyingCellClipboardContent((object)vm.Rows[0]));
+            Assert.Equal("120,00", grid.Columns[3].OnCopyingCellClipboardContent((object)vm.Rows[0]));
+            vm.Rows[1].Customer = null;
+            Assert.Equal("", grid.Columns[3].OnCopyingCellClipboardContent((object)vm.Rows[1]));
+
+            // Worker-thread updates coalesce cleanly on expression columns
+            Task.Run(() =>
+            {
+                for (int i = 0; i < 50; i++)
+                    vm.Rows[0].FirstName = "Worker-" + i;
+            }).GetAwaiter().GetResult();
+            dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Worker-49 King", fullName0.Text);
+            Assert.Equal("Worker-49: 200,00", txBindExpr0.Text);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_expression_columns_emit_csharp73_and_csharp9_compatible_code_without_control_instantiation()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
+                <Column Header="Total" Bind="{= Price * Quantity}" Format="N2" />
+                <Column Header="Full Name" Bind="{= $'{FirstName} {LastName}'}" />
+                <Column Header="Formatted" Bind="{= $'{FirstName}: {Price:N2}'}" />
+                <Column Header="State" Bind="{= Status == ExprRowState.Closed ? 'Done' : 'Open'}" />
+                <Column Header="Discounted" Bind="{= Customer.Discount * Price}" Format="N2" />
+            </DataGrid>
+            """, dataType: "local:ExprOrderVm", extraSource: ExpressionColumnModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+
+        fixture.AssertSuccess(6);
+        Assert.DoesNotContain("new global::System.Windows.Controls", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var references = fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference());
+
+        var parse9 = new CSharpParseOptions(LanguageVersion.CSharp9);
+        var tree9 = CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9);
+        var comp9 = CSharpCompilation.Create(
+            "DirectExprColumns9_" + Guid.NewGuid().ToString("N"),
+            [tree9],
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        NativeFixture.AssertCompiles(comp9);
+
+        // Verify the emitted __WXSG_DirectColumn_ helper class compiles cleanly under C# 7.3 (net48 compatibility) with zero warnings.
+        var columnDecl = tree9.GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.ValueText.StartsWith("__WXSG_DirectColumn_", StringComparison.Ordinal));
+        var columnClass = "namespace NativePrepareFixture\n{\n" + columnDecl.ToFullString() + "\n}\n";
+        var parse73 = new CSharpParseOptions(LanguageVersion.CSharp7_3);
+        var comp73 = CSharpCompilation.Create(
+            "DirectExprColumns73_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(columnClass, parse73)],
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        NativeFixture.AssertCompiles(comp73);
+        Assert.DoesNotContain(comp73.GetDiagnostics(TestContext.Current.CancellationToken),
+            d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
+    }
+
+    [Fact]
+    public void Direct_DataGrid_expression_columns_diagnose_invalid_expressions_and_editable_expressions()
+    {
+        NativeTestSchema.Prepare("""
+            <DataGrid ItemsSource="{Bind Rows}">
+                <Column Header="Broken" Bind="{= UnknownProp * Quantity}" Format="N2" />
+            </DataGrid>
+            """, dataType: "local:ExprOrderVm", extraSource: ExpressionColumnModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true).AssertFailure("TX0201");
+
+        NativeTestSchema.Prepare("""
+            <DataGrid ItemsSource="{Bind Rows}">
+                <Column Header="EditableExpr" Bind="{= Price * Quantity}" Editable="True" />
+            </DataGrid>
+            """, dataType: "local:ExprOrderVm", extraSource: ExpressionColumnModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true).AssertFailure("TX0215");
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.Core.Models;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Native;
 using Xunit;
@@ -700,5 +701,188 @@ public sealed class NativeEditor36Tests
         Assert.Contains(oldExplanations, e => e.Span == nested.Span && e.Engine == "WPF");
         Assert.Contains(oldExplanations, e => e.Span == triggerExp.Span && e.Engine == "WPF");
         Assert.Equal(refs.Select(item => item.Span), oldRefs.Select(item => item.Span));
+    }
+
+    [Fact]
+    public void Repairs_TX0242_missing_theme_resource_by_inserting_peer_entry_and_clearing_diagnostic()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />");
+        var token = TestContext.Current.CancellationToken;
+        var lightSource =
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\r\n" +
+            "                    xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\r\n" +
+            "                    xmlns:tx=\"urn:typed-xaml\"\r\n" +
+            "                    tx:ThemeGroup=\"AppTheme\">\r\n" +
+            "    <SolidColorBrush x:Key=\"AccentBrush\" Color=\"#0078D4\" />\r\n" +
+            "    <LinearGradientBrush x:Key=\"HeroBrush\" StartPoint=\"0,0\" EndPoint=\"1,1\">\r\n" +
+            "        <GradientStop Color=\"#0078D4\" Offset=\"0\" />\r\n" +
+            "        <GradientStop Color=\"#005A9E\" Offset=\"1\" />\r\n" +
+            "    </LinearGradientBrush>\r\n" +
+            "    <SolidColorBrush x:Key=\"SurfaceBrush\" Color=\"#FFFFFF\" />\r\n" +
+            "</ResourceDictionary>";
+        var darkSource =
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n" +
+            "                    xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n" +
+            "                    xmlns:tx=\"urn:typed-xaml\"\n" +
+            "                    tx:ThemeGroup=\"AppTheme\">\n" +
+            "  <SolidColorBrush x:Key=\"SurfaceBrush\" Color=\"#1E1E1E\" />\n" +
+            "</ResourceDictionary>";
+
+        var light = new XamlFileInput("Themes/Light.xaml", "Themes/Light.xaml", "Page", lightSource);
+        var dark = new XamlFileInput("Themes/Dark.xaml", "Themes/Dark.xaml", "Page", darkSource);
+
+        // Caret on a child element should not offer the root TX0242 insert action.
+        var childPos = darkSource.IndexOf("SurfaceBrush", StringComparison.Ordinal);
+        Assert.Null(WpfBindingMigrationService.FindThemeParityFix(
+            dark, new[] { light, dark }, fixture.Compilation, new TextSpan(childPos, 0), fixture.Options, token));
+
+        // First quick fix inserts AccentBrush with 2-space indent and LF line endings.
+        var rootCaret = darkSource.IndexOf("tx:ThemeGroup", StringComparison.Ordinal) + 3;
+        var firstFix = WpfBindingMigrationService.FindThemeParityFix(
+            dark, new[] { light, dark }, fixture.Compilation, new TextSpan(rootCaret, 0), fixture.Options, token);
+        Assert.NotNull(firstFix);
+        Assert.Equal("AccentBrush", firstFix.SuggestedThemeResource);
+        Assert.Equal("Light.xaml", firstFix.SuggestedThemeSource);
+        Assert.Single(firstFix.Edits);
+        Assert.False(firstFix.TryApply(darkSource + " ", out _));
+        Assert.True(firstFix.TryApply(darkSource, out var updatedOnce));
+        Assert.Equal(
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n" +
+            "                    xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n" +
+            "                    xmlns:tx=\"urn:typed-xaml\"\n" +
+            "                    tx:ThemeGroup=\"AppTheme\">\n" +
+            "  <SolidColorBrush x:Key=\"SurfaceBrush\" Color=\"#1E1E1E\" />\n" +
+            "  <SolidColorBrush x:Key=\"AccentBrush\" Color=\"#0078D4\" />\n" +
+            "</ResourceDictionary>",
+            updatedOnce);
+
+        // Second quick fix inserts the multi-line HeroBrush with normalized 2-space indentation and LF newlines.
+        var darkOnce = dark with { Text = updatedOnce };
+        var secondFix = WpfBindingMigrationService.FindThemeParityFix(
+            darkOnce, new[] { light }, fixture.Compilation, new TextSpan(1, 0), fixture.Options, token);
+        Assert.NotNull(secondFix);
+        Assert.Equal("HeroBrush", secondFix.SuggestedThemeResource);
+        Assert.Equal("Light.xaml", secondFix.SuggestedThemeSource);
+        Assert.Single(secondFix.Edits);
+        Assert.True(secondFix.TryApply(updatedOnce, out var updatedTwice));
+        Assert.Equal(
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n" +
+            "                    xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n" +
+            "                    xmlns:tx=\"urn:typed-xaml\"\n" +
+            "                    tx:ThemeGroup=\"AppTheme\">\n" +
+            "  <SolidColorBrush x:Key=\"SurfaceBrush\" Color=\"#1E1E1E\" />\n" +
+            "  <SolidColorBrush x:Key=\"AccentBrush\" Color=\"#0078D4\" />\n" +
+            "  <LinearGradientBrush x:Key=\"HeroBrush\" StartPoint=\"0,0\" EndPoint=\"1,1\">\n" +
+            "      <GradientStop Color=\"#0078D4\" Offset=\"0\" />\n" +
+            "      <GradientStop Color=\"#005A9E\" Offset=\"1\" />\n" +
+            "  </LinearGradientBrush>\n" +
+            "</ResourceDictionary>",
+            updatedTwice);
+
+        var parser = WpfBindingMigrationService.CreateParser(fixture.Compilation, fixture.Options);
+        var lightDoc = parser.Parse(light).Document!;
+        var updatedDarkDoc = parser.Parse(dark with { Text = updatedTwice }).Document!;
+        Assert.Empty(WpfNativeThemeParity.Analyze(new[] { lightDoc, updatedDarkDoc }, fixture.Compilation, token));
+        Assert.Null(WpfBindingMigrationService.FindThemeParityFix(
+            dark with { Text = updatedTwice }, new[] { light }, fixture.Compilation, new TextSpan(1, 0), fixture.Options, token));
+    }
+
+    [Fact]
+    public void Expands_self_closing_theme_dictionary_when_inserting_missing_resource()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />");
+        var token = TestContext.Current.CancellationToken;
+        var light = new XamlFileInput("Themes/Light.xaml", "Themes/Light.xaml", "Page",
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+            "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" xmlns:tx=\"urn:typed-xaml\" tx:ThemeGroup=\"AppTheme\">\r\n" +
+            "    <SolidColorBrush x:Key=\"AccentBrush\" Color=\"#0078D4\" />\r\n" +
+            "</ResourceDictionary>");
+        var darkSource =
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+            "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" xmlns:tx=\"urn:typed-xaml\" tx:ThemeGroup=\"AppTheme\" />";
+        var dark = new XamlFileInput("Themes/Dark.xaml", "Themes/Dark.xaml", "Page", darkSource);
+
+        var fix = WpfBindingMigrationService.FindThemeParityFix(
+            dark, new[] { light }, fixture.Compilation, new TextSpan(1, 0), fixture.Options, token);
+
+        Assert.NotNull(fix);
+        Assert.Equal("AccentBrush", fix.SuggestedThemeResource);
+        Assert.Equal("Light.xaml", fix.SuggestedThemeSource);
+        Assert.Single(fix.Edits);
+        Assert.True(fix.TryApply(darkSource, out var updated));
+        Assert.Equal(
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+            "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" xmlns:tx=\"urn:typed-xaml\" tx:ThemeGroup=\"AppTheme\">\r\n" +
+            "    <SolidColorBrush x:Key=\"AccentBrush\" Color=\"#0078D4\" />\r\n" +
+            "</ResourceDictionary>",
+            updated);
+
+        var parser = WpfBindingMigrationService.CreateParser(fixture.Compilation, fixture.Options);
+        var lightDoc = parser.Parse(light).Document!;
+        var updatedDarkDoc = parser.Parse(dark with { Text = updated }).Document!;
+        Assert.Empty(WpfNativeThemeParity.Analyze(new[] { lightDoc, updatedDarkDoc }, fixture.Compilation, token));
+    }
+
+    [Fact]
+    public void Suppresses_TX0242_insert_fix_for_incompatible_types_and_undeclared_prefixes()
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />");
+        var token = TestContext.Current.CancellationToken;
+
+        // Incompatible-type TX0242 must NOT offer an insert fix.
+        var lightType = new XamlFileInput("Themes/Light.xaml", "Themes/Light.xaml", "Page",
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+            "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" xmlns:tx=\"urn:typed-xaml\" tx:ThemeGroup=\"AppTheme\">\n" +
+            "    <SolidColorBrush x:Key=\"SurfaceBrush\" Color=\"White\" />\n" +
+            "</ResourceDictionary>");
+        var darkConflictSource =
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+            "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" xmlns:tx=\"urn:typed-xaml\" tx:ThemeGroup=\"AppTheme\">\n" +
+            "    <Color x:Key=\"SurfaceBrush\">Black</Color>\n" +
+            "</ResourceDictionary>";
+        var darkConflict = new XamlFileInput("Themes/Dark.xaml", "Themes/Dark.xaml", "Page", darkConflictSource);
+
+        var parser = WpfBindingMigrationService.CreateParser(fixture.Compilation, fixture.Options);
+        var parityErrors = WpfNativeThemeParity.Analyze(
+            new[] { parser.Parse(lightType).Document!, parser.Parse(darkConflict).Document! },
+            fixture.Compilation, token);
+        Assert.Single(parityErrors, d => d.Id == "TX0242" && d.Message.Contains("incompatible types", StringComparison.Ordinal));
+        Assert.Null(WpfBindingMigrationService.FindThemeParityFix(
+            darkConflict, new[] { lightType }, fixture.Compilation, new TextSpan(1, 0), fixture.Options, token));
+        Assert.Null(WpfBindingMigrationService.FindThemeParityFix(
+            darkConflict, new[] { lightType }, fixture.Compilation,
+            new TextSpan(darkConflictSource.IndexOf("Color", StringComparison.Ordinal), 0), fixture.Options, token));
+
+        // Undeclared XML namespace prefix on the target dictionary must not emit broken XML.
+        var lightWithSys = new XamlFileInput("Themes/Light.xaml", "Themes/Light.xaml", "Page",
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+            "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" " +
+            "xmlns:tx=\"urn:typed-xaml\" " +
+            "xmlns:sys=\"clr-namespace:System;assembly=mscorlib\" " +
+            "tx:ThemeGroup=\"AppTheme\">\n" +
+            "    <sys:Double x:Key=\"BodyFontSize\">14</sys:Double>\n" +
+            "</ResourceDictionary>");
+        var darkWithoutSys = new XamlFileInput("Themes/Dark.xaml", "Themes/Dark.xaml", "Page",
+            "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+            "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" " +
+            "xmlns:tx=\"urn:typed-xaml\" " +
+            "tx:ThemeGroup=\"AppTheme\">\n" +
+            "</ResourceDictionary>");
+        Assert.Null(WpfBindingMigrationService.FindThemeParityFix(
+            darkWithoutSys, new[] { lightWithSys }, fixture.Compilation, new TextSpan(1, 0), fixture.Options, token));
+
+        // When one missing key uses an undeclared prefix and another is compatible, offer the compatible key.
+        var lightMixed = lightWithSys with
+        {
+            Text = lightWithSys.Text.Replace(
+                "</ResourceDictionary>",
+                "    <SolidColorBrush x:Key=\"AccentBrush\" Color=\"#0078D4\" />\n</ResourceDictionary>",
+                StringComparison.Ordinal)
+        };
+        var mixedFix = WpfBindingMigrationService.FindThemeParityFix(
+            darkWithoutSys, new[] { lightMixed }, fixture.Compilation, new TextSpan(1, 0), fixture.Options, token);
+        Assert.NotNull(mixedFix);
+        Assert.Equal("AccentBrush", mixedFix.SuggestedThemeResource);
+        Assert.Equal("Light.xaml", mixedFix.SuggestedThemeSource);
     }
 }

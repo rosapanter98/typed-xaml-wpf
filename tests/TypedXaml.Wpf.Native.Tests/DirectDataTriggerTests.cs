@@ -1536,6 +1536,621 @@ public sealed class DirectDataTriggerTests
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
     }
 
+    private const string ExpressionModelSource = """
+        using System;
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+
+        namespace NativePrepareFixture;
+
+        public enum RowState { Open, Pending, Closed }
+
+        public sealed class AddressInfo : INotifyPropertyChanged
+        {
+            private string zip;
+
+            public AddressInfo(string zip) => this.zip = zip;
+
+            public event PropertyChangedEventHandler? PropertyChanged;
+            public int SubscriberCount => PropertyChanged?.GetInvocationList().Length ?? 0;
+
+            public string Zip
+            {
+                get => zip;
+                set { zip = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Zip))); }
+            }
+        }
+
+        public sealed class CustomerInfo : INotifyPropertyChanged
+        {
+            private decimal balance;
+            private AddressInfo? address;
+
+            public CustomerInfo(decimal balance = 0m, AddressInfo? address = null)
+            {
+                this.balance = balance;
+                this.address = address;
+            }
+
+            public event PropertyChangedEventHandler? PropertyChanged;
+            public int SubscriberCount => PropertyChanged?.GetInvocationList().Length ?? 0;
+
+            public decimal Balance
+            {
+                get => balance;
+                set { balance = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Balance))); }
+            }
+
+            public AddressInfo? Address
+            {
+                get => address;
+                set { address = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Address))); }
+            }
+        }
+
+        public sealed class InvoiceRow : INotifyPropertyChanged
+        {
+            private string title;
+            private decimal amount;
+            private int count;
+            private RowState status;
+            private bool isOverdue;
+            private bool isPaid;
+            private CustomerInfo? customer;
+
+            public InvoiceRow(
+                string title,
+                decimal amount = 0m,
+                int count = 1,
+                RowState status = RowState.Open,
+                bool isOverdue = false,
+                bool isPaid = false,
+                CustomerInfo? customer = null)
+            {
+                this.title = title;
+                this.amount = amount;
+                this.count = count;
+                this.status = status;
+                this.isOverdue = isOverdue;
+                this.isPaid = isPaid;
+                this.customer = customer;
+            }
+
+            public event PropertyChangedEventHandler? PropertyChanged;
+            public int SubscriberCount => PropertyChanged?.GetInvocationList().Length ?? 0;
+            public int AmountReads { get; private set; }
+
+            public string Title
+            {
+                get => title;
+                set { title = value; Raise(nameof(Title)); }
+            }
+
+            public decimal Amount
+            {
+                get { AmountReads++; return amount; }
+                set { amount = value; Raise(nameof(Amount)); }
+            }
+
+            public int Count
+            {
+                get => count;
+                set { count = value; Raise(nameof(Count)); }
+            }
+
+            public RowState Status
+            {
+                get => status;
+                set { status = value; Raise(nameof(Status)); }
+            }
+
+            public bool IsOverdue
+            {
+                get => isOverdue;
+                set { isOverdue = value; Raise(nameof(IsOverdue)); }
+            }
+
+            public bool IsPaid
+            {
+                get => isPaid;
+                set { isPaid = value; Raise(nameof(IsPaid)); }
+            }
+
+            public CustomerInfo? Customer
+            {
+                get => customer;
+                set { customer = value; Raise(nameof(Customer)); }
+            }
+
+            public ObservableCollection<string> Tags { get; } = new();
+
+            public void RaiseAll() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+            private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        }
+
+        public sealed class InvoiceListVm : INotifyPropertyChanged
+        {
+            public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            public ObservableCollection<InvoiceRow> Invoices { get; } =
+            [
+                new InvoiceRow("Pump", amount: 50m, count: 2, status: RowState.Open, isOverdue: false, isPaid: false,
+                    customer: new CustomerInfo(balance: 0m, address: new AddressInfo("94107"))),
+                new InvoiceRow("Valve", amount: 250m, count: 0, status: RowState.Closed, isOverdue: true, isPaid: false,
+                    customer: new CustomerInfo(balance: 120m, address: new AddressInfo("10001")))
+            ];
+        }
+        """;
+
+    [Fact]
+    public void Expression_data_triggers_compile_and_update_live_for_comparisons_enums_and_multi_property_conditions()
+    {
+        const string body = """
+            <ItemsControl x:Name="List" ItemsSource="{Bind Invoices}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:InvoiceRow}">
+                        <TextBlock x:Name="StatusText">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="Black" />
+                                    <Setter Property="Opacity" Value="0.5" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{= Amount > 100}" Value="True">
+                                            <Setter Property="Foreground" Value="Red" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{= Status != RowState.Closed}" Value="True">
+                                            <Setter Property="Opacity" Value="0.9" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{= IsOverdue &amp;&amp; !IsPaid}" Value="True">
+                                <Setter TargetName="StatusText" Property="FontWeight" Value="Bold" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{= Count == 0}" Value="True">
+                                <Setter TargetName="StatusText" Property="FontStyle" Value="Italic" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """;
+
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:InvoiceListVm", extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: true);
+        fixture.AssertSuccess(5);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        Assert.Contains("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_ExpressionConverter", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Equal(4, fixture.Result.BindingExplanations.Count(e => e.ReasonCode == "direct-data-trigger"));
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.InvoiceListVm", true)!)!;
+            var stateType = asm.GetType("NativePrepareFixture.RowState", true)!;
+            dynamic pendingState = Enum.Parse(stateType, "Pending");
+            dynamic closedState = Enum.Parse(stateType, "Closed");
+
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("ExprTriggers") { WindowStyle = 0, Width = 400, Height = 260 });
+            host.RootVisual = view;
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+
+            var list = (ItemsControl)view.FindName("List");
+            var tb0 = FindTextBlock(list, 0);
+            var tb1 = FindTextBlock(list, 1);
+            dynamic row0 = vm.Invoices[0];
+
+            // Row 0 initial: Amount=50, Count=2, Status=Open (!= Closed), IsOverdue=false, IsPaid=false
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+            Assert.Equal(0.9, tb0.Opacity);
+            Assert.Equal(FontWeights.Normal, tb0.FontWeight);
+            Assert.Equal(FontStyles.Normal, tb0.FontStyle);
+            Assert.Equal(2, (int)row0.SubscriberCount);
+
+            // Row 1 initial: Amount=250, Count=0, Status=Closed, IsOverdue=true, IsPaid=false
+            Assert.Equal(Colors.Red, ((SolidColorBrush)tb1.Foreground).Color);
+            Assert.Equal(0.5, tb1.Opacity);
+            Assert.Equal(FontWeights.Bold, tb1.FontWeight);
+            Assert.Equal(FontStyles.Italic, tb1.FontStyle);
+
+            // {= Amount > 100}
+            row0.Amount = 150m;
+            Assert.Equal(Colors.Red, ((SolidColorBrush)tb0.Foreground).Color);
+            row0.Amount = 80m;
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+
+            // Unrelated property change must not reread Amount
+            int amountReads = row0.AmountReads;
+            row0.Title = "Renamed";
+            Assert.Equal(amountReads, (int)row0.AmountReads);
+
+            // {= Status != RowState.Closed}
+            row0.Status = closedState;
+            Assert.Equal(0.5, tb0.Opacity);
+            row0.Status = pendingState;
+            Assert.Equal(0.9, tb0.Opacity);
+
+            // Multi-property {= IsOverdue && !IsPaid}
+            row0.IsOverdue = true;
+            Assert.Equal(FontWeights.Bold, tb0.FontWeight);
+            row0.IsPaid = true;
+            Assert.Equal(FontWeights.Normal, tb0.FontWeight);
+            row0.IsPaid = false;
+            Assert.Equal(FontWeights.Bold, tb0.FontWeight);
+
+            // {= Count == 0}
+            row0.Count = 0;
+            Assert.Equal(FontStyles.Italic, tb0.FontStyle);
+            row0.Count = 3;
+            Assert.Equal(FontStyles.Normal, tb0.FontStyle);
+
+            // Worker-thread updates
+            Task.Run(() =>
+            {
+                row0.Amount = 220m;
+                row0.IsPaid = true;
+                row0.Count = 0;
+            }).GetAwaiter().GetResult();
+            Pump();
+            Assert.Equal(Colors.Red, ((SolidColorBrush)tb0.Foreground).Color);
+            Assert.Equal(FontWeights.Normal, tb0.FontWeight);
+            Assert.Equal(FontStyles.Italic, tb0.FontStyle);
+
+            host.RootVisual = null;
+            Pump();
+            Assert.Equal(0, (int)row0.SubscriberCount);
+        });
+    }
+
+    [Fact]
+    public void Dotted_expression_data_triggers_track_nested_hops_and_detach_replaced_owners()
+    {
+        const string body = """
+            <ItemsControl x:Name="List" ItemsSource="{Bind Invoices}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:InvoiceRow}">
+                        <TextBlock x:Name="StatusText">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="Black" />
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{= Customer.Balance > 0}" Value="True">
+                                <Setter TargetName="StatusText" Property="Foreground" Value="Red" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{= Customer?.Address?.Zip == '10001'}" Value="True">
+                                <Setter TargetName="StatusText" Property="FontWeight" Value="Bold" />
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """;
+
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:InvoiceListVm", extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        Assert.Contains("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_ExpressionConverter", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.InvoiceListVm", true)!)!;
+            var custType = asm.GetType("NativePrepareFixture.CustomerInfo", true)!;
+            var addrType = asm.GetType("NativePrepareFixture.AddressInfo", true)!;
+
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("HopTriggers") { WindowStyle = 0, Width = 400, Height = 260 });
+            host.RootVisual = view;
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+
+            var list = (ItemsControl)view.FindName("List");
+            var tb0 = FindTextBlock(list, 0);
+            var tb1 = FindTextBlock(list, 1);
+            dynamic row0 = vm.Invoices[0];
+            dynamic cust1 = row0.Customer;
+            dynamic addr1 = cust1.Address;
+
+            // Row 0 initial: Balance=0, Zip="94107"; Row 1 initial: Balance=120, Zip="10001"
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+            Assert.Equal(FontWeights.Normal, tb0.FontWeight);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)tb1.Foreground).Color);
+            Assert.Equal(FontWeights.Bold, tb1.FontWeight);
+            Assert.Equal(1, (int)row0.SubscriberCount);
+            Assert.Equal(1, (int)cust1.SubscriberCount);
+            Assert.Equal(1, (int)addr1.SubscriberCount);
+
+            // Mutate nested hop property on UI thread and worker thread
+            cust1.Balance = 42m;
+            Assert.Equal(Colors.Red, ((SolidColorBrush)tb0.Foreground).Color);
+            Task.Run(() => { addr1.Zip = "10001"; }).GetAwaiter().GetResult();
+            Pump();
+            Assert.Equal(FontWeights.Bold, tb0.FontWeight);
+
+            // Replace leaf hop (Address) -> old Address detached, new Address observed
+            dynamic addr2 = Activator.CreateInstance(addrType, "02110")!;
+            cust1.Address = addr2;
+            Assert.Equal(0, (int)addr1.SubscriberCount);
+            Assert.Equal(1, (int)addr2.SubscriberCount);
+            Assert.Equal(FontWeights.Normal, tb0.FontWeight);
+            addr2.Zip = "10001";
+            Assert.Equal(FontWeights.Bold, tb0.FontWeight);
+
+            // Replace root hop (Customer) -> old Customer and Address detached
+            dynamic cust2 = Activator.CreateInstance(custType, 0m, null)!;
+            row0.Customer = cust2;
+            Assert.Equal(0, (int)cust1.SubscriberCount);
+            Assert.Equal(0, (int)addr2.SubscriberCount);
+            Assert.Equal(1, (int)cust2.SubscriberCount);
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+            Assert.Equal(FontWeights.Normal, tb0.FontWeight);
+
+            // Detached old Customer changes have no effect; new Customer updates live
+            cust1.Balance = 999m;
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+            cust2.Balance = 10m;
+            Assert.Equal(Colors.Red, ((SolidColorBrush)tb0.Foreground).Color);
+
+            // Nulling Customer cleanly detaches and unsets without throwing
+            row0.Customer = null;
+            Assert.Equal(0, (int)cust2.SubscriberCount);
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+
+            // Restoring Customer re-subscribes and re-evaluates
+            row0.Customer = cust2;
+            Assert.Equal(1, (int)cust2.SubscriberCount);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)tb0.Foreground).Color);
+
+            host.RootVisual = null;
+            Pump();
+            Assert.Equal(0, (int)row0.SubscriberCount);
+            Assert.Equal(0, (int)cust2.SubscriberCount);
+        });
+    }
+
+    [Fact]
+    public void MultiDataTrigger_combines_path_and_expression_syntaxes_including_Bind_equals()
+    {
+        const string body = """
+            <ItemsControl x:Name="List" ItemsSource="{Bind Invoices}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:InvoiceRow}">
+                        <TextBlock x:Name="StatusText">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="Black" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Bind = Count == 0}" Value="True">
+                                            <Setter Property="FontStyle" Value="Italic" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <DataTemplate.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Bind IsOverdue}" Value="True" />
+                                    <Condition Binding="{= Amount > 100}" Value="True" />
+                                    <Condition Binding="{tx:Bind = !IsPaid}" Value="True" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="StatusText" Property="Foreground" Value="Crimson" />
+                                <Setter TargetName="StatusText" Property="FontWeight" Value="Bold" />
+                            </MultiDataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """;
+
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:InvoiceListVm",
+            declarations: "xmlns:tx=\"urn:typed-xaml\"",
+            extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(5);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        Assert.Contains("__WXSG_DirectTriggers_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_ExpressionConverter", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.InvoiceListVm", true)!)!;
+            view.DataContext = vm;
+            using var host = new HwndSource(new HwndSourceParameters("MultiExprTriggers") { WindowStyle = 0, Width = 400, Height = 260 });
+            host.RootVisual = view;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+            var list = (ItemsControl)view.FindName("List");
+            var tb0 = FindTextBlock(list, 0);
+            var tb1 = FindTextBlock(list, 1);
+            dynamic row0 = vm.Invoices[0];
+
+            // Row 1 matches all 3 MultiDataTrigger conditions and Count == 0
+            Assert.Equal(Colors.Crimson, ((SolidColorBrush)tb1.Foreground).Color);
+            Assert.Equal(FontWeights.Bold, tb1.FontWeight);
+            Assert.Equal(FontStyles.Italic, tb1.FontStyle);
+
+            // Row 0 requires all 3 conditions
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+            Assert.Equal(FontWeights.Normal, tb0.FontWeight);
+            Assert.Equal(FontStyles.Normal, tb0.FontStyle);
+
+            row0.IsOverdue = true;
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+            row0.Amount = 150m;
+            Assert.Equal(Colors.Crimson, ((SolidColorBrush)tb0.Foreground).Color);
+            Assert.Equal(FontWeights.Bold, tb0.FontWeight);
+
+            row0.IsPaid = true;
+            Assert.Equal(Colors.Black, ((SolidColorBrush)tb0.Foreground).Color);
+            Assert.Equal(FontWeights.Normal, tb0.FontWeight);
+
+            row0.Count = 0;
+            Assert.Equal(FontStyles.Italic, tb0.FontStyle);
+            row0.Count = 2;
+            Assert.Equal(FontStyles.Normal, tb0.FontStyle);
+        });
+    }
+
+    [Fact]
+    public void Unsupported_expression_triggers_fall_back_and_invalid_expressions_still_diagnose()
+    {
+        const string templateStart = """
+            <ItemsControl ItemsSource="{Bind Invoices}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:InvoiceRow}">
+                        <TextBlock>
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+            """;
+        const string templateEnd = """
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """;
+
+        // Collection .Count requires CollectionCountSignal -> stock WPF fallback
+        var collectionCount = NativeTestSchema.Prepare(templateStart + """
+            <DataTrigger Binding="{= Tags.Count == 0}" Value="True">
+                <Setter Property="Opacity" Value="0.5" />
+            </DataTrigger>
+            """ + templateEnd, dataType: "local:InvoiceListVm", extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        collectionCount.AssertSuccess(2);
+        Assert.True(HasElement(collectionCount.Result.PreparedXaml, "DataTrigger"));
+        Assert.DoesNotContain("__WXSG_DirectTriggers_", collectionCount.Result.PreparedXaml, StringComparison.Ordinal);
+
+        // string.Format -> stock WPF fallback
+        var stringFormat = NativeTestSchema.Prepare(templateStart + """
+            <DataTrigger Binding="{= string.Format('{0}', Title)}" Value="Pump">
+                <Setter Property="Opacity" Value="0.5" />
+            </DataTrigger>
+            """ + templateEnd, dataType: "local:InvoiceListVm", extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        stringFormat.AssertSuccess(2);
+        Assert.True(HasElement(stringFormat.Result.PreparedXaml, "DataTrigger"));
+        Assert.DoesNotContain("__WXSG_DirectTriggers_", stringFormat.Result.PreparedXaml, StringComparison.Ordinal);
+
+        // Escaped markup literal is never claimed as a direct trigger
+        var escapedLiteral = NativeTestSchema.Prepare(templateStart + """
+            <DataTrigger Binding="{}{= Amount > 100}" Value="True">
+                <Setter Property="Opacity" Value="0.5" />
+            </DataTrigger>
+            """ + templateEnd, dataType: "local:InvoiceListVm", extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        escapedLiteral.AssertSuccess(1);
+        Assert.True(HasElement(escapedLiteral.Result.PreparedXaml, "DataTrigger"));
+        Assert.DoesNotContain("__WXSG_DirectTriggers_", escapedLiteral.Result.PreparedXaml, StringComparison.Ordinal);
+
+        // Leading whitespace is never claimed by direct triggers
+        var leadingSpace = NativeTestSchema.Prepare(templateStart + """
+            <DataTrigger Binding=" {= Amount > 100}" Value="True">
+                <Setter Property="Opacity" Value="0.5" />
+            </DataTrigger>
+            """ + templateEnd, dataType: "local:InvoiceListVm", extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        Assert.True(leadingSpace.Result.Success, string.Join(Environment.NewLine, leadingSpace.Result.Diagnostics));
+        Assert.True(HasElement(leadingSpace.Result.PreparedXaml, "DataTrigger"));
+        Assert.DoesNotContain("__WXSG_DirectTriggers_", leadingSpace.Result.PreparedXaml, StringComparison.Ordinal);
+
+        // Unresolved property inside expression still produces TX0201 diagnostic
+        var invalid = NativeTestSchema.Prepare(templateStart + """
+            <DataTrigger Binding="{= UnknownAmount > 100}" Value="True">
+                <Setter Property="Opacity" Value="0.5" />
+            </DataTrigger>
+            """ + templateEnd, dataType: "local:InvoiceListVm", extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        invalid.AssertFailure("TX0201");
+    }
+
+    [Fact]
+    public void Direct_expression_DataTriggers_compile_cleanly_under_csharp73_and_csharp9()
+    {
+        const string body = """
+            <ItemsControl ItemsSource="{Bind Invoices}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:InvoiceRow}">
+                        <TextBlock x:Name="StatusText">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="Black" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{= Amount > 100}" Value="True">
+                                            <Setter Property="Foreground" Value="Red" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{= Status != RowState.Closed}" Value="True">
+                                            <Setter Property="Opacity" Value="0.9" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{= Customer.Balance > 0}" Value="True">
+                                            <Setter Property="Background" Value="#FFF8E1" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{= IsOverdue &amp;&amp; !IsPaid}" Value="True">
+                                <Setter TargetName="StatusText" Property="FontWeight" Value="Bold" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{= Customer?.Address?.Zip == '10001'}" Value="True">
+                                <Setter TargetName="StatusText" Property="FontStyle" Value="Italic" />
+                            </DataTrigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Bind IsOverdue}" Value="True" />
+                                    <Condition Binding="{= Amount > 100}" Value="True" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="StatusText" Property="TextDecorations" Value="Underline" />
+                            </MultiDataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """;
+
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:InvoiceListVm", extraSource: ExpressionModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(8);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "MultiDataTrigger"));
+        Assert.DoesNotContain("__WXSG_ExpressionConverter", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var parse9 = new CSharpParseOptions(LanguageVersion.CSharp9);
+        var tree9 = CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9);
+        NativeFixture.AssertCompiles(CSharpCompilation.Create(
+            "DirectExprTriggers9_" + Guid.NewGuid().ToString("N"),
+            [tree9],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
+
+        var triggerDecl = tree9.GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.ValueText.StartsWith("__WXSG_DirectTriggers_", StringComparison.Ordinal));
+        var triggerClass = "namespace NativePrepareFixture\n{\n" + triggerDecl.ToFullString() + "\n}\n";
+        var parse73 = new CSharpParseOptions(LanguageVersion.CSharp7_3);
+        NativeFixture.AssertCompiles(CSharpCompilation.Create(
+            "DirectExprTriggers73_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(triggerClass, parse73)],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
+    }
+
     private static bool HasElement(string xaml, string localName) =>
         XElement.Parse(xaml).Descendants(XName.Get(localName, NativeTestSchema.Presentation)).Any();
 

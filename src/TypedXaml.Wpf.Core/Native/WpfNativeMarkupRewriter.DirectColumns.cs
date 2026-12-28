@@ -6,6 +6,8 @@ using System.Linq;
 using System.Text;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using XamlToCSharpGenerator.Core.Models;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Emission;
@@ -15,6 +17,16 @@ namespace TypedXaml.Wpf.Core.Native;
 internal sealed partial class WpfNativeMarkupRewriter
 {
     internal bool DirectBindings { get; set; }
+
+    private sealed record ObservedPrefix(
+        int ParentPrefixIndex,
+        int OwnerSlot,
+        string PropertyName,
+        string TypeName,
+        bool ParentIsNullableValue,
+        bool IsReferenceType,
+        bool IsNullableValue,
+        bool RequireNonNull);
 
     private sealed record DirectColumn(
         int Slot,
@@ -27,7 +39,14 @@ internal sealed partial class WpfNativeMarkupRewriter
         string? Format,
         bool CultureSensitive,
         bool UseEnumName,
-        string? CachedNumberType);
+        string? CachedNumberType,
+        string? ExpressionCode = null,
+        ImmutableArray<ImmutableArray<WpfNativeDirectBindingPlanner.DirectStep>> ExpressionPaths = default,
+        ImmutableArray<ObservedPrefix> ExpressionPrefixes = default,
+        int ExpressionOwnerCount = 0)
+    {
+        internal bool IsExpression => ExpressionCode is not null;
+    }
 
     private XName? directColumnOwner;
     private Dictionary<XElement, DirectColumn>? directColumns;
@@ -164,6 +183,325 @@ internal sealed partial class WpfNativeMarkupRewriter
         return true;
     }
 
+    private bool TryPrepareDirectExpressionColumn(
+        XElement element,
+        XamlPropertyAssignment bind,
+        XamlPropertyAssignment exprAssignment,
+        INamedTypeSymbol rowType,
+        string? format,
+        BindingContext context)
+    {
+        if (!DirectBindings || IsDesignerPreview) return false;
+        if (context.Compilation.Language != LanguageNames.CSharp) return false;
+
+        string code;
+        var options = WpfExpressionOptions.Parse(exprAssignment.Value, context);
+        if (options is not null)
+        {
+            if (options.Error is not null ||
+                options.ElementName is not null ||
+                options.AncestorType is not null ||
+                options.AncestorDataType is not null ||
+                options.Fallback is not null ||
+                options.TargetNullValue is not null ||
+                options.StringFormatExpression is not null ||
+                options.ReadsValidationError ||
+                options.ObservesTask ||
+                options.VisibilityWhenFalse is not null ||
+                options.NegatesBoolean)
+                return false;
+            code = WpfExpressionText.Normalize(options.Code, context);
+        }
+        else
+        {
+            var raw = exprAssignment.Value.Trim();
+            if (raw.Length < 3 || raw[0] != '{' || raw[raw.Length - 1] != '}')
+                return false;
+            var inner = raw.Substring(1, raw.Length - 2).Trim();
+            if (!inner.StartsWith("=", StringComparison.Ordinal))
+                return false;
+            code = WpfExpressionText.Normalize(inner.Substring(1).Trim(), context);
+        }
+        if (string.IsNullOrWhiteSpace(code))
+            return false;
+
+        var parseOptions = context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
+        var syntax = SyntaxFactory.ParseExpression(code, options: parseOptions);
+        if (syntax.ContainsDiagnostics)
+            return false;
+
+        var rewritten = WpfExpressionBinding.RewriteCallExpression(syntax, context, eventOperands: false, out var rewriteError);
+        if (rewritten is null || rewriteError is not null)
+            return false;
+
+        var modelName = rowType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var validation = WpfBindingValidationContext.GetSnapshot(
+            context,
+            "__WXSG_ValidateExpression",
+            "object[] __values, " + modelName + " __context",
+            "(object)(" + rewritten + ")");
+        if (validation.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
+            return false;
+
+        var resultSyntax = ((CastExpressionSyntax)validation.Tree.GetRoot().DescendantNodes()
+            .OfType<ArrowExpressionClauseSyntax>().Single().Expression).Expression;
+        var semanticModel = validation.Model;
+        var rawResultType = semanticModel.GetTypeInfo(resultSyntax).Type;
+        if (rawResultType is null || rawResultType.IsRefLikeType ||
+            rawResultType.TypeKind is TypeKind.Error or TypeKind.Dynamic or TypeKind.TypeParameter or TypeKind.Pointer or TypeKind.FunctionPointer)
+            return false;
+
+        foreach (var node in resultSyntax.DescendantNodesAndSelf())
+        {
+            if (node is InvocationExpressionSyntax)
+                return false;
+        }
+
+        if (!WpfExpressionPaths.TryCollect(resultSyntax, semanticModel, static (_, _) => false, out var observedPaths, out _) ||
+            observedPaths.Count == 0)
+            return false;
+
+        var errors = context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyDataErrorInfo");
+        var authored = new WpfAuthoredLocation(context.Document.FilePath, bind.Line, bind.Column);
+        var resolvedPaths = ImmutableArray.CreateBuilder<ImmutableArray<WpfNativeDirectBindingPlanner.DirectStep>>(observedPaths.Count);
+        var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var observed in observedPaths)
+        {
+            if (observed.Root != "__context" || observed.Properties.Count == 0)
+                return false;
+            if (WpfExpressionPaths.EmitCollectionCountBinding(observed, rowType, null, authored, context) is not null)
+                return false;
+            var dotted = string.Join(".", observed.Properties.Select(p => p.Name));
+            if (!seenPaths.Add(dotted))
+                continue;
+            if (!WpfNativeDirectBindingPlanner.TryResolveSteps(rowType, dotted, context.Compilation, out var steps))
+                return false;
+            var leafOwner = steps.Length == 1 ? rowType : steps[steps.Length - 2].PropertyType;
+            if (errors is not null &&
+                (SymbolEqualityComparer.Default.Equals(leafOwner, errors) ||
+                 leafOwner.AllInterfaces.Contains(errors, SymbolEqualityComparer.Default)))
+                return false;
+            resolvedPaths.Add(steps);
+        }
+        if (resolvedPaths.Count == 0)
+            return false;
+
+        var resultType = ReferenceEquals(validation.Compilation, context.Compilation)
+            ? rawResultType
+            : WpfValidationTargetTypes.TryMap(rawResultType, validation.Compilation, context.Compilation, out var mappedResult)
+                ? mappedResult
+                : rawResultType;
+
+        var coreExpression = resultSyntax is ParenthesizedExpressionSyntax paren ? paren.Expression : resultSyntax;
+        var interpolationRewriter = new ColumnInterpolationRewriter(semanticModel, parseOptions);
+        var directExpression = (ExpressionSyntax)interpolationRewriter.Visit(coreExpression)!;
+        if (interpolationRewriter.HasDynamicHole)
+            return false;
+
+        var unwrapped = WpfExpressionPaths.UnwrapNullable(resultType);
+        bool cultureSensitive;
+        if (format is null)
+        {
+            if (unwrapped.SpecialType is SpecialType.System_String or SpecialType.System_Boolean)
+                cultureSensitive = interpolationRewriter.UsesCulture;
+            else if (unwrapped.TypeKind == TypeKind.Enum)
+            {
+                if (HasCustomTypeConverter(unwrapped)) return false;
+                cultureSensitive = interpolationRewriter.UsesCulture;
+            }
+            else if (unwrapped.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double)
+                cultureSensitive = interpolationRewriter.UsesCulture ||
+                    unwrapped.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64
+                        or SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single;
+            else
+                return false;
+        }
+        else
+        {
+            if (format.Length == 0 || format.IndexOf('{') >= 0 || format.IndexOf('}') >= 0 || format.IndexOf('\\') >= 0)
+                return false;
+            if (!IsDirectColumnFormattable(unwrapped))
+                return false;
+            cultureSensitive = true;
+        }
+
+        var expressionPaths = resolvedPaths.ToImmutable();
+        var prefixBuilder = ImmutableArray.CreateBuilder<ObservedPrefix>();
+        var prefixIndexByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        var nextOwnerSlot = 0;
+        foreach (var steps in expressionPaths)
+        {
+            if (steps.Length <= 1) continue;
+            var keyBuilder = new StringBuilder();
+            var parentPrefixIndex = -1;
+            for (var i = 0; i < steps.Length - 1; i++)
+            {
+                if (i > 0) keyBuilder.Append('.');
+                keyBuilder.Append(steps[i].PropertyName);
+                var key = keyBuilder.ToString();
+                if (!prefixIndexByKey.TryGetValue(key, out var existingIndex))
+                {
+                    var parentType = i == 0 ? (ITypeSymbol)rowType : steps[i - 1].PropertyType;
+                    var parentIsNullableValue = parentType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+                    var stepType = steps[i].PropertyType;
+                    var isReferenceType = !stepType.IsValueType;
+                    var isNullableValue = stepType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+                    var ownerSlot = isReferenceType ? nextOwnerSlot++ : -1;
+                    var requireNonNull = isReferenceType && IsUnconditionallyDereferenced(coreExpression, key);
+                    existingIndex = prefixBuilder.Count;
+                    prefixBuilder.Add(new ObservedPrefix(
+                        parentPrefixIndex,
+                        ownerSlot,
+                        steps[i].PropertyName,
+                        stepType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        parentIsNullableValue,
+                        isReferenceType,
+                        isNullableValue,
+                        requireNonNull));
+                    prefixIndexByKey.Add(key, existingIndex);
+                }
+                parentPrefixIndex = existingIndex;
+            }
+        }
+
+        var cacheNumber = unwrapped.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double &&
+            (format is not null || unwrapped.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single) &&
+            (supportsNumberCache ??= CanCompareNumberBits(context.Compilation));
+
+        DirectColumnOwner(context);
+        directColumns ??= new();
+        directColumns.Add(element, new DirectColumn(
+            directColumns.Count,
+            bind.Line,
+            bind.Column,
+            modelName,
+            bind.Value.Trim(),
+            ImmutableArray<WpfNativeDirectBindingPlanner.DirectStep>.Empty,
+            resultType,
+            format,
+            cultureSensitive,
+            unwrapped.TypeKind == TypeKind.Enum && CanReadEnumName(unwrapped),
+            cacheNumber ? unwrapped.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : null,
+            directExpression.ToString(),
+            expressionPaths,
+            prefixBuilder.ToImmutable(),
+            nextOwnerSlot));
+        return true;
+    }
+
+    private sealed class ColumnInterpolationRewriter(
+        SemanticModel semanticModel,
+        CSharpParseOptions? parseOptions) : CSharpSyntaxRewriter
+    {
+        public bool UsesCulture { get; private set; }
+        public bool HasDynamicHole { get; private set; }
+
+        public override SyntaxNode VisitInterpolatedStringExpression(InterpolatedStringExpressionSyntax node)
+        {
+            var converted = semanticModel.GetTypeInfo(node).ConvertedType;
+            var convertedName = converted?.ToDisplayString();
+            var formatsString = converted is null ||
+                (convertedName is not ("System.FormattableString" or "System.IFormattable") &&
+                 !converted.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute"));
+            var nodeUsesCulture = false;
+            if (formatsString)
+            {
+                foreach (var interpolation in node.Contents.OfType<InterpolationSyntax>())
+                {
+                    var type = semanticModel.GetTypeInfo(interpolation.Expression).Type;
+                    var unwrapped = type is not null ? WpfExpressionPaths.UnwrapNullable(type) : null;
+                    if (unwrapped?.TypeKind == TypeKind.Dynamic)
+                        HasDynamicHole = true;
+                    var hasFormat = interpolation.FormatClause is not null;
+                    if (hasFormat && unwrapped?.SpecialType != SpecialType.System_String)
+                    {
+                        nodeUsesCulture = true;
+                    }
+                    else if (WpfExpressionBinding.IsLanguageSensitiveType(unwrapped))
+                    {
+                        nodeUsesCulture = true;
+                    }
+                    else if (unwrapped is null ||
+                        unwrapped.SpecialType is not (SpecialType.System_String or SpecialType.System_Char or SpecialType.System_Boolean or
+                            SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64) &&
+                        unwrapped.TypeKind != TypeKind.Enum)
+                    {
+                        nodeUsesCulture = true;
+                    }
+                }
+            }
+
+            var visited = (InterpolatedStringExpressionSyntax)base.VisitInterpolatedStringExpression(node)!;
+            if (!nodeUsesCulture)
+                return visited;
+
+            UsesCulture = true;
+            var wrapped = "((global::System.FormattableString)" + visited.WithoutTrivia().ToFullString() + ").ToString(culture)";
+            return SyntaxFactory.ParseExpression(wrapped, options: parseOptions).WithTriviaFrom(node);
+        }
+    }
+
+    private static bool IsUnconditionallyDereferenced(SyntaxNode node, string prefixKey)
+    {
+        switch (node)
+        {
+            case ParenthesizedExpressionSyntax paren:
+                return IsUnconditionallyDereferenced(paren.Expression, prefixKey);
+            case ConditionalExpressionSyntax conditional:
+                return IsUnconditionallyDereferenced(conditional.Condition, prefixKey);
+            case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.LogicalAndExpression) ||
+                                                   binary.IsKind(SyntaxKind.LogicalOrExpression) ||
+                                                   binary.IsKind(SyntaxKind.CoalesceExpression):
+                return IsUnconditionallyDereferenced(binary.Left, prefixKey);
+            case ConditionalAccessExpressionSyntax conditionalAccess:
+                return IsUnconditionallyDereferenced(conditionalAccess.Expression, prefixKey);
+            case SwitchExpressionSyntax switchExpression:
+                return IsUnconditionallyDereferenced(switchExpression.GoverningExpression, prefixKey);
+            case IsPatternExpressionSyntax isPattern:
+                return IsUnconditionallyDereferenced(isPattern.Expression, prefixKey);
+            case MemberAccessExpressionSyntax member:
+                if (TryReadContextPath(member.Expression, out var receiverPath) &&
+                    string.Equals(receiverPath, prefixKey, StringComparison.Ordinal))
+                    return true;
+                return IsUnconditionallyDereferenced(member.Expression, prefixKey);
+            default:
+                foreach (var child in node.ChildNodes())
+                    if (IsUnconditionallyDereferenced(child, prefixKey))
+                        return true;
+                return false;
+        }
+    }
+
+    private static bool TryReadContextPath(ExpressionSyntax expression, out string path)
+    {
+        var segments = new List<string>();
+        var current = expression;
+        while (true)
+        {
+            while (current is ParenthesizedExpressionSyntax paren)
+                current = paren.Expression;
+            if (current is IdentifierNameSyntax id && id.Identifier.ValueText == "__context")
+            {
+                if (segments.Count == 0)
+                {
+                    path = string.Empty;
+                    return false;
+                }
+                segments.Reverse();
+                path = string.Join(".", segments);
+                return true;
+            }
+            if (current is MemberAccessExpressionSyntax member)
+            {
+                segments.Add(member.Name.Identifier.ValueText);
+                current = member.Expression;
+                continue;
+            }
+            path = string.Empty;
+            return false;
+        }
+    }
+
     private bool ApplyDirectColumn(XElement column)
     {
         if (IsDesignerPreview || directColumns is null || !directColumns.TryGetValue(column, out var entry))
@@ -180,15 +518,18 @@ internal sealed partial class WpfNativeMarkupRewriter
     {
         var owner = directColumnOwner!.LocalName;
         var ordered = directColumns!.Values.OrderBy(c => c.Slot).ToArray();
+        var hasExpressions = ordered.Any(c => c.IsExpression);
+        var hasExpressionOwners = ordered.Any(c => c.IsExpression && c.ExpressionOwnerCount > 0);
         var readCases = new StringBuilder();
         var matchCases = new StringBuilder();
         var depthCases = new StringBuilder();
         var cultureCases = new StringBuilder();
         var numberCases = new StringBuilder();
+        var expressionSlotCases = new StringBuilder();
         foreach (var col in ordered)
         {
             var slot = col.Slot.ToString(CultureInfo.InvariantCulture);
-            var depth = col.Steps.Length - 1;
+            var depth = col.IsExpression ? col.ExpressionOwnerCount : col.Steps.Length - 1;
             if (depth > 0)
                 depthCases.Append("                    case ").Append(slot).Append(": return ")
                     .Append(depth.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
@@ -197,40 +538,217 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (col.CachedNumberType is { } number)
                 numberCases.Append("            case ").Append(slot).Append(": return new NumberCell<")
                     .Append(number).AppendLine(">(slot, oneTime);");
+            if (col.IsExpression)
+                expressionSlotCases.Append("                    case ").Append(slot).AppendLine(": return true;");
 
             readCases.Append("                    case ").Append(slot).AppendLine(":");
             readCases.AppendLine("                    {");
-            readCases.Append("                        if (!(item is ").Append(col.RowType).AppendLine(" row)) return string.Empty;");
             matchCases.Append("                    case ").Append(slot).AppendLine(":");
-            var receiver = "row";
-            for (var i = 0; i <= depth; i++)
+            if (col.IsExpression)
             {
-                var property = col.Steps[i].PropertyName;
-                var index = i.ToString(CultureInfo.InvariantCulture);
-                var result = i == depth ? "v" : "o" + index;
-                var observed = i == 0 ? "source" :
-                    "global::System.Threading.Volatile.Read(ref owners[" + (i - 1).ToString(CultureInfo.InvariantCulture) + "])";
-                matchCases.Append("                        if (IsMatch(").Append(observed).Append(", sender, name, ")
-                    .Append(CodeGenUtilities.EscapeStringLiteral(property)).Append(")) return ").Append(index).AppendLine(";");
-                readCases.Append("                        var ").Append(result).Append(" = ");
-                if (i < depth)
+                EmitExpressionColumnCase(readCases, matchCases, col);
+            }
+            else
+            {
+                readCases.Append("                        if (!(item is ").Append(col.RowType).AppendLine(" row)) return string.Empty;");
+                var receiver = "row";
+                for (var i = 0; i <= depth; i++)
                 {
-                    var type = col.Steps[i].PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                    readCases.Append("firstChange > ").Append(index).Append(" ? (").Append(type)
-                        .Append(")cell.GetOwner(").Append(index).Append(") : ");
+                    var property = col.Steps[i].PropertyName;
+                    var index = i.ToString(CultureInfo.InvariantCulture);
+                    var result = i == depth ? "v" : "o" + index;
+                    var observed = i == 0 ? "source" :
+                        "global::System.Threading.Volatile.Read(ref owners[" + (i - 1).ToString(CultureInfo.InvariantCulture) + "])";
+                    matchCases.Append("                        if (IsMatch(").Append(observed).Append(", sender, name, ")
+                        .Append(CodeGenUtilities.EscapeStringLiteral(property)).Append(")) return ").Append(index).AppendLine(";");
+                    readCases.Append("                        var ").Append(result).Append(" = ");
+                    if (i < depth)
+                    {
+                        var type = col.Steps[i].PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                        readCases.Append("firstChange > ").Append(index).Append(" ? (").Append(type)
+                            .Append(")cell.GetOwner(").Append(index).Append(") : ");
+                    }
+                    readCases.Append(receiver).Append('.').Append(CodeGenUtilities.EscapeIdentifier(property)).AppendLine(";");
+                    if (i < depth)
+                    {
+                        readCases.Append("                        if (!cell.Observe(resolved, ").Append(result).AppendLine(")) return string.Empty;");
+                        readCases.AppendLine("                        resolved++;");
+                    }
+                    receiver = result;
                 }
-                readCases.Append(receiver).Append('.').Append(CodeGenUtilities.EscapeIdentifier(property)).AppendLine(";");
-                if (i < depth)
-                {
-                    readCases.Append("                        if (!cell.Observe(resolved, ").Append(result).AppendLine(")) return string.Empty;");
-                    readCases.AppendLine("                        resolved++;");
-                }
-                receiver = result;
             }
             matchCases.AppendLine("                        break;");
             EmitDirectColumnFormat(readCases, col);
             readCases.AppendLine("                    }");
         }
+
+        var expressionSlotHelper = !hasExpressions ? "" : $$"""
+
+                private static bool IsExpressionSlot(int slot)
+                {
+                    switch (slot)
+                    {
+            {{expressionSlotCases}}                    default: return false;
+                    }
+                }
+            """;
+
+        var detachInCatch = hasExpressions ? "cell?.DetachPath(resolved);" : "cell.DetachPath(resolved);";
+        var initialMultiField = hasExpressions ? "\n                private InitialMultiBinding initialMulti;" : "";
+        var onBindingChangedBody = !hasExpressions
+            ? """
+                    if (oldBinding == null && newBinding is global::System.Windows.Data.Binding binding)
+                        initial = new InitialBinding(binding);
+                    else
+                    {
+                        initial = null;
+                        DirectSlot = -1;
+                    }
+            """
+            : """
+                    if (oldBinding == null && newBinding is global::System.Windows.Data.Binding binding)
+                        initial = new InitialBinding(binding);
+                    else if (oldBinding == null && newBinding is global::System.Windows.Data.MultiBinding multi)
+                        initialMulti = new InitialMultiBinding(multi);
+                    else
+                    {
+                        initial = null;
+                        initialMulti = null;
+                        DirectSlot = -1;
+                    }
+            """;
+
+        var initialMultiClass = !hasExpressions ? "" : """
+
+                private sealed class InitialMultiBinding
+                {
+                    private readonly string format;
+                    private readonly object nullValue;
+                    private readonly global::System.Windows.Data.IMultiValueConverter converter;
+                    private readonly object parameter;
+                    private readonly global::System.Windows.Data.BindingMode mode;
+                    private readonly int bindingCount;
+
+                    internal InitialMultiBinding(global::System.Windows.Data.MultiBinding binding)
+                    {
+                        format = binding.StringFormat;
+                        nullValue = binding.TargetNullValue;
+                        converter = binding.Converter;
+                        parameter = binding.ConverterParameter;
+                        mode = binding.Mode;
+                        bindingCount = binding.Bindings.Count;
+                    }
+
+                    internal bool Matches(global::System.Windows.Data.MultiBinding binding) =>
+                        binding.Mode == mode &&
+                        binding.StringFormat == format && global::System.Object.ReferenceEquals(binding.TargetNullValue, nullValue) &&
+                        binding.Converter == converter && global::System.Object.ReferenceEquals(binding.ConverterParameter, parameter) &&
+                        binding.ConverterCulture == null &&
+                        !binding.NotifyOnTargetUpdated && !binding.ShouldSerializeFallbackValue() &&
+                        !binding.ValidatesOnDataErrors && !binding.ShouldSerializeValidationRules() &&
+                        binding.Bindings.Count == bindingCount;
+                }
+            """;
+
+        var clipboardOverride = !hasExpressions ? "" : """
+
+                public override object OnCopyingCellClipboardContent(object item)
+                {
+                    if (DirectSlot >= 0 && IsExpressionSlot(DirectSlot) &&
+                        global::System.Object.ReferenceEquals(ClipboardContentBinding, Binding))
+                    {
+                        var lang = DataGridOwner != null ? DataGridOwner.Language : null;
+                        var culture = UsesCulture(DirectSlot)
+                            ? (lang != null ? lang.GetSpecificCulture() : global::System.Globalization.CultureInfo.InvariantCulture)
+                            : null;
+                        return ReadText(null, DirectSlot, item, culture, 0);
+                    }
+                    return base.OnCopyingCellClipboardContent(item);
+                }
+            """;
+
+        var createCellName = numberCases.Length == 0 ? "new CellText" : "CreateCell";
+        var generateElementBody = !hasExpressions
+            ? $$"""
+                    if (DirectSlot < 0 || !(Binding is global::System.Windows.Data.Binding binding))
+                        return base.GenerateElement(cell, dataItem);
+                    if (initial != null)
+                    {
+                        var matches = initial.Matches(binding);
+                        initial = null;
+                        if (!matches)
+                        {
+                            DirectSlot = -1;
+                            return base.GenerateElement(cell, dataItem);
+                        }
+                    }
+                    var text = {{createCellName}}(DirectSlot, binding.Mode == global::System.Windows.Data.BindingMode.OneTime);
+                    ApplyInitialFont(this, text);
+                    var style = ElementStyle;
+                    if (style != null) text.Style = style;
+                    return text;
+            """
+            : $$"""
+                    if (DirectSlot < 0)
+                        return base.GenerateElement(cell, dataItem);
+                    bool oneTime;
+                    if (IsExpressionSlot(DirectSlot))
+                    {
+                        if (!(Binding is global::System.Windows.Data.MultiBinding multi))
+                            return base.GenerateElement(cell, dataItem);
+                        if (initialMulti != null)
+                        {
+                            var matches = initialMulti.Matches(multi);
+                            initialMulti = null;
+                            if (!matches)
+                            {
+                                DirectSlot = -1;
+                                return base.GenerateElement(cell, dataItem);
+                            }
+                        }
+                        oneTime = multi.Mode == global::System.Windows.Data.BindingMode.OneTime;
+                    }
+                    else
+                    {
+                        if (!(Binding is global::System.Windows.Data.Binding binding))
+                            return base.GenerateElement(cell, dataItem);
+                        if (initial != null)
+                        {
+                            var matches = initial.Matches(binding);
+                            initial = null;
+                            if (!matches)
+                            {
+                                DirectSlot = -1;
+                                return base.GenerateElement(cell, dataItem);
+                            }
+                        }
+                        oneTime = binding.Mode == global::System.Windows.Data.BindingMode.OneTime;
+                    }
+                    var text = {{createCellName}}(DirectSlot, oneTime);
+                    ApplyInitialFont(this, text);
+                    var style = ElementStyle;
+                    if (style != null) text.Style = style;
+                    return text;
+            """;
+
+        var observeSlotMethod = !hasExpressionOwners ? "" : """
+
+                    internal bool ObserveSlot(int index, object owner)
+                    {
+                        if (suspended || dirty) return false;
+                        if (oneTime || global::System.Object.ReferenceEquals(owners[index], owner)) return true;
+                        DetachPath(index);
+                        if (suspended || dirty) return false;
+                        global::System.Threading.Volatile.Write(ref owners[index], owner);
+                        if (owner is global::System.ComponentModel.INotifyPropertyChanged notifier && !ObservedEarlier(index, owner))
+                        {
+                            if (pathLinks == null) pathLinks = new PropertyLink[owners.Length];
+                            if (pathLinks[index] == null) pathLinks[index] = CreateLink();
+                            pathLinks[index].Attach(notifier);
+                        }
+                        return true;
+                    }
+            """;
 
         return $$"""
             public sealed class {{owner}} : global::System.Windows.Controls.DataGridTextColumn
@@ -265,7 +783,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     {
             {{cultureCases}}                    default: return false;
                     }
-                }
+                }{{expressionSlotHelper}}
 
                 private static bool CanRecover(global::System.Exception error) =>
                     !(error is global::System.OutOfMemoryException || error is global::System.StackOverflowException ||
@@ -287,7 +805,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     {
                         // Retain the owner whose getter failed so a later change
                         // can recover, but drop the now-unreachable descendants.
-                        cell.DetachPath(resolved);
+                        {{detachInCatch}}
                         return string.Empty;
                     }
                 }
@@ -306,20 +824,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                         text.Foreground = column.Foreground;
                 }
 
-                private InitialBinding initial;
+                private InitialBinding initial;{{initialMultiField}}
 
                 protected override void OnBindingChanged(global::System.Windows.Data.BindingBase oldBinding,
                     global::System.Windows.Data.BindingBase newBinding)
                 {
                     // The generated reader and receiver guard describe only the
                     // original XAML binding. Let WPF rebuild cells for a replacement.
-                    if (oldBinding == null && newBinding is global::System.Windows.Data.Binding binding)
-                        initial = new InitialBinding(binding);
-                    else
-                    {
-                        initial = null;
-                        DirectSlot = -1;
-                    }
+            {{onBindingChangedBody}}
                     base.OnBindingChanged(oldBinding, newBinding);
                 }
 
@@ -384,28 +896,12 @@ internal sealed partial class WpfNativeMarkupRewriter
                         global::System.Windows.Data.BindingOperations.ClearBinding(probe, tag);
                         return usesContext;
                     }
-                }
+                }{{initialMultiClass}}{{clipboardOverride}}
 
                 protected override global::System.Windows.FrameworkElement GenerateElement(
                     global::System.Windows.Controls.DataGridCell cell, object dataItem)
                 {
-                    if (DirectSlot < 0 || !(Binding is global::System.Windows.Data.Binding binding))
-                        return base.GenerateElement(cell, dataItem);
-                    if (initial != null)
-                    {
-                        var matches = initial.Matches(binding);
-                        initial = null;
-                        if (!matches)
-                        {
-                            DirectSlot = -1;
-                            return base.GenerateElement(cell, dataItem);
-                        }
-                    }
-                    var text = {{(numberCases.Length == 0 ? "new CellText" : "CreateCell")}}(DirectSlot, binding.Mode == global::System.Windows.Data.BindingMode.OneTime);
-                    ApplyInitialFont(this, text);
-                    var style = ElementStyle;
-                    if (style != null) text.Style = style;
-                    return text;
+            {{generateElementBody}}
                 }
 
             {{WpfPropertyLinkEmitter.Emit("    ", "CellText")}}
@@ -535,7 +1031,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                             pathLinks[index].Attach(notifier);
                         }
                         return owner != null;
-                    }
+                    }{{observeSlotMethod}}
 
                     internal void DetachPath(int index)
                     {
@@ -672,6 +1168,103 @@ internal sealed partial class WpfNativeMarkupRewriter
             """;
     }
 
+    private static void EmitExpressionColumnCase(StringBuilder readCases, StringBuilder matchCases, DirectColumn col)
+    {
+        readCases.Append("                        if (!(item is ").Append(col.RowType).AppendLine(" __context)) return string.Empty;");
+
+        var prefixes = col.ExpressionPrefixes;
+        var needed = new bool[prefixes.Length];
+        for (var i = prefixes.Length - 1; i >= 0; i--)
+        {
+            if (prefixes[i].OwnerSlot >= 0 || prefixes[i].RequireNonNull)
+                needed[i] = true;
+            if (needed[i] && prefixes[i].ParentPrefixIndex >= 0)
+                needed[prefixes[i].ParentPrefixIndex] = true;
+        }
+        var prefixKeys = new string[prefixes.Length];
+        var prefixIndexByKey = new Dictionary<string, int>(prefixes.Length, StringComparer.Ordinal);
+        var validExprs = new string?[prefixes.Length];
+        for (var i = 0; i < prefixes.Length; i++)
+        {
+            var prefix = prefixes[i];
+            var key = prefix.ParentPrefixIndex < 0
+                ? prefix.PropertyName
+                : prefixKeys[prefix.ParentPrefixIndex] + "." + prefix.PropertyName;
+            prefixKeys[i] = key;
+            prefixIndexByKey[key] = i;
+
+            if (!needed[i]) continue;
+
+            var parentValid = prefix.ParentPrefixIndex < 0 ? null : validExprs[prefix.ParentPrefixIndex];
+            var receiver = prefix.ParentPrefixIndex < 0
+                ? "__context"
+                : prefix.ParentIsNullableValue
+                    ? "__o" + prefix.ParentPrefixIndex.ToString(CultureInfo.InvariantCulture) + ".Value"
+                    : "__o" + prefix.ParentPrefixIndex.ToString(CultureInfo.InvariantCulture);
+            var readExpr = receiver + "." + CodeGenUtilities.EscapeIdentifier(prefix.PropertyName);
+            var local = "__o" + i.ToString(CultureInfo.InvariantCulture);
+
+            readCases.Append("                        var ").Append(local).Append(" = ");
+            if (parentValid is not null)
+                readCases.Append(parentValid).Append(" ? ").Append(readExpr).Append(" : default(").Append(prefix.TypeName).AppendLine(");");
+            else
+                readCases.Append(readExpr).AppendLine(";");
+
+            if (prefix.OwnerSlot >= 0)
+            {
+                readCases.Append("                        if (cell != null && !cell.ObserveSlot(")
+                    .Append(prefix.OwnerSlot.ToString(CultureInfo.InvariantCulture)).Append(", ")
+                    .Append(local).AppendLine(")) return string.Empty;");
+                readCases.AppendLine("                        resolved++;");
+            }
+
+            validExprs[i] = prefix.IsReferenceType
+                ? local + " != null"
+                : prefix.IsNullableValue
+                    ? local + ".HasValue"
+                    : parentValid;
+        }
+
+        for (var i = 0; i < prefixes.Length; i++)
+        {
+            if (prefixes[i].RequireNonNull)
+                readCases.Append("                        if (__o").Append(i.ToString(CultureInfo.InvariantCulture))
+                    .AppendLine(" == null) return string.Empty;");
+        }
+
+        readCases.Append("                        var v = (").Append(col.ExpressionCode).AppendLine(");");
+
+        var emittedMatches = new HashSet<(string Owner, string Property)>();
+        foreach (var steps in col.ExpressionPaths)
+        {
+            var keyBuilder = new StringBuilder();
+            for (var i = 0; i < steps.Length; i++)
+            {
+                var property = steps[i].PropertyName;
+                string? observed;
+                if (i == 0)
+                {
+                    observed = "source";
+                }
+                else
+                {
+                    var parentIndex = prefixIndexByKey[keyBuilder.ToString()];
+                    var ownerSlot = prefixes[parentIndex].OwnerSlot;
+                    observed = ownerSlot >= 0
+                        ? "global::System.Threading.Volatile.Read(ref owners[" + ownerSlot.ToString(CultureInfo.InvariantCulture) + "])"
+                        : null;
+                }
+                if (observed is not null && emittedMatches.Add((observed, property)))
+                {
+                    matchCases.Append("                        if (IsMatch(").Append(observed).Append(", sender, name, ")
+                        .Append(CodeGenUtilities.EscapeStringLiteral(property)).AppendLine(")) return 0;");
+                }
+                if (i > 0) keyBuilder.Append('.');
+                keyBuilder.Append(property);
+            }
+        }
+    }
+
     private static string EmitNumberCell(StringBuilder cases) => $$"""
             private static CellText CreateCell(int slot, bool oneTime)
             {
@@ -718,9 +1311,19 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (col.CachedNumberType is { } number)
         {
             if (isNullable) sb.AppendLine("                        if (!v.HasValue) return string.Empty;");
-            sb.Append("                        return ((NumberCell<").Append(number).Append(">)cell).Format(")
-                .Append(val).Append(", ").Append(col.Format is null ? "null" : CodeGenUtilities.EscapeStringLiteral(col.Format))
-                .AppendLine(", culture);");
+            var fmtArg = col.Format is null ? "null" : CodeGenUtilities.EscapeStringLiteral(col.Format);
+            if (col.IsExpression)
+            {
+                sb.Append("                        return cell != null ? ((NumberCell<").Append(number).Append(">)cell).Format(")
+                    .Append(val).Append(", ").Append(fmtArg).Append(", culture) : ")
+                    .Append(val).Append(".ToString(").Append(fmtArg).AppendLine(", culture);");
+            }
+            else
+            {
+                sb.Append("                        return ((NumberCell<").Append(number).Append(">)cell).Format(")
+                    .Append(val).Append(", ").Append(fmtArg)
+                    .AppendLine(", culture);");
+            }
             return;
         }
         if (col.Format is not null)

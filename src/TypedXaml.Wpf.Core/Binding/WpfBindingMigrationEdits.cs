@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security;
+using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -516,6 +517,457 @@ internal sealed class WpfBindingMigrationEdits
     private static void SkipSpaces(string source, ref int cursor)
     {
         while (cursor < source.Length && source[cursor] is ' ' or '\t' or '\r' or '\n') cursor++;
+    }
+
+    internal bool TryGetRootOpeningTagSpan(out TextSpan openingTagSpan)
+    {
+        openingTagSpan = default;
+        var nameStart = NameStart(Root);
+        if (nameStart <= 0 || source[nameStart - 1] != '<') return false;
+        var openStart = nameStart - 1;
+        var end = NameEnd(source, nameStart);
+        if (end < 0) return false;
+        if (Root.LastAttribute is { } lastAttribute)
+        {
+            if (!TryGetValueSpan(lastAttribute, out _, out var lastEnd)) return false;
+            end = lastEnd + 1;
+        }
+        var close = end;
+        SkipSpaces(source, ref close);
+        if (close + 1 < source.Length && source[close] == '/' && source[close + 1] == '>')
+        {
+            openingTagSpan = TextSpan.FromBounds(openStart, close + 2);
+            return true;
+        }
+        if (close < source.Length && source[close] == '>')
+        {
+            openingTagSpan = TextSpan.FromBounds(openStart, close + 1);
+            return true;
+        }
+        return false;
+    }
+
+    internal bool TryExtractElementRaw(int line, int column, out XElement element, out string rawXml, out string leadingIndent)
+    {
+        element = null!;
+        rawXml = string.Empty;
+        leadingIndent = string.Empty;
+        if (line <= 0 || line > lineStarts.Count || column <= 0) return false;
+        var match = Root.Descendants().FirstOrDefault(candidate => Position(candidate) == (line, column));
+        if (match is null) return false;
+        var nameStart = NameStart(match);
+        if (nameStart <= 0 || source[nameStart - 1] != '<') return false;
+        var elemStart = nameStart - 1;
+        if (!TryScanElementSpan(source, elemStart, out var elemEnd, out _)) return false;
+
+        element = match;
+        rawXml = source.Substring(elemStart, elemEnd - elemStart);
+        var lineStart = lineStarts[line - 1];
+        var prefix = source.Substring(lineStart, elemStart - lineStart);
+        leadingIndent = IsAllWhitespace(prefix) ? prefix : string.Empty;
+        return true;
+    }
+
+    internal bool AreNamespacesCompatible(WpfBindingMigrationEdits peerXml, XElement sourceElement,
+        IReadOnlyDictionary<string, string>? globalPrefixes)
+    {
+        if (Root.AncestorsAndSelf().Any(e => e.Name.Namespace == Compatibility) ||
+            sourceElement.AncestorsAndSelf().Any(e => e.Name.Namespace == Compatibility))
+            return false;
+
+        var peerInheritedNamespaces = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (globalPrefixes is not null)
+        {
+            foreach (var entry in globalPrefixes)
+                if (entry.Key is not ("xml" or "xmlns"))
+                    peerInheritedNamespaces[entry.Key] = entry.Value;
+        }
+        if (sourceElement.Parent is { } parent)
+        {
+            foreach (var ancestor in parent.AncestorsAndSelf().Reverse())
+            {
+                foreach (var attr in ancestor.Attributes())
+                {
+                    if (!attr.IsNamespaceDeclaration) continue;
+                    var key = attr.Name.Namespace == XNamespace.None ? string.Empty : attr.Name.LocalName;
+                    peerInheritedNamespaces[key] = attr.Value;
+                }
+            }
+        }
+
+        var incompatiblePeerPrefixes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var pair in peerInheritedNamespaces)
+        {
+            if (pair.Key.Length == 0) continue;
+            var targetUri = ResolvePrefixNamespace(Root, pair.Key, globalPrefixes);
+            if (!string.Equals(targetUri, pair.Value, StringComparison.Ordinal))
+                incompatiblePeerPrefixes.Add(pair.Key);
+        }
+
+        foreach (var element in sourceElement.DescendantsAndSelf())
+        {
+            if (!peerXml.TryGetNodePrefix(element, out var elementPrefix))
+                return false;
+
+            if (!IsDeclaredInSubtree(element, sourceElement, elementPrefix))
+            {
+                var targetUri = ResolvePrefixNamespace(Root, elementPrefix, globalPrefixes) ?? string.Empty;
+                if (!string.Equals(targetUri, element.Name.NamespaceName, StringComparison.Ordinal))
+                    return false;
+            }
+
+            foreach (var attribute in element.Attributes())
+            {
+                if (attribute.IsNamespaceDeclaration) continue;
+                if (!peerXml.TryGetNodePrefix(attribute, out var attrPrefix))
+                    return false;
+
+                if (attrPrefix.Length > 0 && attrPrefix != "xml" &&
+                    !IsDeclaredInSubtree(element, sourceElement, attrPrefix))
+                {
+                    var targetUri = ResolvePrefixNamespace(Root, attrPrefix, globalPrefixes);
+                    if (!string.Equals(targetUri, attribute.Name.NamespaceName, StringComparison.Ordinal))
+                        return false;
+                }
+
+                if (incompatiblePeerPrefixes.Count > 0 && attribute.Value.IndexOf(':') >= 0)
+                {
+                    foreach (var missingPrefix in incompatiblePeerPrefixes)
+                    {
+                        if (IsDeclaredInSubtree(element, sourceElement, missingPrefix))
+                            continue;
+                        if (ContainsQualifiedPrefixReference(attribute.Value, missingPrefix))
+                            return false;
+                    }
+                }
+            }
+
+            if (incompatiblePeerPrefixes.Count > 0 &&
+                (element.Name.LocalName.IndexOf('.') >= 0 || element.Name.NamespaceName == WpfXmlNamespaces.Xaml))
+            {
+                foreach (var textNode in element.Nodes().OfType<XText>())
+                {
+                    if (textNode.Value.IndexOf(':') < 0) continue;
+                    foreach (var missingPrefix in incompatiblePeerPrefixes)
+                    {
+                        if (IsDeclaredInSubtree(element, sourceElement, missingPrefix))
+                            continue;
+                        if (ContainsQualifiedPrefixReference(textNode.Value, missingPrefix))
+                            return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    internal bool PlanInsertResourceEntry(string rawElement, string sourceLeadingIndent,
+        out TextSpan rootOpenSpan, out WpfBindingMigrationEdit edit)
+    {
+        edit = null!;
+        if (!TryGetRootOpeningTagSpan(out rootOpenSpan) ||
+            !TryScanElementSpan(source, rootOpenSpan.Start, out _, out var closeTagStart))
+            return false;
+
+        var targetNewLine = DetectNewLine(source);
+        var (rootLine, _) = Position(Root);
+        var rootLineStart = rootLine > 0 && rootLine <= lineStarts.Count ? lineStarts[rootLine - 1] : 0;
+        var rootPrefix = source.Substring(rootLineStart, rootOpenSpan.Start - rootLineStart);
+        var rootIndent = IsAllWhitespace(rootPrefix) ? rootPrefix : string.Empty;
+
+        string? childIndent = null;
+        foreach (var child in Root.Elements().Reverse())
+        {
+            var (childLine, _) = Position(child);
+            var childNameStart = NameStart(child);
+            if (childLine == rootLine || childLine <= 0 || childLine > lineStarts.Count ||
+                childNameStart <= 0 || source[childNameStart - 1] != '<')
+                continue;
+            var childStart = childNameStart - 1;
+            var childLineStart = lineStarts[childLine - 1];
+            var candidate = source.Substring(childLineStart, childStart - childLineStart);
+            if (IsAllWhitespace(candidate))
+            {
+                childIndent = candidate;
+                break;
+            }
+        }
+        childIndent ??= rootIndent + "    ";
+
+        var formatted = ReindentElement(rawElement, sourceLeadingIndent, childIndent, targetNewLine);
+        if (closeTagStart < 0)
+        {
+            var rootNameStart = NameStart(Root);
+            var rootNameEnd = NameEnd(source, rootNameStart);
+            if (rootNameStart < 0 || rootNameEnd <= rootNameStart) return false;
+            var rootTagName = source.Substring(rootNameStart, rootNameEnd - rootNameStart);
+            var afterAttributes = rootNameEnd;
+            if (Root.LastAttribute is { } lastAttr)
+            {
+                if (!TryGetValueSpan(lastAttr, out _, out var lastEnd)) return false;
+                afterAttributes = lastEnd + 1;
+            }
+            var oldText = source.Substring(afterAttributes, rootOpenSpan.End - afterAttributes);
+            var newText = ">" + targetNewLine + childIndent + formatted + targetNewLine + rootIndent + "</" + rootTagName + ">";
+            edit = new WpfBindingMigrationEdit(afterAttributes, oldText, newText);
+            return true;
+        }
+
+        var closeLineStart = closeTagStart;
+        while (closeLineStart > 0 && source[closeLineStart - 1] is not ('\n' or '\r'))
+            closeLineStart--;
+        var beforeCloseOnLine = source.Substring(closeLineStart, closeTagStart - closeLineStart);
+        if (closeLineStart > 0 && IsAllWhitespace(beforeCloseOnLine))
+        {
+            edit = new WpfBindingMigrationEdit(closeLineStart, string.Empty, childIndent + formatted + targetNewLine);
+            return true;
+        }
+
+        edit = new WpfBindingMigrationEdit(closeTagStart, string.Empty,
+            targetNewLine + childIndent + formatted + targetNewLine + rootIndent);
+        return true;
+    }
+
+    private static bool TryScanElementSpan(string text, int start, out int end, out int closeTagStart)
+    {
+        end = -1;
+        closeTagStart = -1;
+        if (start < 0 || start >= text.Length || text[start] != '<')
+            return false;
+
+        var depth = 0;
+        var i = start;
+        while (i < text.Length)
+        {
+            if (text[i] != '<')
+            {
+                i++;
+                continue;
+            }
+
+            if (i + 3 < text.Length && text[i + 1] == '!' && text[i + 2] == '-' && text[i + 3] == '-')
+            {
+                var commentEnd = text.IndexOf("-->", i + 4, StringComparison.Ordinal);
+                if (commentEnd < 0) return false;
+                i = commentEnd + 3;
+                continue;
+            }
+
+            if (i + 8 < text.Length && string.CompareOrdinal(text, i, "<![CDATA[", 0, 9) == 0)
+            {
+                var cdataEnd = text.IndexOf("]]>", i + 9, StringComparison.Ordinal);
+                if (cdataEnd < 0) return false;
+                i = cdataEnd + 3;
+                continue;
+            }
+
+            if (i + 1 < text.Length && text[i + 1] == '?')
+            {
+                var piEnd = text.IndexOf("?>", i + 2, StringComparison.Ordinal);
+                if (piEnd < 0) return false;
+                i = piEnd + 2;
+                continue;
+            }
+
+            if (i + 1 < text.Length && text[i + 1] == '!')
+                return false;
+
+            if (i + 1 < text.Length && text[i + 1] == '/')
+            {
+                var tagStart = i;
+                var gt = text.IndexOf('>', i + 2);
+                if (gt < 0) return false;
+                depth--;
+                i = gt + 1;
+                if (depth == 0)
+                {
+                    closeTagStart = tagStart;
+                    end = i;
+                    return true;
+                }
+                if (depth < 0) return false;
+                continue;
+            }
+
+            var cursor = i + 1;
+            var selfClosing = false;
+            var foundClose = false;
+            while (cursor < text.Length)
+            {
+                var ch = text[cursor];
+                if (ch is '"' or '\'')
+                {
+                    var quoteEnd = text.IndexOf(ch, cursor + 1);
+                    if (quoteEnd < 0) return false;
+                    cursor = quoteEnd + 1;
+                    continue;
+                }
+                if (ch == '>')
+                {
+                    selfClosing = cursor > i + 1 && text[cursor - 1] == '/';
+                    cursor++;
+                    foundClose = true;
+                    break;
+                }
+                cursor++;
+            }
+
+            if (!foundClose) return false;
+            if (selfClosing)
+            {
+                if (depth == 0)
+                {
+                    end = cursor;
+                    return true;
+                }
+            }
+            else
+            {
+                depth++;
+            }
+            i = cursor;
+        }
+
+        return false;
+    }
+
+    private bool TryGetNodePrefix(XObject node, out string prefix)
+    {
+        prefix = string.Empty;
+        var start = NameStart(node);
+        var end = NameEnd(source, start);
+        if (start < 0 || end <= start) return false;
+        var colon = source.IndexOf(':', start, end - start);
+        if (colon > start)
+            prefix = source.Substring(start, colon - start);
+        return true;
+    }
+
+    private static bool IsDeclaredInSubtree(XElement current, XElement subtreeRoot, string prefix)
+    {
+        var attrName = prefix.Length == 0 ? XName.Get("xmlns") : XNamespace.Xmlns + prefix;
+        for (XElement? node = current; node is not null; node = node.Parent)
+        {
+            if (node.Attribute(attrName) is not null)
+                return true;
+            if (ReferenceEquals(node, subtreeRoot))
+                break;
+        }
+        return false;
+    }
+
+    private static string? ResolvePrefixNamespace(XElement root, string prefix,
+        IReadOnlyDictionary<string, string>? globalPrefixes)
+    {
+        if (prefix.Length == 0)
+        {
+            if (root.Attribute(XName.Get("xmlns")) is { } explicitDefault)
+                return explicitDefault.Value;
+            return globalPrefixes is not null && globalPrefixes.TryGetValue(string.Empty, out var globalDefault)
+                ? globalDefault
+                : string.Empty;
+        }
+
+        if (root.GetNamespaceOfPrefix(prefix) is { } declared)
+            return declared.NamespaceName;
+        return globalPrefixes is not null && globalPrefixes.TryGetValue(prefix, out var globalUri)
+            ? globalUri
+            : null;
+    }
+
+    private static bool ContainsQualifiedPrefixReference(string text, string prefix)
+    {
+        var search = prefix + ":";
+        var index = 0;
+        while ((index = text.IndexOf(search, index, StringComparison.Ordinal)) >= 0)
+        {
+            var after = index + search.Length;
+            var validBefore = index == 0 || !IsXmlNameChar(text[index - 1]);
+            var validAfter = after < text.Length && (char.IsLetter(text[after]) || text[after] == '_');
+            if (validBefore && validAfter)
+                return true;
+            index = after;
+        }
+        return false;
+    }
+
+    private static bool IsXmlNameChar(char ch) =>
+        char.IsLetterOrDigit(ch) || ch is '_' or '-' or '.' or ':';
+
+    private static string DetectNewLine(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\r')
+                return i + 1 < text.Length && text[i + 1] == '\n' ? "\r\n" : "\r";
+            if (text[i] == '\n')
+                return "\n";
+        }
+        return "\r\n";
+    }
+
+    private static string ReindentElement(string rawElement, string sourceLeadingIndent,
+        string targetChildIndent, string targetNewLine)
+    {
+        var lines = SplitLines(rawElement);
+        if (lines.Count <= 1)
+            return rawElement;
+
+        var builder = new StringBuilder(rawElement.Length + lines.Count * targetChildIndent.Length);
+        builder.Append(lines[0]);
+        for (var i = 1; i < lines.Count; i++)
+        {
+            builder.Append(targetNewLine);
+            var line = lines[i];
+            if (IsAllWhitespace(line))
+                continue;
+
+            if (sourceLeadingIndent.Length > 0 && line.StartsWith(sourceLeadingIndent, StringComparison.Ordinal))
+            {
+                builder.Append(targetChildIndent);
+                builder.Append(line, sourceLeadingIndent.Length, line.Length - sourceLeadingIndent.Length);
+            }
+            else
+            {
+                var strip = 0;
+                while (strip < sourceLeadingIndent.Length && strip < line.Length &&
+                       char.IsWhiteSpace(line[strip]))
+                    strip++;
+                builder.Append(targetChildIndent);
+                builder.Append(line, strip, line.Length - strip);
+            }
+        }
+        return builder.ToString();
+    }
+
+    private static List<string> SplitLines(string text)
+    {
+        var lines = new List<string>();
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\r')
+            {
+                lines.Add(text.Substring(start, i - start));
+                if (i + 1 < text.Length && text[i + 1] == '\n') i++;
+                start = i + 1;
+            }
+            else if (text[i] == '\n')
+            {
+                lines.Add(text.Substring(start, i - start));
+                start = i + 1;
+            }
+        }
+        lines.Add(text.Substring(start));
+        return lines;
+    }
+
+    private static bool IsAllWhitespace(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+            if (!char.IsWhiteSpace(text[i])) return false;
+        return true;
     }
 
     internal static (int Line, int Column) Position(XObject node)

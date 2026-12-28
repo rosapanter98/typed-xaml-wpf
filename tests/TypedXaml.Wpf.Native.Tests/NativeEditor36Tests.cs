@@ -970,6 +970,11 @@ public sealed class NativeEditor36Tests
         Assert.Null(Offer("""<BitmapImage x:Key="Image" UriSource="media/icon.png" />"""));
         Assert.Null(Offer("""<Image x:Key="Image" Source="media/icon.png" />"""));
         Assert.Null(Offer("""<Image x:Key="Image"><Image.Source>media/icon.png</Image.Source></Image>"""));
+        const string imageStyle = """<Style x:Key="Preview" TargetType="Image"><Setter Property="Source" Value="media/icon.png" /></Style>""";
+        Assert.Null(Offer(imageStyle));
+        Assert.Null(Offer("""<Style x:Key="Preview" TargetType="Image"><Setter Property="Source"><Setter.Value>media/icon.png</Setter.Value></Setter></Style>"""));
+        Assert.NotNull(Offer(imageStyle, "Light/Other.xaml"));
+        Assert.NotNull(Offer("""<Style x:Key="Label" TargetType="TextBlock"><Setter Property="Text" Value="media/icon.png" /></Style>"""));
         Assert.Null(Offer("""<Button x:Key="Action" Click="Handle" />""", classBacked: true));
         Assert.Null(Offer("""<Grid x:Key="Panel" Button.Click="Handle" />""", classBacked: true));
         Assert.Null(Offer("""

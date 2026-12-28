@@ -429,7 +429,7 @@ public static class WpfBindingMigrationService
         return remaining.Length < originalDiagnosticCount &&
                !remaining.Any(d => string.Equals(d.Message, resolvedDiagnosticMessage, StringComparison.Ordinal));
 
-        bool CanResolve(XamlObjectNode node)
+        bool CanResolve(XamlObjectNode node, WpfNativeStyleScope? style = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (node.XmlTypeName is "StaticResource" or "StaticResourceExtension" || WpfNativeLocalization.IsObject(node))
@@ -437,8 +437,11 @@ public static class WpfBindingMigrationService
             if (source.IsClassBacked || baseChanged)
             {
                 lookup ??= new WpfNativeResourceLookup(context, peerDocuments, referencedResources, resourceConstants);
-                if (!CanMoveThemeMembers(node, lookup.ResolveType(node), context.WithXmlNamespaces(node.XmlNamespaces),
-                        source.IsClassBacked, baseChanged))
+                var receiver = lookup.ResolveType(node);
+                var scope = context.WithXmlNamespaces(node.XmlNamespaces);
+                if (baseChanged && receiver?.Name == "Style")
+                    style = WpfNativeStyleScope.Create(node, receiver, scope, normalizedObjectTarget: null);
+                if (!CanMoveThemeMembers(node, receiver, scope, source.IsClassBacked, baseChanged, style))
                     return false;
             }
             foreach (var assignment in node.PropertyAssignments)
@@ -467,8 +470,9 @@ public static class WpfBindingMigrationService
                 if (key.Length == 0 || key[0] == '{' || lookup.FindStableStaticResource(node, key, assignment) is null)
                     return false;
             }
-            return node.ConstructorArguments.All(CanResolve) && node.ChildObjects.All(CanResolve) &&
-                node.PropertyElements.All(property => property.ObjectValues.All(CanResolve));
+            bool CanMoveChild(XamlObjectNode child) => CanResolve(child, style);
+            return node.ConstructorArguments.All(CanMoveChild) && node.ChildObjects.All(CanMoveChild) &&
+                node.PropertyElements.All(property => property.ObjectValues.All(CanMoveChild));
         }
 
         static bool MayDependOnContext(string value) =>
@@ -487,27 +491,36 @@ public static class WpfBindingMigrationService
     // A copied event handler still names a method on the original class. Relative
     // resource URIs are resolved against the dictionary's logical BAML path.
     private static bool CanMoveThemeMembers(XamlObjectNode node, INamedTypeSymbol? receiver, BindingContext context,
-        bool classBacked, bool baseChanged)
+        bool classBacked, bool baseChanged, WpfNativeStyleScope? style)
     {
         if (receiver is null || classBacked && receiver.Name == "EventSetter" && IsStockWpfType(receiver, context))
             return false;
         if (baseChanged && IsRelativeUri(receiver, node.TextContent)) return false;
-        return node.PropertyAssignments.All(a => CanMove(a.PropertyName, a.XmlNamespace, a.Value)) &&
-               node.PropertyElements.All(p => CanMove(p.PropertyName, p.XmlNamespace, p.TextContent));
+        return node.PropertyAssignments.All(CanMove) &&
+               node.PropertyElements.All(p => p.TextContent is null ||
+                   CanMove(new XamlPropertyAssignment(p.PropertyName, p.XmlNamespace, p.TextContent, false, p.Line, p.Column)));
 
-        bool CanMove(string name, string ns, string? text)
+        bool CanMove(XamlPropertyAssignment value)
         {
+            var name = value.PropertyName;
+            // Setter.Value is object. WPF converts literals using the dependency
+            // property selected by Setter.Property, including Image.Source.
+            if (baseChanged && receiver.Name == "Setter" &&
+                WpfNativeStyleScope.IsSetterProperty(name, value.XmlNamespace, node, receiver, context, "Value") &&
+                !WpfMarkupExtensionSemantics.IsMarkupAttribute(value.Value))
+                return style is not null && style.TryResolveValueType(node, receiver, value, context, out var type, out _) &&
+                       !IsRelativeUri(type, value.Value);
             var owner = receiver;
             if (XamlPropertyTokenSemantics.TrySplitOwnerQualifiedProperty(name, out var token, out var member))
             {
-                owner = TypeResolver.ResolveOwnerQualifiedTypeSymbol(token, ns, node.XmlNamespace, context);
+                owner = TypeResolver.ResolveOwnerQualifiedTypeSymbol(token, value.XmlNamespace, node.XmlNamespace, context);
                 if (owner is null) return false;
                 name = member;
             }
             if (classBacked && (TypeMemberFinder.FindEvent(owner, name) is not null ||
                                 TypeMemberFinder.FindRoutedEventField(owner, name) is not null))
                 return false;
-            return !baseChanged || !IsRelativeUri(TypeMemberFinder.FindProperty(owner, name)?.Type, text);
+            return !baseChanged || !IsRelativeUri(TypeMemberFinder.FindProperty(owner, name)?.Type, value.Value);
         }
 
         bool IsRelativeUri(ITypeSymbol? type, string? value)

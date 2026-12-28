@@ -28,7 +28,7 @@ on:
         description: Optionally run the live XAML editor and Designer smoke
         type: choice
         default: skip
-        options: [skip, '2026', '2022', '2022-17.8']
+        options: [skip, both, '2026', '2022', '2022-17.8']
 
 concurrency:
   group: windows-ci-${{ github.ref }}
@@ -492,19 +492,25 @@ jobs:
           if-no-files-found: error
 
   live-editor:
-    name: Live Visual Studio ${{ inputs.live-editor }} XAML editor and Designer
+    name: Live Visual Studio ${{ matrix.editor }} XAML editor and Designer
     if: github.event_name == 'workflow_dispatch' && inputs.live-editor != 'skip'
     needs:
       - native-package
       - native-migration-and-vsix
+    # Both IDEs consume the same archives in one run. Separate dispatches on
+    # the same ref would cancel one another and rebuild the package twice.
+    strategy:
+      fail-fast: false
+      matrix:
+        editor: ${{ fromJSON(inputs.live-editor == 'both' && '["2022","2026"]' || inputs.live-editor == '2026' && '["2026"]' || '["2022"]') }}
     uses: ./.github/workflows/verify-live-visual-studio.yml
     with:
       artifact-id: ${{ needs.native-migration-and-vsix.outputs.live-editor-artifact-id }}
       package-sha256: ${{ needs.native-package.outputs.sha256 }}
       vsix-sha256: ${{ needs.native-migration-and-vsix.outputs.vsix-sha256 }}
-      visual-studio: ${{ inputs.live-editor == '2026' && '2026' || '2022' }}
+      visual-studio: ${{ matrix.editor }}
       require-visual-studio-floor: ${{ inputs.live-editor == '2022-17.8' }}
-      verify-release-actions: ${{ inputs.live-editor == '2026' }}
+      verify-release-actions: ${{ matrix.editor == '2026' }}
 
   native-package-arm64:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.full-matrix)

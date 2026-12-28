@@ -101,8 +101,9 @@ internal static partial class Program
         var version = FileVersionInfo.GetVersionInfo(inputs.Devenv);
         if (version.FileMajorPart == 18)
             return (hosted ? HostedSolutionStartupSeconds : DefaultSolutionStartupSeconds, true, hosted);
+        // Each Designer case has a new profile too. First-launch setup can block DTE registration.
         if (hosted && version.FileMajorPart == 17 && version.FileMinorPart == 14)
-            return (HostedSolutionStartupSeconds, !inputs.Designer, false);
+            return (HostedSolutionStartupSeconds, true, false);
         return (DefaultSolutionStartupSeconds, Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1", false);
     }
 

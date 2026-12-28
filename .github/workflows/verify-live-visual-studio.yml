@@ -29,7 +29,8 @@ jobs:
   live-editor:
     name: Live Visual Studio ${{ inputs.visual-studio }} XAML editor and Designer
     runs-on: ${{ inputs.visual-studio == '2022' && 'windows-2022' || 'windows-2025' }}
-    timeout-minutes: ${{ inputs.require-visual-studio-floor && 180 || (inputs.verify-release-actions && 45 || 30) }}
+    # Each of the five private profiles may spend up to six minutes on first launch.
+    timeout-minutes: ${{ inputs.require-visual-studio-floor && 180 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

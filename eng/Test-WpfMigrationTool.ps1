@@ -75,18 +75,34 @@ function Test-PerformanceReport {
     </Grid.Resources>
     <ListBox ItemsSource="{Binding Items}" ItemsPanel="{StaticResource Rows}" />
   </Grid>
+  <ItemsControl ItemsSource="{Binding Items}" />
 </Grid>
 '@ | Set-Content -LiteralPath $page
     $original = (Get-FileHash -LiteralPath $page).Hash
     $argsList = @('typed-xaml','analyze',$project,'--perf','--json')
     $perf = Run-DotNet 'analyze-perf' $argsList | ConvertFrom-Json
     $finding = $perf.findings[0]
-    if ($perf.summary.totalFindings -ne 1 -or $finding.ruleId -cne 'PERF001' -or
+    if ($perf.summary.totalFindings -ne 2 -or $finding.ruleId -cne 'PERF001' -or
         $finding.file -ne $page -or $finding.line -ne 6 -or $finding.message -notmatch 'EnableRowVirtualization') {
-        throw 'Expected one finding for disabled grid rows and none for the scoped virtualizing panel.'
+        throw 'Expected findings for disabled grid rows and plain ItemsControl, but none for the scoped virtualizing panel.'
     }
     $null = Run-DotNet 'reject-perf-apply' ($argsList + '--apply') 2
+    $preview = Run-DotNet 'preview-perf-fixes' ($argsList + '--fix') | ConvertFrom-Json
+    if ($preview.fixes.Count -ne 1 -or $preview.fixes[0].line -ne 6 -or $preview.fixes[0].applied -ne $false) {
+        throw 'The installed CLI should propose changing only the grid flag.'
+    }
     if ((Get-FileHash -LiteralPath $page).Hash -cne $original) { throw 'Performance analysis modified the page.' }
+    $expected = (Get-Content -LiteralPath $page -Raw).Replace('EnableRowVirtualization="False"', 'EnableRowVirtualization="True"')
+    $applied = Run-DotNet 'apply-perf-fixes' ($argsList + '--fix' + '--apply') | ConvertFrom-Json
+    if ($applied.fixes.Count -ne 1 -or $applied.fixes[0].applied -ne $true -or
+        (Get-Content -LiteralPath $page -Raw) -cne $expected) {
+        throw 'The installed CLI must enable row virtualization without rewriting the plain ItemsControl.'
+    }
+    $remaining = Run-DotNet 'recheck-perf-fixes' ($argsList + '--fix') | ConvertFrom-Json
+    if ($remaining.fixes.Count -ne 0 -or $remaining.summary.totalFindings -ne 1 -or
+        $remaining.findings[0].message -notmatch 'ItemsControl') {
+        throw 'A second scan should leave just the ItemsControl finding for manual review.'
+    }
 }
 
 function Test-GridRulesExample([string]$Rules, [string]$Version, [string]$ConfigFile) {

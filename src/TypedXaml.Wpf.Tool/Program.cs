@@ -34,20 +34,6 @@ internal static partial class Program
         }
         if (args[0] == "ai-rules")
             return AiRules.Run(args);
-        if (args[0] == "analyze" && args.Skip(1).Contains("--perf", StringComparer.Ordinal))
-            return PerfAnalyzer.Run(args);
-
-        if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles, out var reportOutput, out var failOnBroken))
-        {
-            Console.Error.WriteLine(Usage);
-            return 2;
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            Console.Error.WriteLine("Typed XAML migration analysis requires the Windows WPF build targets.");
-            return 2;
-        }
 
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler cancel = (_, eventArgs) =>
@@ -58,6 +44,22 @@ internal static partial class Program
         Console.CancelKeyPress += cancel;
         try
         {
+            // The static performance scan does not require Windows or the WPF build targets.
+            if (args[0] == "analyze" && args.Skip(1).Contains("--perf", StringComparer.Ordinal))
+                return PerfAnalyzer.Run(args, cancellation.Token);
+
+            if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles, out var reportOutput, out var failOnBroken))
+            {
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                Console.Error.WriteLine("Typed XAML migration analysis requires the Windows WPF build targets.");
+                return 2;
+            }
+
             var input = Path.GetFullPath(args[1]);
             var scratch = Path.TrimEndingDirectorySeparator(Path.GetFullPath(scratchOption ?? Path.GetTempPath()));
             if (!Directory.Exists(scratch))

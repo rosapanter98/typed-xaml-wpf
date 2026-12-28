@@ -86,7 +86,7 @@ internal static partial class PerfAnalyzer
     [GeneratedRegex(@"Project\([^)]+\)\s*=\s*""[^""]+"",\s*""([^""]+\.csproj)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SlnProjectPattern();
 
-    internal static int Run(string[] args)
+    internal static int Run(string[] args, CancellationToken token)
     {
         if (!TryParseArgs(args, out var targetArg, out var json, out var fix, out var apply, out var showHelp))
         {
@@ -109,7 +109,8 @@ internal static partial class PerfAnalyzer
                 return 2;
             }
 
-            var (report, fixes, analyzedContents) = AnalyzeTargetCore(input, computeFixes: fix);
+            var (report, fixes, analyzedContents) = AnalyzeTargetCore(input, computeFixes: fix, token);
+            token.ThrowIfCancellationRequested();
             foreach (var warning in report.ParseWarnings)
                 Console.Error.WriteLine(warning);
 
@@ -120,7 +121,7 @@ internal static partial class PerfAnalyzer
             }
             if (apply && fixes.Count > 0)
             {
-                Program.ApplyPerformanceFixes(fixes, analyzedContents);
+                Program.ApplyPerformanceFixes(fixes, analyzedContents, token);
                 fixes = fixes.Select(f => f with { Applied = true }).ToArray();
             }
 
@@ -227,7 +228,7 @@ internal static partial class PerfAnalyzer
         AnalyzeTargetCore(inputPath, computeFixes: false).Report;
 
     private static (PerfReport Report, IReadOnlyList<PerfFix> Fixes, IReadOnlyDictionary<string, byte[]> AnalyzedContents)
-        AnalyzeTargetCore(string inputPath, bool computeFixes)
+        AnalyzeTargetCore(string inputPath, bool computeFixes, CancellationToken token = default)
     {
         var fullInput = Path.GetFullPath(inputPath);
         var targets = DiscoverXamlTargets(fullInput, out var projectsScanned);
@@ -239,6 +240,7 @@ internal static partial class PerfAnalyzer
 
         foreach (var (project, file) in targets)
         {
+            token.ThrowIfCancellationRequested();
             if (!File.Exists(file)) continue;
             string content;
             byte[]? snapshot = null;
@@ -1891,15 +1893,17 @@ internal static partial class Program
     // Share the migration tool's encoding checks, atomic replacements, stale-file
     // detection and rollback. Check against the exact bytes used to plan the edits.
     internal static void ApplyPerformanceFixes(
-        IReadOnlyList<PerfAnalyzer.PerfFix> fixes, IReadOnlyDictionary<string, byte[]> snapshots)
+        IReadOnlyList<PerfAnalyzer.PerfFix> fixes, IReadOnlyDictionary<string, byte[]> snapshots, CancellationToken token)
     {
         var prepared = new List<PreparedMigration>();
         foreach (var group in fixes.GroupBy(f => f.FilePath, StringComparer.OrdinalIgnoreCase))
         {
+            token.ThrowIfCancellationRequested();
             var document = DecodeSourceDocument(group.Key, snapshots[group.Key]);
             var updated = PerfAnalyzer.ApplyEditsToText(document.Text, group.ToArray());
             prepared.Add(new PreparedMigration(group.Key, document.Bytes, document.Encode(updated)));
         }
-        ApplyMigrationsAsync(prepared, CancellationToken.None).GetAwaiter().GetResult();
+        token.ThrowIfCancellationRequested();
+        ApplyMigrationsAsync(prepared, token).GetAwaiter().GetResult();
     }
 }

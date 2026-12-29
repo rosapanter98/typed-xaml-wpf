@@ -5,11 +5,14 @@ param(
     [Parameter(Mandatory)][string]$OutputRoot,
     [string]$MSBuildPath,
     [switch]$Stress,
-    [switch]$IncludeWindowsForms
+    [switch]$IncludeWindowsForms,
+    [switch]$SdkOnly,
+    [ValidateSet(10,11)][int]$SdkMajor
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (!$IsWindows) { throw 'Native WPF verification requires Windows.' }
+if ($SdkOnly -and $IncludeWindowsForms) { throw 'Use the Toolkit fixture for Windows Forms.' }
 . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
 . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
 
@@ -34,7 +37,9 @@ $peer = Join-Path $source 'NativePeerConfigGenerator'
 $temp = Join-Path $OutputRoot 'tmp'
 New-Item -ItemType Directory -Path $feed,$app,$peer,$temp | Out-Null
 Copy-Item -LiteralPath $receipt.PackagePath -Destination $feed
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../global.json') -Destination $source
+$configuration = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../global.json') -Raw | ConvertFrom-Json
+if ($SdkMajor) { $configuration.sdk.version = "$SdkMajor.0.100" }
+$configuration | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $source 'global.json')
 Write-WpfConsumerConfig (Join-Path $source 'NuGet.Config') $feed $receipt.PackageId @('*')
 
 $tests = Join-Path $PSScriptRoot '../tests'
@@ -44,10 +49,21 @@ foreach ($file in 'BuildEdit.csproj','BuildEdit.cs') {
 Copy-Item -LiteralPath (Join-Path $tests 'NativePeerConfigGenerator/NativePeerConfigGenerator.csproj') -Destination $peer
 Copy-Item -LiteralPath (Join-Path $tests 'NativePeerDiagnosticAnalyzer/ProbeLabelAnalyzer.cs') -Destination $peer
 $fixture = Join-Path $tests 'NativeDesktopToolkitSmoke'
-$major = ([version](Get-Content -LiteralPath (Join-Path $source 'global.json') -Raw | ConvertFrom-Json).sdk.version).Major
+$major = ([version]$configuration.sdk.version).Major
 Copy-WpfFixtureProject (Join-Path $fixture 'NameDemo.csproj') $project "net$major.0-windows"
 $model = Join-Path $app 'Program.cs'
-Copy-Item -LiteralPath (Join-Path $fixture 'Program.cs') -Destination $model
+$xaml = [IO.File]::ReadAllText((Join-Path $fixture 'MainWindow.xaml'))
+if ($SdkOnly) {
+    [xml]$sdk = Get-Content -LiteralPath $project -Raw
+    $toolkit = $sdk.SelectSingleNode("//PackageReference[@Include='CommunityToolkit.Mvvm']")
+    [void]$toolkit.ParentNode.RemoveChild($toolkit)
+    $sdk.Save($project)
+    Copy-Item -LiteralPath (Join-Path $tests 'NativeCompilerReuseBenchmark/SdkProgram.cs') -Destination $model
+    $xaml = $xaml.Replace('<Button Content="Reset" Command="{tx:Bind ResetNameCommand}" />',
+        '<TextBlock Text="{tx:Bind Contract.Loan.Type.FullName, Mode=OneTime}" />')
+} else {
+    Copy-Item -LiteralPath (Join-Path $fixture 'Program.cs') -Destination $model
+}
 if ($IncludeWindowsForms) {
     # Use the SDK's real configuration inputs. Keep Forms' implicit Button and
     # Application imports out of the WPF fixture.
@@ -72,7 +88,6 @@ if ($IncludeWindowsForms) {
 </UserControl>
 '@ | Set-Content -LiteralPath (Join-Path $app 'CommandProbe.xaml')
 }
-$xaml = [IO.File]::ReadAllText((Join-Path $fixture 'MainWindow.xaml'))
 [IO.File]::WriteAllText((Join-Path $source 'left.txt'), $xaml)
 [IO.File]::WriteAllText((Join-Path $source 'right.txt'), $xaml.Replace('Name.Length is > 0', 'Name.Length is > 1'))
 
@@ -125,17 +140,48 @@ try {
     $null = Invoke-Step 'restore' (@('msbuild',$project,'-t:Restore') + $common)
     $restored = Join-Path $env:NUGET_PACKAGES "typedxaml.wpf/$version/typedxaml.wpf.$version.nupkg"
     if ((Get-FileHash -LiteralPath $restored).Hash -cne $receipt.PackageSHA256) { throw 'Restored package mismatch.' }
-    # Seed an unused sibling before selection, whichever Roslyn asset this SDK picks.
-    $siblings = @(Get-ChildItem (Join-Path $env:NUGET_PACKAGES 'communitytoolkit.mvvm') -Recurse -Filter 'CommunityToolkit.Mvvm.SourceGenerators.dll' |
-        ForEach-Object { Join-Path $_.DirectoryName 'ProbeDependency.dll' })
+    # Both the compiler host and the analyzer directory can supply a dependency.
+    $siblings = if ($SdkOnly) {
+        Join-Path (Split-Path -Parent $restored) 'buildTransitive/native/net8.0/ProbeDependency.dll'
+    } else {
+        Get-ChildItem (Join-Path $env:NUGET_PACKAGES 'communitytoolkit.mvvm') -Recurse -Filter 'CommunityToolkit.Mvvm.SourceGenerators.dll' |
+            ForEach-Object { Join-Path $_.DirectoryName 'ProbeDependency.dll' }
+    }
+    if (!$siblings) { throw 'No generator dependency directory was found.' }
     foreach ($path in $siblings) { [IO.File]::WriteAllBytes($path, @(1,2,3)) }
     $assembly = Join-Path $artifacts 'bin/NativeBuildBenchmark/release/NativeBuildBenchmark.dll'
     Assert-FreshBuild 'cold'
+    $store = Join-Path $artifacts 'obj/NativeBuildBenchmark/release/wxsg'
+    if ($SdkOnly) {
+        $baseline = Read-WxsgPublication $store
+        [xml]$inputs = Get-Content -LiteralPath $baseline.InputsPath -Raw
+        if ($baseline.Document.DocumentElement.GetAttribute('SdkReuse') -cne 'true' -or
+            $baseline.Document.DocumentElement.HasAttribute('ToolkitReuse') -or
+            ([version]$inputs.NativeCompilation.SdkVersion).Major -ne $major -or
+            $inputs.NativeCompilation.TargetFramework -cne "net$major.0-windows") {
+            throw "SDK worker not eligible. Blocker $($baseline.Document.DocumentElement.GetAttribute('ReuseBlockedBy'))."
+        }
+        # A changed compilation environment forces fresh preparation without a page edit.
+        Assert-FreshBuild 'hot-on' @('-p:TypedXamlHotReload=true') -KeepXaml
+        if (!(Read-WxsgPublication $store).Document.SelectSingleNode("//Source[@Kind='HotReloadSupport']")) {
+            throw 'Hot Reload support was not generated.'
+        }
+        Assert-FreshBuild 'hot-off' -KeepXaml
+        if ((Read-WxsgPublication $store).Document.SelectSingleNode("//Source[@Kind='HotReloadSupport']")) {
+            throw 'Hot Reload support survived disabling it.'
+        }
+        $config = Join-Path $app '.editorconfig'
+        [IO.File]::WriteAllText($config, "[*.cs]`nprobe = one")
+        Assert-FreshBuild 'editorconfig-added' -KeepXaml
+        $stamp = [IO.File]::GetLastWriteTimeUtc($config)
+        [IO.File]::WriteAllText($config, "[*.cs]`nprobe = two")
+        [IO.File]::SetLastWriteTimeUtc($config, $stamp)
+        Assert-FreshBuild 'editorconfig-changed' -KeepXaml
+    }
     if ($IncludeWindowsForms) {
         # Change just the SDK setting between two builds of the same page.
         Copy-Item -LiteralPath (Join-Path $source 'right.txt') -Destination $view -Force
         Assert-FreshBuild 'forms-baseline' @('-p:ApplicationVisualStyles=true','-p:TypedXamlReuseCompilerProcess=false') -KeepXaml
-        $store = Join-Path $artifacts 'obj/NativeBuildBenchmark/release/wxsg'
         $baseline = Read-WxsgPublication $store
         [xml]$inputs = Get-Content -LiteralPath $baseline.InputsPath -Raw
         $forms = @($inputs.NativeCompilation.Analyzers.Item |
@@ -216,17 +262,30 @@ try {
     }
     Assert-FreshBuild 'same-stamp-replacement'
 
-    # A generated property rename invalidates the shared inputs even with unchanged XAML.
-    $updated = [IO.File]::ReadAllText($model).Replace('private string name =', 'private string displayName =')
+    # A C# rename invalidates the shared inputs even with unchanged XAML.
+    $updated = [IO.File]::ReadAllText($model)
+    if ($SdkOnly) {
+        # Change a member that only exists in SDK generator output as well.
+        $updated = $updated.Replace('[JsonSerializable(typeof(Loan))]',
+            '[JsonSerializable(typeof(Loan), TypeInfoPropertyName = "LoanRecord")]')
+    } else {
+        $updated = $updated.Replace('private string name =', 'private string displayName =')
+    }
     [IO.File]::WriteAllText($model, ($updated -creplace '\bName\b', 'DisplayName'))
     $stale = Join-Path $OutputRoot 'stale.log'
     Invoke-Probe (@('msbuild',$project,'-v:normal') + $common) *> $stale
     if ($LASTEXITCODE -eq 0 -or (Select-String -LiteralPath $stale -SimpleMatch 'Native compiler worker pid=' -Quiet) -or
         !(Select-String -LiteralPath $stale -Pattern 'MainWindow\.xaml\(.+error TX0215:' -Quiet) -or
         !(Select-String -LiteralPath $stale -Pattern 'MainWindow\.xaml\(.+error TX0201:' -Quiet)) {
-        throw "Expected fresh diagnostics on the stale Toolkit binding and expression. See $stale."
+        throw "Expected fresh diagnostics on the stale binding and expression. See $stale."
     }
     $xaml = $xaml -creplace '\bName\b', 'DisplayName'
+    if ($SdkOnly) {
+        if (!(Select-String -LiteralPath $stale -Pattern 'error TX0215:.*Contract\.Loan\.Type\.FullName' -Quiet)) {
+            throw "The stale JSON context member escaped validation. See $stale."
+        }
+        $xaml = $xaml.Replace('Contract.Loan.Type', 'Contract.LoanRecord.Type')
+    }
     Assert-FreshBuild 'repair'
     $null = Invoke-Step 'repaired-runtime' @($assembly)
 
@@ -286,7 +345,7 @@ try {
     Assert-FreshBuild 'peer-replaced' -KeepXaml
     Assert-FreshBuild 'peer-edit'
     [pscustomobject]@{ Passed = $true; PackageVersion = $version; WorkerPid = $workers[0]; AssemblyHashes = $hashes;
-        WindowsForms = $IncludeWindowsForms.IsPresent; Rotation = $rotation } |
+        WindowsForms = $IncludeWindowsForms.IsPresent; SdkOnly = $SdkOnly.IsPresent; SdkMajor = $major; Rotation = $rotation } |
         ConvertTo-Json | Tee-Object -FilePath (Join-Path $OutputRoot 'result.json')
 } finally {
     Pop-Location

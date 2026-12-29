@@ -40,6 +40,10 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     public string ReadyToRun { get; set; } = string.Empty;
     public bool ReuseCompilerProcess { get; set; }
     public bool AutomaticCompilerReuse { get; set; }
+    public string SdkVersion { get; set; } = string.Empty;
+    public string TargetFramework { get; set; } = string.Empty;
+    public string SkipGenerators { get; set; } = string.Empty;
+    public bool BuildProfile { get; set; }
     public int TimeoutSeconds { get; set; } = 300;
     [Required] public string ProjectDirectory { get; set; } = string.Empty;
     [Required] public string IntermediateDirectory { get; set; } = string.Empty;
@@ -84,6 +88,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
 
     public override bool Execute()
     {
+        var profile = BuildProfile ? new NativeBuildProfile() : null;
         NativePublicationStore? store = null;
         string? staging = null;
         try
@@ -127,6 +132,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             var manifest = CreateManifest(referencedResources, constantEvidence);
             var peerHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var signature = InputSignature(manifest, launch, snapshotHashes, peerHashes, out var sharedInputs);
+            profile?.InputsReady();
+            bool repair;
             NativePublication? publication;
             using (store.AcquireMutation(ThrowIfCancelled))
             {
@@ -134,8 +141,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     WxsgAcquireIntermediateLease.TakeOwner(BuildEngine, IntermediateDirectory));
                 // Repair runs need a fresh structured report for every page, even
                 // when the previous publication matches all compilation inputs.
-                if (runCompiler && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TYPEDXAML_REPAIR_REPORTS")))
-                    publication = null;
+                repair = runCompiler && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TYPEDXAML_REPAIR_REPORTS"));
+                if (repair) publication = null;
                 PreparationSkipped = publication?.InputSignature == signature;
                 if (PreparationSkipped)
                 {
@@ -144,6 +151,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     SetOutputs(publication);
                 }
             }
+            profile?.Checked(PreparationSkipped, repair, publication, sharedInputs);
             if (!PreparationSkipped)
             {
                 staging = store.NewStagingDirectory();
@@ -161,7 +169,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                         peerHashes, sharedInputs, publication));
                     var warnings = new List<BuildWarningEventArgs>();
                     // Only the previous verified publication knows which generators ran.
-                    // Keep Toolkit workers isolated from peer-free and explicit workers.
+                    // Keep SDK, Toolkit, peer-free and explicit workers isolated.
                     var prior = publication?.Document.DocumentElement;
                     string? automaticScope = null;
                     if (AutomaticCompilerReuse && !ReuseCompilerProcess && prior != null &&
@@ -169,11 +177,14 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     {
                         if (prior.GetAttribute("PeerFree") == "true") automaticScope = "peer-free";
                         else if (prior.GetAttribute("ToolkitReuse") == "true") automaticScope = sharedInputs;
+                        else if (CheckSdkGenerators && prior.GetAttribute("SdkReuse") == "true") automaticScope = "sdk:" + sharedInputs;
                         else if (prior.GetAttribute("ReuseBlockedBy") is { Length: > 0 } blocker)
                             Log.LogMessage(MessageImportance.Low, "Typed XAML starts a new compiler process because {0} is not known to be safe to reuse. " +
                                 "Set TypedXamlReuseCompilerProcess to true to allow it.", blocker);
                     }
-                    if (!RunCompiler(launch, inputs, candidateRoot, warnings, automaticScope)) return false;
+                    profile?.StartingCompiler(AutomaticCompilerReuse);
+                    if (!RunCompiler(launch, inputs, candidateRoot, warnings, automaticScope, profile)) return false;
+                    profile?.CompilerFinished();
                     candidate = LoadXml(Path.Combine(candidateRoot, "outputs.xml"));
                     RecordWarnings(candidate, warnings);
                     candidate.DocumentElement!.SetAttribute("SharedInputs", sharedInputs);
@@ -182,6 +193,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 // MSBuild items only from the final publication, never from private staging.
                 ValidateSelection(candidate);
                 var reused = candidate.SelectNodes("/NativeOutputs/Reuse")!;
+                profile?.Prepared(candidate, reused.Count, publication);
                 List<NativeWarning>? retainedCoverage = null;
                 if (reused.Count != 0)
                 {
@@ -211,6 +223,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             Log.LogMessage(MessageImportance.Low, PreparationSkipped
                 ? "WXSG native preparation is unchanged; reused {0} prepared pages."
                 : "WXSG native preparation completed for {0} pages.", PreparedPages.Length);
+            profile?.Report(Log, PreparedPages.Length);
             return !Log.HasLoggedErrors;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -349,6 +362,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         foreach (var pair in new[]
         {
             ("SchemaVersion", "2"), ("ProjectName", ProjectName),
+            ("SdkVersion", SdkVersion), ("TargetFramework", TargetFramework),
             ("AssemblyName", AssemblyName), ("ProjectDirectory", ProjectDirectory),
             ("IntermediateDirectory", IntermediateDirectory),
             ("ContextSourcePath", Path.Combine(IntermediateDirectory, "wxsg", NativeTemporaryContext.SourceFileName)),
@@ -430,6 +444,12 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         }
     }
 
+    // The compiler treats a wildcard anywhere in the comma-separated list as
+    // peer-free. Avoid hashing the SDK generator directories in that case.
+    private bool CheckSdkGenerators => Version.TryParse(SdkVersion, out var sdk) && sdk.Major is 10 or 11 &&
+        !string.IsNullOrWhiteSpace(TargetFramework) &&
+        (string.IsNullOrWhiteSpace(SkipGenerators) || !SkipGenerators.Split(',').Any(item => item.Trim() == "*"));
+
     private string InputSignature(XmlDocument manifest, NativeCompilerLaunch? launch,
         Dictionary<string, string> snapshotHashes, Dictionary<string, string> peerHashes, out string sharedInputs)
     {
@@ -472,8 +492,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // A generator or dependency can be replaced without changing its timestamp
         // or length. Fingerprint the same DLL search paths as PeerAnalyzerAssemblyLoader.
         var analyzerPaths = Analyzers.Select(item => FullPath(item.ItemSpec)).ToArray();
-        var fingerprintPeers = preparePeers && analyzerPaths.Any(path =>
-            string.Equals(Path.GetFileName(path), "CommunityToolkit.Mvvm.SourceGenerators.dll", StringComparison.OrdinalIgnoreCase));
+        var fingerprintPeers = preparePeers && analyzerPaths.Length != 0 && (CheckSdkGenerators || analyzerPaths.Any(path =>
+            string.Equals(Path.GetFileName(path), "CommunityToolkit.Mvvm.SourceGenerators.dll", StringComparison.OrdinalIgnoreCase)));
         if (fingerprintPeers)
             foreach (var path in analyzerPaths) peerHashes[path] = NativeInputFile.MissingSnapshot;
 
@@ -643,7 +663,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     }
 
     private bool RunCompiler(NativeCompilerLaunch launch, string inputsPath, string candidateDirectory,
-        List<BuildWarningEventArgs> warnings, string? automaticScope)
+        List<BuildWarningEventArgs> warnings, string? automaticScope, NativeBuildProfile? profile)
     {
         const int maxErrorDetailLength = 8192;
         var errorDetail = new StringBuilder();
@@ -669,7 +689,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // preparation already needs a new candidate, never for an unchanged build.
         var exitCode = ReuseCompilerProcess || automaticScope != null
             ? launch.RunReusablePreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, OnLine,
-                inputsPath, candidateDirectory, message => Log.LogMessage(MessageImportance.Normal, "{0}", message), automaticScope)
+                inputsPath, candidateDirectory, message => Log.LogMessage(MessageImportance.Normal, "{0}", message), automaticScope,
+                profile is null ? null : profile.Worker)
             : launch.RunPreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, OnLine, inputsPath, candidateDirectory);
         if (exitCode == 0) return !Log.HasLoggedErrors;
         if (errorDetail.Length > 0)
@@ -688,7 +709,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         var endLine = 0;
         var endColumn = 0;
         if (!match.Success || !TryParseCoordinate("line", out var row) || !TryParseCoordinate("column", out var column) ||
-            match.Groups["endLine"].Success && (match.Groups["severity"].Value != "error" && match.Groups["code"].Value != "TX0241" ||
+            match.Groups["endLine"].Success && (match.Groups["severity"].Value != "error" && match.Groups["code"].Value is not ("TX0241" or "TX0246") ||
                 !TryParseCoordinate("endLine", out endLine) || !TryParseCoordinate("endColumn", out endColumn)))
             return false;
         var file = match.Groups["file"].Value;
@@ -752,9 +773,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         if (string.Equals(code, "TX0241", StringComparison.Ordinal))
             Log.LogMessage(null, code, null, file, line, column, endLine, endColumn, MessageImportance.High, "{0}", message);
         else if (BuildEngine is IBuildEngine8 engine && engine.ShouldTreatWarningAsError(code))
-            Log.LogError(null, code, null, file, line, column, 0, 0, "{0}", message);
+            Log.LogError(null, code, null, file, line, column, endLine, endColumn, "{0}", message);
         else
-            Log.LogWarning(null, code, null, file, line, column, 0, 0, "{0}", message);
+            Log.LogWarning(null, code, null, file, line, column, endLine, endColumn, "{0}", message);
     }
 
     private void ThrowIfCancelled()

@@ -15,7 +15,7 @@ namespace TypedXaml.Wpf.Core.Native;
 internal sealed partial class WpfNativeMarkupRewriter
 {
     internal sealed record ColumnQuery(XamlPropertyAssignment Option, XamlPropertyAssignment Bind, XamlObjectNode Column);
-    private sealed record ColumnFilterHeader(XElement Column, XName Property, int Slot, bool Text);
+    private sealed record ColumnFilterHeader(XElement Column, XName Property, int Slot, bool Text, bool Delayed = false);
     private Dictionary<XElement, ColumnFilterHeader>? columnFilterHeaders;
 
     // Discover the query before lowering columns. A column's Bind is relative to the row,
@@ -39,18 +39,19 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (bind is null) return; // The regular column diagnostic points at the missing Bind.
             if (headerOption is not null && bool.TryParse(headerOption.Value, out var auto) && auto &&
                 !HasHeaderTemplate(column) &&
-                !column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "FilterHeader" or "Filter" or "Lookup" }))
+                !column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "FilterHeader" or "Filter" or "FilterMin" or "FilterMax" or "Lookup" }))
                 (result ??= new()).Add(new(headerOption, bind, column));
             foreach (var option in column.PropertyAssignments)
             {
                 var isProbe = probeMarker is not null && option.XmlNamespace.Length == 0 && option.PropertyName == probeMarker;
-                if (!isProbe && (option.XmlNamespace.Length != 0 || option.PropertyName is not ("Sort" or "Searchable" or "Filter" or "FilterHeader"))) continue;
+                if (!isProbe && (option.XmlNamespace.Length != 0 || option.PropertyName is not
+                    ("Sort" or "Searchable" or "Filter" or "FilterMin" or "FilterMax" or "FilterHeader"))) continue;
                 if (isProbe)
                 {
                     (result ??= new()).Add(new(option, bind, column));
                     continue;
                 }
-                if (option.PropertyName != "Filter" &&
+                if (option.PropertyName is not ("Filter" or "FilterMin" or "FilterMax") &&
                     attributes.TryGetValue((option.Line, option.Column), out var matches) && matches.Length == 1)
                     matches[0].Remove();
                 if (option.Condition is not null)
@@ -65,6 +66,14 @@ internal sealed partial class WpfNativeMarkupRewriter
     {
         type = WpfExpressionPaths.UnwrapNullable(type);
         return type.TypeKind == TypeKind.Enum || type.SpecialType is SpecialType.System_Boolean or SpecialType.System_String;
+    }
+
+    private static bool SupportsRangeFilter(ITypeSymbol type)
+    {
+        type = WpfExpressionPaths.UnwrapNullable(type);
+        return WpfCompiledBinding.IsNumericColumn(type) ||
+            type is INamedTypeSymbol { Arity: 0, Name: "DateOnly", ContainingType: null } &&
+            WpfCompiledBinding.IsTemporalColumn(type);
     }
 
     private static bool IsFilterableScalar(ITypeSymbol type)
@@ -146,12 +155,18 @@ internal sealed partial class WpfNativeMarkupRewriter
         var nested = bind.Contains('.');
         if ((!nested || query.SupportsGrid37) && ReadQueryPath(row, bind) is { } member)
         {
-            if (query.SupportsGrid38 && Available("FilterHeader") && SupportsHeaderFilter(member.Type) &&
-                !HasHeaderTemplate(probe.Column) &&
-                !probe.Column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "Lookup" or "Filter" }))
+            var hasRange = probe.Column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "FilterMin" or "FilterMax" });
+            bool HasLookupOrFilter() => probe.Column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "Lookup" or "Filter" });
+            if (query.SupportsGrid38 && !hasRange && Available("FilterHeader") && SupportsHeaderFilter(member.Type) &&
+                !HasHeaderTemplate(probe.Column) && !HasLookupOrFilter())
                 query.Members!.Add("FilterHeader");
-            if (query.SupportsGrid35 && Available("Filter") && IsFilterableScalar(member.Type) && !UsesFilterHeader(probe.Column))
+            if (query.SupportsGrid35 && !hasRange && Available("Filter") && IsFilterableScalar(member.Type) && !UsesFilterHeader(probe.Column))
                 query.Members!.Add("Filter");
+            if (query.SupportsGrid39 && SupportsRangeFilter(member.Type) && !UsesFilterHeader(probe.Column) && !HasLookupOrFilter())
+            {
+                if (Available("FilterMin")) query.Members!.Add("FilterMin");
+                if (Available("FilterMax")) query.Members!.Add("FilterMax");
+            }
             if (query.SupportsGrid37 && Available("Searchable") && !options.Any(a => a.PropertyName == "Items.SearchMembers"))
             {
                 var lookup = probe.Column.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "Lookup", XmlNamespace.Length: 0 });
@@ -285,6 +300,15 @@ internal sealed partial class WpfNativeMarkupRewriter
                 continue;
             var member = ReadQueryPath(row, path);
             var header = option.PropertyName is "DataGrid.FilterHeaders" or "FilterHeader";
+            if (option.PropertyName is "FilterMin" or "FilterMax")
+            {
+                if (context.NativePathQuery is { SupportsGrid39: false }) continue;
+                if (lookup is not null || UsesFilterHeader(column.Column) ||
+                    column.Column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "Filter" }))
+                    return Error(option, "cannot be combined with Lookup, Filter or FilterHeader=True on the same column.");
+                if (member is null || !SupportsRangeFilter(member.Type))
+                    return Error(option, "requires a readable numeric or DateOnly row property or dotted path.");
+            }
             if (header)
             {
                 if (!bool.TryParse(option.Value, out _)) return Error(option, "requires a literal True or False.");
@@ -351,7 +375,12 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             else
             {
-                kind = WpfNativeColumnFilterKind.ValueExact;
+                kind = option.PropertyName switch
+                {
+                    "FilterMin" => WpfNativeColumnFilterKind.ValueMinimum,
+                    "FilterMax" => WpfNativeColumnFilterKind.ValueMaximum,
+                    _ => WpfNativeColumnFilterKind.ValueExact
+                };
                 expectedType = WpfExpressionPaths.UnwrapNullable(member.Type);
                 valueType = expectedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
                 rowIsNullable = member.Lifted || member.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;

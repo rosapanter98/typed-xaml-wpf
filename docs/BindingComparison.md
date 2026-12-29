@@ -43,6 +43,100 @@ TypedXaml.Wpf also checks resource keys and value types, infers template and `Da
 
 ## Performance measurements
 
+### Grids and forms in 3.9
+
+On one Windows x64 machine, the [Checkout selection test](../samples/EquipmentCheckout/README.md#measure-switching-between-edited-loans)
+compared the published 3.8.0 packages with a local 3.9 build on .NET 11.
+The grid held 250,000 sorted loans and realized five rows. After eight
+warmups each process switched drafts 32 times. We alternated launch order
+over six pairs and took the median of each process statistic.
+
+| Save and switch | 3.8 | 3.9 |
+| --- | ---: | ---: |
+| Median time | 38.64 ms | 24.08 ms |
+| p95 time | 50.95 ms | 30.54 ms |
+| Mean UI-thread allocation per switch | 12,540,566 B | 542,049 B |
+
+All six pairs had a lower median with the generated `Id` comparison. Both
+versions check for duplicate keys twice. These times include the WPF view
+and editor work with a completed in-memory save. Database latency and a
+reload of the full list would add to the cost.
+
+The [header typing test](../samples/EquipmentCheckout/README.md#measure-header-typing)
+used the same row count and six alternating pairs. Each process queued the
+six letters of `camera` 70 ms apart, three times to warm up and 16 times
+for measurement. The 3.9 grid opted into `FilterHeaderDelay="120"`. The
+default remains zero.
+
+| Header typing | 3.8, no delay | 3.9, 120 ms delay |
+| --- | ---: | ---: |
+| View resets per six-letter burst | 6 | 1 |
+| Mean UI-thread allocation per burst | 41.57 MB | 6.96 MB |
+| p95 dispatcher wait for an input callback | 64.83 ms | 0.28 ms |
+| Median time from last input to settled results | 70.42 ms | 160.35 ms |
+
+The delay freed the dispatcher between keys and increased the wait for
+the final results. The probe times synthetic callbacks, excluding the
+keyboard and screen. Clearing a header still applies immediately.
+
+Use [Find](../samples/EquipmentCheckout/README.md#find-a-row-while-keeping-the-current-draft)
+to reveal a match without filtering. Across six 3.9 processes with 16
+measured searches of each kind, the median time through dispatcher idle
+was 43.40 ms to reveal the last of 250,000 rows and 26.48 ms for a miss.
+The view never reset and the grid realized at most 24 rows.
+
+The [fill-down probe](../tests/ControlsSmoke/GridFillBenchmark.cs) used
+an offscreen 3.9 grid with 250,000 rows. A 1,000-row, two-column selection
+produced 1,998 proposed changes. In six processes with 64 warmups and
+32 samples each, preparing them took 5.78 ms and 195,136 bytes with
+[fill down](GridPaste.md#fill-down-from-the-top-row-39). Pasting equivalent
+text took 0.51 ms and 363,384 bytes. Fill preserves raw values and scans
+the view for duplicate row references, even for a small selection. These
+medians exclude layout, clipboard I/O and application writes.
+
+The [workflow replay](../samples/EquipmentCheckout/README.md#recheck-the-38-workflows)
+also checked existing edits, filters, summaries and paste. It used
+250,000 rows, eight warmups and six balanced rounds per run. The first
+run included stock WPF alongside both packages. The longer repeat used
+the two packages only.
+
+| Operation, p95 | 3.8, 32 iterations | 3.9, 32 iterations | 3.8, 64 iterations | 3.9, 64 iterations |
+| --- | ---: | ---: | ---: | ---: |
+| Apply header filters without delay | 82.50 ms | 93.78 ms | 36.38 ms | 35.06 ms |
+| Replace a row in a filtered view | 4.71 ms | 5.38 ms | 3.07 ms | 3.00 ms |
+| Reject a paste | 0.099 ms | 0.137 ms | 0.094 ms | 0.085 ms |
+
+The higher p95 times did not repeat. Median times for all nine shared
+operations differed by less than 3% in the longer run. Compare versions
+within a run, as absolute times varied substantially between runs.
+
+Separate .NET 10 Release probes measured narrower paths. The figures
+below use different workloads and cannot be added to the selection result.
+
+| Operation | 3.8 | 3.9 |
+| --- | ---: | ---: |
+| Rename one label in 50,000 lookup choices, median | 19.05 ms | 0.45 ms |
+| UI bytes per rename | 1,214,376 B | 14,712 B |
+| Edit the last field of a 200-field form, median through idle | 2.05 ms | 1.47 ms |
+| UI bytes for 120 edits on that form | 9.72 MB | 6.37 MB |
+| 10,000 unrelated or unchanged UI-thread direct-cell notifications, sharing off | 320,000 B | 0 B |
+
+The rename probe used four balanced pairs with one realized label and no
+active search. A changed **key** still required a rebuild and took about
+16.5 ms in both versions. The [mixed form probe](../tests/ControlsSmoke/FormEditingProbe.cs)
+kept a change summary visible. Four-field median and 50-field p95 times
+were slightly higher in 3.9 (0.4% and 3.4%). The notification result measures
+only the callback path, excluding rendering and input.
+
+Six alternating pairs repeated the direct-cell and trigger probes. With
+48 compiled template triggers receiving eight worker changes each, the
+default in both versions was 48 posts and 18,432 worker bytes per burst.
+Opting into `TypedXamlSharedDispatcherQueue` in 3.9 reduced this to one
+post and 624 bytes. Fewer posts do not guarantee lower input latency.
+
+See the [200-view build comparison](NativeDevelopment.md#benchmark-wpf-builds)
+for compiler reuse with SDK generators.
+
 ### Grid filters and summaries in 3.8
 
 In the [Checkout workflow replay](../samples/EquipmentCheckout/README.md#compare-37-and-38-grid-interactions),

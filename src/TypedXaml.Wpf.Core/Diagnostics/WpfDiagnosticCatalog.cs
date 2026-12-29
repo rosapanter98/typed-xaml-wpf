@@ -141,7 +141,7 @@ public static class WpfDiagnosticCatalog
             Create("TX0230", "Unrecognized WPF selector item path", DiagnosticSeverity.Warning),
             Create("TX0231", "Resource key appears in merged WPF dictionaries", DiagnosticSeverity.Warning),
             Create("TX0232", "Duplicate WPF resource key"),
-            Create("TX0233", "Invalid typed WPF event or command call"),
+            Create("TX0233", "Invalid typed WPF event, command or form handler"),
             Create("TX0234", "Incompatible WPF data template model"),
             Create("TX0235", "Compact XAML name conflict", DiagnosticSeverity.Warning),
             Create("TX0236", "Cannot infer WPF view class"),
@@ -153,7 +153,8 @@ public static class WpfDiagnosticCatalog
             Create("TX0242", "Inconsistent WPF theme resources"),
             Create("TX0243", "Invalid WPF localization"),
             Create("TX0244", "Incomplete WPF translations", DiagnosticSeverity.Warning),
-            Create("TX0245", "Missing WPF enum switch cases", DiagnosticSeverity.Warning)
+            Create("TX0245", "Missing WPF enum switch cases", DiagnosticSeverity.Warning),
+            Create("TX0246", "Conditional content can discard a pending text edit", DiagnosticSeverity.Warning)
         };
         return descriptors.ToImmutableDictionary(descriptor => descriptor.Id, StringComparer.Ordinal);
     }

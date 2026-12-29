@@ -126,6 +126,14 @@
   <ItemGroup Condition="'$(CheckoutVerifyGrid38)' == 'true'">
     <Page Remove="Verification\GridWorkflow37.xaml" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyGrid38)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.9.0'))">
+    <CheckoutVerifyGrid39>true</CheckoutVerifyGrid39>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_GRID39</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyGrid39)' != 'true'">
+    <Page Remove="Verification\Grid*39*.xaml" />
+    <Compile Remove="Verification\Grid*39*.cs" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true'">
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPONENTS</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>
@@ -224,8 +232,13 @@
     <CheckoutControls38>true</CheckoutControls38>
     <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_38</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutControls38)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.9.0'))">
+    <CheckoutControls39>true</CheckoutControls39>
+    <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_39</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
-    <Page Remove="Views\LoanWorkspace.xaml" Condition="'$(CheckoutControls37)' != 'true'" />
+    <Page Remove="Views\LoanWorkspace.xaml" Condition="'$(CheckoutControls39)' != 'true'" />
+    <Page Remove="Compatibility\LoanWorkspace37.xaml" Condition="'$(CheckoutControls37)' != 'true' or '$(CheckoutControls39)' == 'true'" />
     <Page Remove="Compatibility\LoanWorkspace27.xaml" Condition="'$(CheckoutControls27)' != 'true' or '$(CheckoutControls37)' == 'true'" />
     <Page Remove="Compatibility\LoanWorkspace26.xaml" Condition="'$(CheckoutForms26)' != 'true' or '$(CheckoutControls27)' == 'true'" />
   </ItemGroup>

@@ -41,7 +41,7 @@ public sealed partial class Form
             var repeated = seen.TryGetValue(snapshot, out var previous);
             if (previous.Pending) continue;
             var pending = templates?.GetValueOrDefault(field) ?? PendingEditor(field);
-            if (pending == null && (repeated || !snapshot.Changed)) continue;
+            if (pending == null && (repeated || !snapshot.ObservedChange)) continue;
             var entry = (pending ?? editor, field.MessageCaption);
             seen[snapshot] = (repeated ? previous.Index : changes.Count, pending != null);
             if (repeated) changes[previous.Index] = entry;

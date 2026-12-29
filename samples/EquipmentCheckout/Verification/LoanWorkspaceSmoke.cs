@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using EquipmentCheckout.Data;
 using EquipmentCheckout.Views;
 #if CHECKOUT_CONTROLS_38
@@ -18,7 +19,12 @@ internal static class LoanWorkspaceSmoke
     {
         // Workspace edits must not change the records used by the other probes.
         string path = Path.Combine(output, "controls-" + Guid.NewGuid().ToString("N") + ".sqlite");
+#if CHECKOUT_CONTROLS_38
+        var observer = new WriteObserver();
+        var repository = observer.Open(path);
+#else
         var repository = CheckoutRepository.ForSqlite(path);
+#endif
 #if CHECKOUT_CONTROLS_27
         var view = await LoanWorkspace.OpenAsync(repository);
         var model = (CheckoutViewModel)view.DataContext;
@@ -41,6 +47,12 @@ internal static class LoanWorkspaceSmoke
         var view = new LoanWorkspace(model);
 #endif
         using var host = new HeadlessWindow(view, 1080, 540);
+#if CHECKOUT_CONTROLS_39
+        if (Form.GetSelectionKeyMatcher(view.Loans) is not { } match ||
+            match("Id", model.Checkouts[0], model.Checkouts[0].Id) != true ||
+            match("Borrower", model.Checkouts[0], model.Checkouts[0].Id) != null)
+            throw new InvalidOperationException("The loan grid must match typed keys only for its declared path.");
+#endif
         var sorted = model.Checkouts.OrderBy(r => r.Equipment).ThenBy(r => r.Borrower);
         if (!view.Loans.Items.Cast<Checkout>().SequenceEqual(sorted))
             throw new InvalidOperationException("Multi-key sort did not match the loan list.");
@@ -88,7 +100,18 @@ internal static class LoanWorkspaceSmoke
         view.Commands.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         HeadlessWindow.Pump();
         var palette = view.Palette;
-        if (!palette.IsOpen || palette.Items.Count != 3 || palette.SelectedIndex != 0 ||
+#if CHECKOUT_CONTROLS_39
+        const int commandCount = 4;
+        if (view.NewCheckout.Command is not GuardedCommand guard || guard.Form != view.LoanForm ||
+            guard.Command != model.NewCheckoutCommand || view.NewAction.Command != guard ||
+            view.NewAction.Gesture is not { Key: Key.N, Modifiers: ModifierKeys.Control } ||
+            !Equals(view.NewCheckout.ToolTip, view.NewAction.DisplayShortcut) ||
+            view.LoanForm.Validator == null || view.LoanForm.SaveHandler == null)
+            throw new InvalidOperationException("The form handlers and both routes to New checkout must be bound.");
+#else
+        const int commandCount = 3;
+#endif
+        if (!palette.IsOpen || palette.Items.Count != commandCount || palette.SelectedIndex != 0 ||
             ((PaletteCommand)palette.Items[0]).Command != view.LoanForm.SubmitCommand ||
             ((PaletteCommand)palette.Items[1]).Command != view.LoanForm.DiscardCommand)
             throw new InvalidOperationException("Workspace commands must respect the form.");
@@ -217,6 +240,26 @@ internal static class LoanWorkspaceSmoke
         HeadlessWindow.Pump();
         if (model.Draft.Borrower != "Another user" || form.IsDirty || view.Reload.IsVisible)
             throw new InvalidOperationException("Reload must rebase the draft on the latest saved loan.");
+#if CHECKOUT_CONTROLS_38
+        // A second connection changes the same loan after validation, immediately before the UPDATE.
+        var draft = model.Draft;
+        var current = model.Selection!;
+        var competing = current with { Borrower = "Concurrent change" };
+        AppSmoke.SetText((TextBox)view.Borrower.Editor!, "Local change");
+        observer.BeforeSave = () => CheckoutRepository.ForSqlite(path).SaveAsync(competing);
+        if (await form.TrySaveAsync() || !form.HasErrors || !form.IsDirty || model.IsBusy ||
+            !ReferenceEquals(model.Draft, draft) || draft.Borrower != "Local change" ||
+            !ReferenceEquals(model.Selection, current) || await repository.FindAsync(current.Id, default) != competing)
+            throw new InvalidOperationException("A change after validation must preserve both the saved loan and the local draft.");
+        HeadlessWindow.Pump();
+        if (!view.Reload.IsVisible || !view.Reload.ConfirmWhen || !view.Reload.IsEnabled)
+            throw new InvalidOperationException("A conflict during the write must offer the same guarded reload.");
+        await model.ReloadLoanCommand.ExecuteAsync(null);
+        HeadlessWindow.Pump();
+        if (model.Selection != competing || form.IsDirty || form.HasErrors || view.Reload.IsVisible)
+            throw new InvalidOperationException("Reload after a write conflict must restore the latest loan.");
+        Console.WriteLine("PASS  A competing SQLite update after validation preserved both edits and offered reload.");
+#endif
         AppSmoke.SetText((TextBox)view.Borrower.Editor!, "Casey Berg");
         ((NumberBox)view.Quantity.Editor!).SetCurrentValue(NumberBox.ValueProperty, 8m);
         HeadlessWindow.Pump();
@@ -270,7 +313,11 @@ internal static class LoanWorkspaceSmoke
             throw new InvalidOperationException($"Save and switch must resolve to the freshly loaded loan {target.Id}. Got {model.Selection?.Id}.");
 #endif
 #endif
+#if CHECKOUT_CONTROLS_39
+        await VerifyGuardedCommand(view, model, repository);
+#else
         model.NewCheckoutCommand.Execute(null);
+#endif
         HeadlessWindow.Pump();
 #if CHECKOUT_CONTROLS_27
         if (view.CopyId.IsEnabled) throw new InvalidOperationException("New drafts have no saved ID.");
@@ -298,14 +345,51 @@ internal static class LoanWorkspaceSmoke
         Console.WriteLine("Controls workspace smoke passed.");
     }
 
+#if CHECKOUT_CONTROLS_39
+    private static async Task VerifyGuardedCommand(LoanWorkspace view, CheckoutViewModel model, CheckoutRepository repository)
+    {
+        var form = view.LoanForm;
+        var original = model.Selection!;
+        var draft = model.Draft;
+        AppSmoke.SetText((TextBox)view.Borrower.Editor!, "Erin Holm");
+        var prompts = 0;
+        form.SelectionPrompt = () => { prompts++; return FormSelectionChoice.KeepEditing; };
+        view.NewCheckout.Command.Execute(null);
+        HeadlessWindow.Pump();
+        if (prompts != 1 || !form.IsDirty || model.Draft != draft || model.Draft.Borrower != "Erin Holm" ||
+            !ReferenceEquals(model.Selection, original) || (await repository.FindAsync(original.Id, default)) != original)
+            throw new InvalidOperationException("Keep editing must leave the draft and the saved loan alone.");
+
+        form.SelectionPrompt = () => { prompts++; return FormSelectionChoice.Save; };
+        // Check the authored Ctrl+N above, then exercise its palette route with
+        // an unmodified routed event so this probe needs no physical keys.
+        var gesture = view.NewAction.Gesture;
+        var shortcut = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(view.Workspace),
+            Environment.TickCount, Key.F9) { RoutedEvent = Keyboard.KeyDownEvent };
+        try
+        {
+            view.NewAction.Gesture = new KeyGesture(Key.F9);
+            view.Workspace.RaiseEvent(shortcut);
+        }
+        finally { view.NewAction.Gesture = gesture; }
+        if (!shortcut.Handled) throw new InvalidOperationException("The palette must handle the guarded shortcut.");
+        for (int i = 0; i < 200 && model.Selection != null && !form.HasErrors; i++)
+            await Task.Delay(25);
+        form.SelectionPrompt = null;
+        HeadlessWindow.Pump();
+        if (prompts != 2 || model.Selection != null || form.IsDirty || form.HasErrors || model.SaveCommand.ExecutionTask != null ||
+            (await repository.FindAsync(original.Id, default)) != (original with { Borrower = "Erin Holm" }))
+            throw new InvalidOperationException($"New checkout must wait for its handler. Prompts {prompts}, status {model.Status}.");
+        Console.WriteLine("PASS  Typed handlers and a shared guarded command preserved the draft and awaited the SQLite write.");
+    }
+#endif
+
 #if CHECKOUT_CONTROLS_38
     private static async Task RetryInterruptedInsert(string path)
     {
         using var cancel = new CancellationTokenSource();
-        var observer = new AfterWrite();
-        var connection = new SqliteConnectionStringBuilder { DataSource = path };
-        var repository = new CheckoutRepository(new DbContextOptionsBuilder<CheckoutDb>()
-            .UseSqlite(connection.ToString()).AddInterceptors(observer).Options);
+        var observer = new WriteObserver();
+        var repository = observer.Open(path);
         var model = new CheckoutViewModel(repository);
         var draft = model.Draft;
         draft.Equipment = "Spare lens";
@@ -329,6 +413,15 @@ internal static class LoanWorkspaceSmoke
             throw new InvalidOperationException("A late cancellation replaced newer input.");
         if ((await model.ValidateLoanAsync(draft, default)).Any())
             throw new InvalidOperationException("Retrying a committed insert reported a false conflict.");
+
+        // The retry has no selection. It must compare against the committed insert
+        // even when the competing change predates the new write context.
+        var competing = inserted with { Returned = true };
+        await repository.SaveAsync(competing, inserted);
+        if ((await model.SaveLoanAsync(draft, default)).Succeeded || !model.LoanChanged ||
+            draft.PendingRefresh != inserted || await repository.FindAsync(inserted.Id, default) != competing)
+            throw new InvalidOperationException("A stale retry must not overwrite a checkout returned by another user.");
+        await repository.SaveAsync(inserted, competing);
         var retried = await model.SaveLoanAsync(draft, default);
         var rows = await repository.ListAsync();
         if (!retried.Succeeded || model.Selection?.Id != inserted.Id || rows.Count != count + 1 ||
@@ -336,8 +429,21 @@ internal static class LoanWorkspaceSmoke
             throw new InvalidOperationException("Retry must update the committed row exactly once.");
     }
 
-    private sealed class AfterWrite : SaveChangesInterceptor
+    private sealed class WriteObserver : SaveChangesInterceptor
     {
+        internal CheckoutRepository Open(string path) => new(new DbContextOptionsBuilder<CheckoutDb>()
+            .UseSqlite(new SqliteConnectionStringBuilder { DataSource = path }.ToString()).AddInterceptors(this).Options);
+
+        public Func<Task>? BeforeSave { get; set; }
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var before = BeforeSave;
+            BeforeSave = null;
+            if (before != null) await before();
+            return result;
+        }
+
         public Action? OnSaved { get; set; }
         public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result,
             CancellationToken cancellationToken = default)

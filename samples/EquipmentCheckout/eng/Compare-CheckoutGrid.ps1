@@ -7,6 +7,7 @@ param(
     [ValidateSet('compiled','stock','light','native','lookup','enum','live-columns','workflow')][string]$Variant = 'compiled',
     [ValidateRange(1,100)][int]$Pairs = 4,
     [switch]$IncludeStock,
+    [ValidateSet('Immediate','Deferred')][string]$BaselineRoute = 'Immediate',
     [switch]$ValidateOnly
 )
 
@@ -22,6 +23,7 @@ if ($liveColumns) { $gridNames[$Variant] = 'GridStressLiveColumns' }
 $choiceGrid = $Variant -in 'lookup','enum'
 $workflow = $Variant -eq 'workflow'
 if ($ValidateOnly -and !$workflow) { throw 'Use -ValidateOnly with workflow.' }
+if ($PSBoundParameters.ContainsKey('BaselineRoute') -and !$workflow) { throw 'Use -BaselineRoute with workflow.' }
 if ($IncludeStock) {
     if ($Variant -notin 'compiled','light','lookup','enum','workflow') { throw 'Use -IncludeStock with compiled, light, lookup, enum or workflow.' }
     if (!$PSBoundParameters.ContainsKey('Pairs')) { $Pairs = 6 }
@@ -32,25 +34,25 @@ if ($workflow) {
     $stockVariant = 'workflow-stock'
     $gridNames[$Variant] = 'GridWorkflow'
     $gridNames[$stockVariant] = 'GridWorkflowStock'
-    $routes = @{ Before = 'Immediate'; After = 'Deferred'; Stock = 'Wpf' }
+    $routes = @{ Before = $BaselineRoute; After = 'Deferred'; Stock = 'Wpf' }
     if ($ValidateOnly -and !$PSBoundParameters.ContainsKey('Pairs')) { $Pairs = 1 }
 }
 
 function Read-WorkflowMeasurement($run, $side, $pair, $out) {
     if ($run.Route -ne $routes[$side] -or $run.ValidateOnly -ne $ValidateOnly.IsPresent) {
-        throw "Expected $($routes[$side]) in $out. Use a 3.7 baseline and a 3.8 build with Controls."
+        throw "Expected $($routes[$side]) in $out. Use -BaselineRoute Deferred for a 3.8 or newer baseline. Enable Controls in both builds."
     }
     foreach ($key in 'Warmup','Width','Height','RowHeight') {
         if ($null -eq $run.$key -or $reference.$key -ne $run.$key) { throw "Inconsistent $key in $out." }
     }
     $names = @('FilterApply','FilterReset','Edit')
     if ($side -ne 'Stock') { $names += 'Replace','ReplaceFiltered' }
-    if ($side -eq 'After') { $names += 'HeaderApply','HeaderReset','Paste','RejectPaste' }
+    if ($run.Route -eq 'Deferred') { $names += 'HeaderApply','HeaderReset','Paste','RejectPaste' }
     foreach ($name in $names) {
         $op = $run.Operations.$name
         if (!$op -or $op.Iterations -ne $run.Steps) { throw "Missing or incomplete $name in $out." }
         if ($name -match '(Filter|Header)(Apply|Reset)') {
-            $expected = if ($side -eq 'Before') { 2 * $run.Steps } else { $run.Steps }
+            $expected = if ($run.Route -eq 'Immediate') { 2 * $run.Steps } else { $run.Steps }
             if ($op.Resets -ne $expected) { throw "Expected $expected view resets for $name in $out." }
         }
         if ($name -like 'Replace*' -and ($op.Resets -or $op.OtherChanges -or $op.Replaces -ne $run.Steps)) {

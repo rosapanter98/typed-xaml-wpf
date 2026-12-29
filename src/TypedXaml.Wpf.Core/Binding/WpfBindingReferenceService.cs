@@ -20,6 +20,9 @@ public sealed record WpfBindingPropertyReference(TextSpan Span, IPropertySymbol 
     internal bool IsEscaped { get; init; }
 }
 
+// Handler methods participate in navigation and Quick Info, never property rename edits.
+internal readonly record struct WpfFormHandlerReference(TextSpan ValueSpan, TextSpan MethodSpan, IMethodSymbol Method);
+
 /// <summary>Resolves property references in Native typed binding paths and reactive expressions.</summary>
 public static class WpfBindingReferenceService
 {
@@ -49,7 +52,8 @@ public static class WpfBindingReferenceService
         bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false,
         bool includeDeferredImages = false, ImmutableArray<WpfBindingExplanation>.Builder? explanations = null,
         bool directTwoWayBindings = false, ImmutableArray<WpfLocalizationReference>.Builder? localizations = null,
-        bool supportsEditor36 = true, bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsEditor38 = true)
+        bool supportsEditor36 = true, bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsEditor38 = true,
+        bool supportsGrid39 = true, bool supportsEditor39 = true, ImmutableArray<WpfFormHandlerReference>.Builder? handlers = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -70,16 +74,27 @@ public static class WpfBindingReferenceService
             SupportsGrid37 = supportsGrid37,
             SupportsEditor37 = supportsEditor36 && supportsEditor37,
             SupportsEditor38 = supportsEditor38,
+            SupportsGrid39 = supportsGrid39,
+            SupportsEditor39 = supportsEditor39,
             DirectTwoWayBindings = directTwoWayBindings,
             RecordPathProperty = RecordPath,
             // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.
             RecordImageProperty = includeDeferredImages ? RecordImage : null,
             RecordExpressionProperty = directOnly ? null : RecordExpression,
-            RecordLocalization = supportsEditor36 && localizations is not null ? RecordLocalization : null
+            RecordLocalization = supportsEditor36 && localizations is not null ? RecordLocalization : null,
+            RecordHandler = supportsEditor39 && handlers is not null ? RecordHandler : null
         };
         WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken,
             implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
         return references.Distinct().OrderBy(reference => reference.Span.Start).ToImmutableArray();
+
+        void RecordHandler(XamlPropertyAssignment assignment, string rawToken, IMethodSymbol method)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (authored.FindAttributeValueSpan(assignment, new TextSpan(0, assignment.Value.Length)) is { } value &&
+                authored.FindSingleMarkupArgumentSpan(assignment, rawToken, trimKey: true) is { } name)
+                handlers!.Add(new WpfFormHandlerReference(value, name, method));
+        }
 
         void RecordLocalization(XamlPropertyAssignment assignment, string rawToken, INamedTypeSymbol sourceType,
             IPropertySymbol property)

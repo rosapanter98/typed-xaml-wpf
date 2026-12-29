@@ -11,14 +11,25 @@ A .NET 11 WPF app that tracks equipment loans with EF Core and embedded SQLite. 
 
 The app opens the Typed XAML editor by default. Use `--stock` to open the stock editor. Both use the same commands and checkout records.
 
+If another window changes a loan, **Save** and **Remove** check the values
+you opened against the SQLite row. A conflict leaves your draft open and
+the other window's changes intact. Copy any edits you want to keep before
+reopening the app or using **Reload** in the optional loan workspace.
+
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-### Check the 3.8 binding modes
+### Check the 3.9 form and binding modes
+
+The [loan workspace](Views/LoanWorkspace.xaml) uses typed validation and
+save handlers. **New checkout**, its command palette entry and **Ctrl+N**
+share one guard. With an unsaved draft, choose **Save** to wait for the
+SQLite write or **Keep editing** to stay on the current loan. Versions
+through 3.8 use the corresponding [compatibility views](Compatibility).
 
 The [loan filter](Verification/LoanFilterProbe.xaml) and [its component](Verification/LoanFilterProbe.xaml.cs) exercise collection replacement, computed text, command availability and explicit checkbox updates. Run the workflow from this directory in a fresh output folder.
 
 ```powershell
-dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.8.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
+dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.9.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
 ```
 
 Checkout opts into experimental two-way direct bindings when `TypedXamlDirectBindings=true`. In a regular app [enable both switches](../../docs/Upgrade3.md#1-opt-in-direct-bindings) for direct edits. Use `-p:TypedXamlDirectBindings=false` and a second output folder to check the default WPF path. Use `--verify` for the extended suite.
@@ -209,10 +220,10 @@ The byte counts cover allocations on the UI thread.
 
 ### Stress the editor on a private desktop
 
-From this folder, use PowerShell 7 on Windows with the 3.8.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
+From this folder, use PowerShell 7 on Windows with the 3.9.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
 
 ```powershell
-dotnet build -c Release -p:CheckoutPackageVersion=3.8.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
+dotnet build -c Release -p:CheckoutPackageVersion=3.9.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
 ./eng/Test-CheckoutPopups.ps1 -AppDll ./bin/Release/net11.0-windows/EquipmentCheckout.dll -Probe Stress -OutputDirectory ./artifacts/stress
 ```
 
@@ -357,6 +368,93 @@ of the six UI-thread means per operation.
 | Clear both header filters | 31.97 / 59.59 | 6,825.0 KiB |
 | Paste a 16 × 2 block | 1.01 / 1.49 | 303.2 KiB |
 | Reject the final cell | 0.07 / 0.10 | 8.1 KiB |
+
+### Recheck the 3.8 workflows
+
+When both builds use 3.8 or newer, add `-BaselineRoute Deferred` to the
+workflow comparisons. Both must then exercise header filters and paste,
+and both must refresh once per filter change. Including stock WPF produces
+21 records per round. With Controls 3.9 the separate Checkout smoke test
+runs the same [allocation rules](Verification/CheckoutAllocationPaste.cs)
+for paste and fill-down on stock and compiled columns.
+
+To repeat the [3.9 measurements](../../docs/BindingComparison.md#grids-and-forms-in-39),
+use the build loop above with `3.8.0` and `3.9.0`. Keep the same row count,
+step count and seed. Use a fresh output directory for each command.
+
+```powershell
+$before = "$work/3.8.0/bin/EquipmentCheckout/release/EquipmentCheckout.dll"
+$after = "$work/3.9.0/bin/EquipmentCheckout/release/EquipmentCheckout.dll"
+$replay = @{ BeforeDll = $before; AfterDll = $after; Variant = 'workflow'; BaselineRoute = 'Deferred' }
+./eng/Compare-CheckoutGrid.ps1 @replay -IncludeStock -ValidateOnly -OutputDirectory "$work/check39"
+./eng/Compare-CheckoutGrid.ps1 @replay -IncludeStock -Pairs 6 -OutputDirectory "$work/runs39" | Export-Csv "$work/workflow39.csv"
+$env:CHECKOUT_GRID_STEPS = '64'
+./eng/Compare-CheckoutGrid.ps1 @replay -Pairs 6 -OutputDirectory "$work/repeat39" | Export-Csv "$work/repeat39.csv"
+```
+
+### Measure header typing
+
+Build the verification project as above with 3.8.0 and 3.9.0 in a fresh
+workspace. Run from this directory, alternating the order between rounds.
+
+```powershell
+$env:CHECKOUT_GRID_VARIANT = 'header-typing'
+$env:CHECKOUT_GRID_ROWS = '250000'
+$env:CHECKOUT_GRID_STEPS = '16'
+foreach ($round in 1..6) {
+    $order = if ($round % 2) { '3.8.0','3.9.0' } else { '3.9.0','3.8.0' }
+    foreach ($version in $order) {
+        $app = "$work/$version/bin/EquipmentCheckout/release/EquipmentCheckout.dll"
+        ./eng/Test-CheckoutPopups.ps1 -AppDll $app -OutputDirectory "$work/typing-$round-$version" -Probe Stress -StressCase grid-live
+    }
+}
+```
+
+On a private desktop the producer queues six updates spelling `camera`,
+70 ms apart. The [3.9 grid](Verification/GridHeader39.xaml) opts into a
+120 ms delay. The [3.8 grid](Verification/GridWorkflowHeaders.xaml) uses
+the original timing. Each process warms up three times. Compare resets,
+UI-thread bytes per burst, dispatcher wait for input callbacks and time
+from the last input to settled results. These are synthetic inputs. The
+test does not measure physical keystrokes or screen presentation.
+
+### Find a row while keeping the current draft
+
+The [Find probe](Verification/Grid39Probe.xaml) searches supplier labels
+and nested customer names. It checks the marker, accessible status, current
+selection and totals, then applies inclusive quantity bounds. The
+[large-grid probe](Verification/GridFind39.xaml.cs) also interrupts a
+pending scan, checks the last row and a missing term, and verifies that
+input can run before the scan ends. `LastRow` and `Missing` include
+dispatcher work through context idle. `InputWait` times a synthetic
+callback at input priority. Use the same build and settings as above.
+
+```powershell
+$env:CHECKOUT_GRID_VARIANT = 'find'
+$app = "$work/3.9.0/bin/EquipmentCheckout/release/EquipmentCheckout.dll"
+./eng/Test-CheckoutPopups.ps1 -AppDll $app -OutputDirectory "$work/find" -Probe Stress -StressCase grid-live
+```
+
+### Measure switching between edited loans
+
+Reuse the two builds from the header test. Run each pair with the following
+settings and a fresh directory for each `$round` and `$version`.
+
+```powershell
+$env:CHECKOUT_GRID_VARIANT = 'save-switch'
+$env:CHECKOUT_GRID_ROWS = '250000'
+$env:CHECKOUT_GRID_STEPS = '32'
+$app = "$work/$version/bin/EquipmentCheckout/release/EquipmentCheckout.dll"
+./eng/Test-CheckoutPopups.ps1 -AppDll $app -OutputDirectory "$work/switch-$round-$version" -Probe Stress -StressCase grid-live
+```
+
+The [selection test](Verification/GridStressSelection.cs) edits the borrower in
+the live workspace and alternates between the first two loans in a sorted grid.
+It times the selection request through the dispatcher's next idle period,
+including the two key checks and opening the new draft. It checks selection,
+details, the draft and one save per iteration. The in-memory handler completes
+immediately. The separate SQLite workflow checks persistence and reloading.
+Eight warmups precede each measured run.
 
 ### Compare supplier lookups and enum columns
 
@@ -534,8 +632,8 @@ Each step scrolls and changes two properties on 16 visible and 16 offscreen rows
 
 The sample pins [TypedXaml.Wpf 3.0.0](https://www.nuget.org/packages/TypedXaml.Wpf/3.0.0)
 so plain builds also work before a new release reaches NuGet. Use
-`-p:CheckoutPackageVersion=3.8.0` for the current checks,
-`-p:CheckoutPackageVersion=3.7.0` for the previous grid comparison or
+`-p:CheckoutPackageVersion=3.9.0` for the current checks,
+`-p:CheckoutPackageVersion=3.8.0` for the previous grid comparison or
 `-p:CheckoutPackageVersion=2.10.2` to compare with the last 2.x release.
 Versions 0.10 through 2.2 use the [previous editor](Compatibility/CompiledEditor21.xaml).
 Earlier versions use the [original view](Compatibility/CompiledEditor.xaml).
@@ -571,16 +669,18 @@ Run this command from the sample directory. For a local candidate, add
 `-p:CheckoutLocalFeed=<absolute-feed-path>` before `--` and include both packages in the feed.
 
 ```powershell
-dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.8.0 -- --controls
+dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.9.0 -- --controls
 ```
 
 Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. The default sample and stock comparison do not reference the optional package.
 
 In [LoanWorkspace](Views/LoanWorkspace.xaml), press Ctrl+F to find a loan. Escape clears the search. Ctrl+K opens Commands. Type `copy` and press Enter, or use Ctrl+Shift+C to copy the saved loan ID. A message beside Copy ID confirms success or asks you to retry if the clipboard is busy. New drafts have no ID. Save and Discard use the same validation and confirmation as the form buttons.
 
-With Controls 3.7 or later the palette owns these two gestures inside the workspace.
+With Controls 3.9, press **Ctrl+N** to start a new checkout. If the current
+draft has edits, the shortcut and the **New checkout** button both ask
+whether to save, discard or keep editing.
 Change the borrower or quantity and use the links in **Unsaved changes** to
-return to the edited fields. With Controls 3.8, revert one field without
+return to the edited fields. With Controls 3.8 or later, revert one field without
 discarding the other edits. Select another loan to save, discard or keep
 editing. Saving waits for the database write, then selects the matching loan
 in the refreshed list. Controls 3.7 offers discard or keep editing.

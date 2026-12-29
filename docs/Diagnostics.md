@@ -345,6 +345,12 @@ referenced through `x:Static` on a type in the current project.
 
 ### TX0233
 
+For `tx:Handler`, use a method name on a [form](Forms.md) with a typed
+`Edit` binding. The public or internal instance method on the form's outer
+view model must take the exact draft type and a `CancellationToken`.
+`Validator` returns `Task<IEnumerable<FormError>>` and `SaveHandler`
+returns `Task<FormSaveResult>`. Omit parentheses and arguments in XAML.
+
 A `tx:Call` binding could not be compiled. Check the event or command,
 the declared source type, and the method and argument types in the diagnostic.
 Arguments can be view-model properties, literals (strings, Booleans, numbers,
@@ -568,6 +574,22 @@ the warning.
 In Visual Studio, use **Add missing enum cases** on the switch header.
 Replace the generated empty borders with your UI before relying on the new
 branches. Use `WarningsAsErrors` with `TX0245` to enforce coverage in CI.
+
+### TX0246
+
+A [conditional branch](ControlFlow.md#keep-pending-text-when-a-branch-closes)
+can remove a `TextBox` before it sends pending text to the model. This
+warning checks writable `Text` bindings using `{tx:Bind}` or `{Bind}` inside
+`tx:If`, its `tx:Else` branch, and `tx:Load`. It accounts for the view's
+binding defaults and `LiveEditing`. It skips read-only, disabled and hidden
+editors, explicit styles, local implicit styles, separate templates and
+bindings that update on each change.
+
+Use `UpdateSourceTrigger=PropertyChanged` when partial input is valid.
+Otherwise commit before removing the branch or keep the editor mounted
+with `Visibility`. Use `NoWarn` to suppress `TX0246` or `WarningsAsErrors`
+to promote it. `TreatWarningsAsErrors` alone can leave it as a warning
+during Native preparation.
 
 See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
 routed events and conflicts in the view registry.

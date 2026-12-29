@@ -23,7 +23,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     // Import edits and replacement spans always belong to the current snapshot.
     private sealed record Probe(XamlFileInput Input, int Start, GeneratorOptions Options, bool Dictionary,
         bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, bool SupportsGrid35, bool SupportsEditor36,
-        bool SupportsGrid37, bool SupportsEditor37, bool SupportsGrid38, bool SupportsEditor38, WpfBindingMigrationEdit? Import);
+        bool SupportsGrid37, bool SupportsEditor37, bool SupportsGrid38, bool SupportsEditor38, bool SupportsGrid39,
+        bool SupportsEditor39, WpfBindingMigrationEdit? Import);
     private sealed record Candidates(Probe Probe, string Prefix, ImmutableArray<string> Members);
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Candidates?>> LastProbe = new();
 
@@ -60,7 +61,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     internal static WpfBindingMemberCompletion? Find(XamlFileInput input, Compilation compilation, GeneratorOptions options,
         bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
         bool implicitExtensions, bool supportsGrid35, bool supportsEditor36 = true,
-        bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsGrid38 = true, bool supportsEditor38 = true)
+        bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsGrid38 = true, bool supportsEditor38 = true,
+        bool supportsGrid39 = true, bool supportsEditor39 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || caret < 0 || caret > input.Text.Length ||
@@ -68,7 +70,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             return null;
 
         if (attributeName && supportsEditor36 && WpfTypedXamlSyntaxCompletion.TryComplete(input, compilation, options, namespaceOnly,
-                caret, cancellationToken, supportsEditor38) is { } syntaxCompletion)
+                caret, cancellationToken, supportsEditor38, supportsGrid39, supportsEditor39) is { } syntaxCompletion)
             return syntaxCompletion;
 
         var start = caret;
@@ -76,18 +78,18 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         while (start > 0 && SyntaxFacts.IsIdentifierPartCharacter(input.Text[start - 1])) start--;
         if (start > 0 && input.Text[start - 1] == '@') start--;
         while (end < input.Text.Length && SyntaxFacts.IsIdentifierPartCharacter(input.Text[end])) end++;
-        if (!attributeName && supportsEditor36)
-            ExpandEncodedLocKey(input.Text, ref start, ref end);
+        if (!attributeName && (supportsEditor36 || supportsEditor39))
+            ExpandEncodedIdentifier(input.Text, ref start, ref end);
         var span = TextSpan.FromBounds(start, end);
         var prefix = input.Text.Substring(start, caret - start).TrimStart('@');
         if (prefix.IndexOf('&') >= 0) prefix = System.Net.WebUtility.HtmlDecode(prefix);
         // Resolve the receiver through the same Roslyn lookup as a typed binding, even when the
         // authored word is empty or already names a property. The editor buffer is never modified.
         var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span,
-            options, supportsEditor36, supportsEditor37);
+            options, supportsEditor36, supportsEditor37, supportsEditor39);
         var key = new Probe(input with { Text = input.Text.Remove(start, span.Length) }, start, options,
             namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, supportsEditor36,
-            supportsGrid37, supportsEditor37, supportsGrid38, supportsEditor38, import?.Edits[0]);
+            supportsGrid37, supportsEditor37, supportsGrid38, supportsEditor38, supportsGrid39, supportsEditor39, import?.Edits[0]);
         var slot = LastProbe.GetOrCreateValue(compilation);
         var candidates = Volatile.Read(ref slot.Value);
         if (candidates?.Probe != key || !prefix.StartsWith(candidates.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -111,6 +113,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 SupportsEditor36 = supportsEditor36,
                 SupportsGrid37 = supportsGrid35 && supportsGrid37,
                 SupportsGrid38 = supportsGrid38,
+                SupportsGrid39 = supportsGrid38 && supportsGrid39,
+                SupportsEditor39 = supportsEditor39,
                 SupportsEditor38 = supportsEditor38,
                 SupportsEditor37 = supportsEditor36 && supportsEditor37
             };
@@ -126,9 +130,9 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         return matches.IsEmpty ? null : new WpfBindingMemberCompletion(span, matches) { Import = import };
     }
 
-    // The parser sees a decoded key, while VS commits a span in the authored
-    // XML. Keep numeric references inside the key and quotes outside it.
-    private static void ExpandEncodedLocKey(string text, ref int start, ref int end)
+    // VS replaces the authored spelling of a localization key or handler method.
+    // Include numeric character references, leaving surrounding quotes intact.
+    private static void ExpandEncodedIdentifier(string text, ref int start, ref int end)
     {
         if ((start == 0 || text[start - 1] != ';') && (end == text.Length || text[end] != '&'))
             return;
@@ -138,7 +142,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         var next = open + 1;
         while (next < start && !char.IsWhiteSpace(text[next])) next++;
         var name = text.Substring(open + 1, next - open - 1);
-        if (name != "Loc" && !name.EndsWith(":Loc", StringComparison.Ordinal)) return;
+        if (name is not ("Loc" or "Handler") && !name.EndsWith(":Loc", StringComparison.Ordinal) &&
+            !name.EndsWith(":Handler", StringComparison.Ordinal)) return;
 
         while (start > 0 && text[start - 1] == ';')
         {
@@ -349,6 +354,10 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         }
     }
 
+    internal static bool UsesFind(XElement owner) => owner.Name.LocalName == "DataGrid" &&
+        string.Equals((owner.Attribute("SearchMode") ?? owner.Attribute(XName.Get("DataGrid.SearchMode", WpfXmlNamespaces.TypedXaml)))?.Value.Trim(),
+            "Find", StringComparison.OrdinalIgnoreCase);
+
     internal static void CollectImplicitProperties(XAttribute attribute, BindingContext context)
     {
         if (attribute.Parent is not { } owner || context.NativePathQuery is not { Members: { } members } query) return;
@@ -395,13 +404,18 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         bool HasHeaderFilters() => query.SupportsGrid38 &&
             (bool.TryParse((owner.Attribute("FilterHeaders") ?? owner.Attribute(tx + "DataGrid.FilterHeaders"))?.Value, out var enabled) &&
                 enabled || HasColumnOption("FilterHeader"));
-        bool CanQuery()
+        bool HasColumnFilters() => HasColumnOption("Filter") || HasHeaderFilters() ||
+            query.SupportsGrid39 && (HasColumnOption("FilterMin") || HasColumnOption("FilterMax"));
+        bool SearchFilters() => HasQueryOption("Search") && !(query.SupportsGrid39 && UsesFind(owner));
+        bool CanQuery(XAttribute? search = null)
         {
             if (!context.Document.IsClassBacked || owner.Attribute("ItemsSource") is not { } source) return false;
             var namespaces = context.XmlNamespaces;
             foreach (var declaration in owner.AncestorsAndSelf().Reverse().Attributes().Where(a => a.IsNamespaceDeclaration))
                 namespaces = namespaces.SetItem(declaration.Name.Namespace == XNamespace.Xmlns ? declaration.Name.LocalName : "", declaration.Value);
-            return WpfCompiledBinding.IsDirectMarker(source.Value, context.WithXmlNamespaces(namespaces));
+            var scoped = context.WithXmlNamespaces(namespaces);
+            return WpfCompiledBinding.IsDirectMarker(source.Value, scoped) &&
+                (search is null || WpfCompiledBinding.IsDirectMarker(search.Value, scoped));
         }
 
         foreach (var name in WpfImplicitPropertyAliases.Names)
@@ -411,6 +425,13 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 owner.Attribute(name) is not null ||
                 owner.Attribute(tx + WpfImplicitPropertyAliases.GetCanonicalName(name, control)!) is not null)
                 continue;
+
+            // Only the collection planner knows whether this grid generates a string filter.
+            if (name == "FilterHeaderDelay")
+            {
+                if (query.SupportsGrid39) query.FilterHeaderDelayGrid = owner;
+                continue;
+            }
 
             static bool HasGridProperty(XElement? grid, string key) => grid?.Attribute(key) is not null ||
                 grid?.Attribute(XName.Get("Grid." + key, WpfXmlNamespaces.TypedXaml)) is not null;
@@ -455,11 +476,13 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
                 "LiveSorting" => (HasQueryOption("SortBy") || HasColumnOption("Sort")) && (typedSource ??= CanQuery()),
                 "LiveGrouping" => HasQueryOption("GroupBy") && (typedSource ??= CanQuery()),
-                "LiveFiltering" => (HasQueryOption("Search") || HasQueryOption("Filter") || HasColumnOption("Filter") || HasHeaderFilters()) &&
+                "LiveFiltering" => (SearchFilters() || HasQueryOption("Filter") || HasColumnFilters()) &&
                     (typedSource ??= CanQuery()),
+                "SearchMode" => query.SupportsGrid39 &&
+                    (owner.Attribute("Search") ?? owner.Attribute(tx + "Items.Search")) is { } search && CanQuery(search),
                 "FilterHeaders" => query.SupportsGrid38 && (typedSource ??= CanQuery()),
                 "DeferFilterRefresh" => query.SupportsGrid38 &&
-                    (HasQueryOption("Search") || HasColumnOption("Filter") || HasHeaderFilters()) && (typedSource ??= CanQuery()),
+                    (SearchFilters() || HasColumnFilters()) && (typedSource ??= CanQuery()),
                 "SortBy" => !HasColumnOption("Sort") && (typedSource ??= CanQuery()),
                 "SearchMembers" => !HasColumnOption("Searchable") && (typedSource ??= CanQuery()),
                 "Search" or "GroupBy" or "Filter" =>
@@ -504,7 +527,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         var name = head.Substring(0, space);
         var isCall = name.EndsWith(":Call", StringComparison.Ordinal) || (implicitExtensions && name == "Call");
         var isLoc = name.EndsWith(":Loc", StringComparison.Ordinal) || (implicitExtensions && name == "Loc");
-        if (!isCall && !isLoc) return source;
+        var isHandler = name.EndsWith(":Handler", StringComparison.Ordinal) || (implicitExtensions && name == "Handler");
+        if (!isCall && !isLoc && !isHandler) return source;
         var suffix = "";
         if (isCall)
         {
@@ -515,7 +539,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         else if (System.Net.WebUtility.HtmlDecode(head).TrimEnd() is { Length: > 0 } before &&
                  before[before.Length - 1] is '\'' or '"')
         {
-            // Decode only to recognize the key's delimiter. Keep offsets in the
+            // Decode only to recognize the argument's delimiter. Keep offsets in the
             // original XML and leave the outer attribute quote in place.
             var quote = before[before.Length - 1];
             if (source[end] == '&')

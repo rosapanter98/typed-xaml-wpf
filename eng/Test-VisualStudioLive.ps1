@@ -95,6 +95,29 @@ function Assert-NoReparsePoints([string]$Path) {
         $resolved = [IO.Path]::GetDirectoryName($resolved)
     }
 }
+
+function Test-PrivateHostShutdown([string]$Report, [string]$ExpectedSuffix) {
+    if (!(Test-Path -LiteralPath $Report -PathType Leaf)) { return $false }
+    Assert-NoReparsePoints $Report
+    $receipt = Get-Content -LiteralPath $Report -Raw | ConvertFrom-Json
+    return $receipt.RootSuffix -ceq $ExpectedSuffix -and $receipt.Executable -ieq $devenv -and
+        $receipt.CleanupComplete -eq $true -and $receipt.ActiveJobProcesses -eq 0
+}
+
+function Remove-PrivateProtocolLogs([string]$Run) {
+    # Language server traces can contain sign-in messages. This TEMP tree
+    # belongs exclusively to this probe. Never scan the user's normal TEMP.
+    $directory = [IO.Path]::GetFullPath((Join-Path $Run 'tmp/VisualStudio/LSP'))
+    if (!$directory.StartsWith([IO.Path]::TrimEndingDirectorySeparator($OutputRoot) + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The language server directory is outside the private run.'
+    }
+    if (!(Test-Path -LiteralPath $directory -PathType Container)) { return }
+    Assert-NoReparsePoints $directory
+    foreach ($file in Get-ChildItem -LiteralPath $directory -File -Filter '*.log' -Force) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in the private language server directory.' }
+        Remove-Item -LiteralPath $file.FullName -Force
+    }
+}
 Assert-NoReparsePoints $OutputRoot
 foreach ($profile in $profiles) {
     Assert-NoReparsePoints $profile
@@ -198,7 +221,6 @@ function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution
         $caseLauncherReport = Join-Path $caseOutput 'launcher.json'
         $caseObservation = Join-Path $caseOutput 'designer-observation.json'
         $capture = Join-Path $caseOutput 'preview.png'
-        $safeToRemove = $false
         $failure = $null
         $observationPassed = $false
         $previewVerified = $false
@@ -232,12 +254,9 @@ function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution
         } catch {
             $failure = $_.Exception.Message
         } finally {
-            if (Test-Path -LiteralPath $caseLauncherReport -PathType Leaf) {
-                $launchReceipt = Get-Content -LiteralPath $caseLauncherReport -Raw | ConvertFrom-Json
-                $safeToRemove = $launchReceipt.RootSuffix -ceq $caseSuffix -and $launchReceipt.Executable -ieq $devenv -and
-                    $launchReceipt.CleanupComplete -eq $true -and $launchReceipt.ActiveJobProcesses -eq 0
-            }
-            Remove-PrivateProfiles $caseProfiles $profileName $safeToRemove
+            $safeToRemove = Test-PrivateHostShutdown $caseLauncherReport $caseSuffix
+            try { Remove-PrivateProfiles $caseProfiles $profileName $safeToRemove }
+            finally { if ($safeToRemove) { Remove-PrivateProtocolLogs $caseOutput } }
         }
         [pscustomobject]@{
             Name = $case; Passed = $observationPassed -and $previewVerified; Error = $failure
@@ -349,6 +368,10 @@ $escapedFeed = [Security.SecurityElement]::Escape($feed)
 "@ | Set-Content -LiteralPath (Join-Path $fixture 'NuGet.Config')
 
 $checkTypeView = $IncludeTypeViewPreview -or ($IncludeNavigation -and [version]$vsix.VsixVersion -ge [version]'3.7')
+$editor39 = $VisualStudio -eq '2026' -and
+    [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.9' -and [version]$vsix.VsixVersion -ge [version]'3.9'
+$checkGrid39 = $IncludeMemberCompletion -and $editor39
+$checkProfile39 = $IncludeNavigation -and $editor39
 $environment = @{
     DOTNET_CLI_HOME = (Join-Path $OutputRoot 'dotnet-home')
     DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
@@ -374,6 +397,8 @@ $environment = @{
     TYPED_XAML_LIVE_NAVIGATION = $(if ($IncludeNavigation) { '1' } else { '0' })
     TYPED_XAML_LIVE_TYPE_VIEW = $(if ($checkTypeView) { '1' } else { '0' })
     TYPED_XAML_LIVE_EDITOR38 = $(if ($IncludeEditor38) { '1' } else { '0' })
+    TYPED_XAML_LIVE_GRID39 = $(if ($checkGrid39) { '1' } else { '0' })
+    TYPED_XAML_LIVE_PROFILE39 = $(if ($checkProfile39) { '1' } else { '0' })
     TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
     TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
@@ -491,6 +516,9 @@ try {
         $memberReport = Join-Path $ideOutput 'diagnostics.log'
         $memberPassed = (Test-Path -LiteralPath $memberReport -PathType Leaf) -and
             (Select-String -LiteralPath $memberReport -Pattern ' MemberCompletion\.Passed=True$' -CaseSensitive -Quiet)
+        if ($checkGrid39) {
+            $memberPassed = $memberPassed -and (Select-String -LiteralPath $memberReport -Pattern ' Completion\.FilterHeaderDelay=True; TabCommitted=FilterHeaderDelay;' -CaseSensitive -Quiet)
+        }
         $result | Add-Member -NotePropertyName MemberCompletionReport -NotePropertyValue $memberReport
         $result | Add-Member -NotePropertyName MemberCompletionPassed -NotePropertyValue $memberPassed
         if ($IncludeCompact) {
@@ -521,6 +549,12 @@ try {
         $result | Add-Member -NotePropertyName NavigationPassed -NotePropertyValue $navigationPassed
         if (!$navigationPassed) {
             $qualificationFailures.Add("The live XAML navigation checks did not pass. See $navigationReport.")
+        }
+        if ($checkProfile39) {
+            $profilePassed = $navigationPassed -and
+                (Select-String -LiteralPath $navigationReport -SimpleMatch 'Navigation.Profile39=True; StaleBlocked=True; Attribute=Text; DiskIntact=True' -CaseSensitive -Quiet)
+            $result | Add-Member -NotePropertyName ProfileNavigationPassed -NotePropertyValue $profilePassed
+            if (!$profilePassed) { $qualificationFailures.Add("The live profile F12 check did not pass. See $navigationReport.") }
         }
     }
     if ($checkTypeView) {
@@ -582,9 +616,9 @@ try {
         if ($null -eq $value) { $value = [NullString]::Value }
         [Environment]::SetEnvironmentVariable($name,$value,'Process')
     }
-    $safeToRemoveProfile = !$hostStarted -or ((Test-Path -LiteralPath $launcherReport) -and
-        (Get-Content -LiteralPath $launcherReport -Raw | ConvertFrom-Json).CleanupComplete -eq $true)
-    Remove-PrivateProfiles $profiles $instanceProfile $safeToRemoveProfile
+    $shutdown = $hostStarted -and (Test-PrivateHostShutdown $launcherReport $suffix)
+    try { Remove-PrivateProfiles $profiles $instanceProfile (!$hostStarted -or $shutdown) }
+    finally { if ($shutdown) { Remove-PrivateProtocolLogs $ideOutput } }
 }
 $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
 if (!$result.Passed) { throw ($qualificationFailures -join [Environment]::NewLine) }

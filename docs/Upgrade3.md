@@ -1,4 +1,4 @@
-# Upgrading to TypedXaml.Wpf 3.8
+# Upgrading to TypedXaml.Wpf 3.9
 
 WPF bindings remain the default. Keep your view models, `DataType` declarations
 and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
@@ -14,20 +14,56 @@ The optional Controls package adds one assembly.
 | 3.5.0 | Review the new [3.6 capabilities](#whats-new-in-36) and optional direct-binding coverage below. |
 | 3.6.0 | Check [the new grid, Controls, localization and editor features](#whats-new-in-37). |
 | 3.7.0 | Review [new defaults and opt-in features](#whats-new-in-38), especially generated Boolean columns and migration previews. |
+| 3.8.0 | Check [grid search, form handlers and profiling](#whats-new-in-39). |
 
 Update the packages together. Worker text batching and the shared
 dispatcher queue remain opt-in.
 
-## Install 3.8.0
+## Install 3.9.0
 
 Update the package references your WPF project already uses. If you use a local
 build, add its package folder to your NuGet sources first.
 
 ```powershell
-dotnet add package TypedXaml.Wpf --version 3.8.0
+dotnet add package TypedXaml.Wpf --version 3.9.0
 # Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.8.0
+dotnet add package TypedXaml.Wpf.Controls --version 3.9.0
 ```
+
+## What's new in 3.9
+
+Existing grids still filter the view on search. Text headers still apply changes
+on the next dispatcher turn by default. To reduce repeated refreshes, opt into
+[`FilterHeaderDelay`](GridEditing.md#filter-from-the-column-headers).
+Use [`SearchMode="Find"`](GridEditing.md#find-a-row-without-hiding-the-others)
+to reveal a matching row while keeping the current selection and totals.
+[`FilterMin` and `FilterMax`](GridEditing.md#filter-a-range-of-numbers-or-dates)
+let you bind inclusive numeric or date limits without parsing formatted text.
+The optional Controls package can [fill a selection down](GridPaste.md)
+from the first row with the existing application transaction handler.
+
+For [guarded selection](Forms.md#protect-a-draft-when-switching-rows),
+the compiler can generate comparisons for common scalar keys. The form
+still checks the destination before and after saving.
+To remove delegate casts from a form, use [typed handlers](Forms.md#bind-typed-validation-and-save-handlers)
+on the view model. [Share a draft guard](Forms.md#share-one-draft-guard-across-commands)
+when a button and a shortcut both navigate away from a record.
+
+The Debug [binding profiler](BindingProfiler.md) now captures compiled
+trigger transitions and dispatcher waits. To compare runs, use
+`dotnet typed-xaml profile after.json --compare before.json`.
+Recapture both runs with version 3.9 for per-binding deltas. The CLI can
+still read older reports. In Visual Studio 2026, use F12 on an entry in
+the original version 2 JSON to open the matching XAML.
+
+Use `dotnet build -p:TypedXamlBuildProfile=true` to see how many pages the
+compiler reused and why it ran. A local build with supported SDK generators
+can reuse the compiler in the same MSBuild process. To keep a fresh process
+for each compilation, set `TypedXamlReuseCompilerProcess` to `false`.
+
+For a trusted .NET 10 WPF app, [watch saved expression edits](ExpressionHotReload.md)
+with `dotnet typed-xaml watch Loans.csproj`. This experiment supports a small
+set of one-way expressions. Rebuild for a change to the binding inputs.
 
 ## What's new in 3.8
 
@@ -282,6 +318,10 @@ Direct grid cells already combine repeated worker updates into one pending
 read per cell. In 3.7 the shared queue also lets different cells share a
 dispatcher callback. Recycled cells discard stale work. The option remains
 off by default.
+
+Starting in 3.9, compiled data triggers can also share the dispatcher
+callback when this option is on. Recheck applications that rely on
+interleaving worker changes with other dispatched work.
 
 ### Direct DataGrid cells and DataTriggers in 3.6
 
@@ -698,7 +738,7 @@ the repository.
 
 ```powershell
 dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.8.0
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.9.0
 ```
 
 If the manifest already lists the tool, use `dotnet tool update` in place of

@@ -98,8 +98,83 @@ internal static class FormChecks
             Check(form.IsDirty && replacement.Borrower == "Lee", "Generated fields participate in editing");
             form.Cancel();
             Check(!form.IsDirty && replacement.Borrower == "Sofia", "Generated fields participate in cancellation");
+            await CheckChanges(window);
         }
         finally { window.Close(); }
+    }
+
+    private static async Task CheckChanges(Window window)
+    {
+        var loan = new Loan();
+        var other = new Loan();
+        var borrower = new Field { Bind = nameof(Loan.Borrower) };
+        var duplicate = new Field { Bind = nameof(Loan.Borrower) };
+        var quantity = new Field { Bind = nameof(Loan.Quantity) };
+        var separate = new Field { DataContext = other, Bind = nameof(Loan.Borrower) };
+        var summary = new ChangeSummary();
+        var form = new Form { Edit = loan, SaveCommand = new Save(), Children = { borrower, duplicate, quantity, separate, summary } };
+        window.Content = form;
+        await Settle();
+
+        loan.QuantityReads = 0;
+        loan.Borrower = "Grace";
+        other.Borrower = "Grace";
+        await Settle();
+        Check(form.IsDirty && summary.Items.Count == 2, "Group aliases by both property and draft");
+        Check(loan.QuantityReads == 0, "Typing a name should not repeatedly read an unrelated notifying field");
+        form.Children.Remove(borrower);
+        other.Borrower = "Ada";
+        await Settle();
+        Check(form.IsDirty && summary.Items.Count == 1, "A remaining alias keeps its original baseline");
+        form.AcceptChanges();
+        loan.Borrower = "Lee";
+        loan.Quantity = 5;
+        loan.NotifyAll("");
+        await Settle();
+        Check(summary.Items.Count == 2, "A wildcard notification updates every tracked member");
+        loan.Borrower = "Grace";
+        loan.Quantity = 1;
+        loan.NotifyAll(null);
+        await Settle();
+        Check(!form.IsDirty && summary.Items.Count == 0, "A null notification can also clear all changes");
+
+        var plain = new Plain();
+        separate.DataContext = plain;
+        await Settle();
+        plain.Borrower = "Casey";
+        loan.Borrower = "Lee";
+        await Settle();
+        Check(summary.Items.Count == 2, "Recheck values on non-notifying owners during other edits");
+        form.Cancel();
+        await Settle();
+        Check(!form.IsDirty && plain.Borrower == "Ada" && loan.Borrower == "Grace",
+            "Cancel restores notifying and plain owners to their own baselines");
+
+        // An editor removed by rebuilding its Field can be reused as a standalone input.
+        var number = (NumberBox)quantity.Editor!;
+        try
+        {
+            quantity.Bind = nameof(Loan.Unavailable);
+            throw new InvalidOperationException("Expected the snapshot getter to reject this field.");
+        }
+        catch (Exception error) when (error.GetBaseException().Message == "Unavailable quantity.") { }
+        quantity.Bind = nameof(Loan.Borrower);
+        await Settle();
+        BindingOperations.ClearBinding(number, NumberBox.ValueProperty);
+        form.Children.Add(number);
+        await Settle();
+        var text = (TextBox)number.Template.FindName("PART_Input", number);
+        text.Text = "bad";
+        Check(form.IsDirty && !await form.TrySaveAsync() && form.HasErrors,
+            "A standalone editor still protects rejected input after a Field rebuild");
+        form.Cancel();
+        await Settle();
+        Check(!form.IsDirty && !form.HasErrors && text.Text != "bad", "Cancel clears the reused editor");
+    }
+
+    private sealed class Plain
+    {
+        public string Borrower { get; set; } = "Ada";
     }
 
     private static async Task Settle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -118,9 +193,12 @@ internal static class FormChecks
             get => borrower;
             set { borrower = value; PropertyChanged?.Invoke(this, new(nameof(Borrower))); }
         }
-        public int Quantity { get; set; } = 1;
+        internal int QuantityReads;
+        public int Quantity { get { QuantityReads++; return field; } set; } = 1;
+        [Browsable(false)] public int Unavailable { get => throw new InvalidOperationException("Unavailable quantity."); set { } }
         [Browsable(false)] public int Unrelated { get; set; }
         public event PropertyChangedEventHandler? PropertyChanged;
+        public void NotifyAll(string? name) => PropertyChanged?.Invoke(this, new(name));
     }
 
     private sealed class Save : ICommand

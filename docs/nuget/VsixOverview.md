@@ -4,6 +4,15 @@ Visual Studio editor support for [TypedXaml.Wpf](https://rosapanter98.github.io/
 
 ![Typed XAML for WPF in Visual Studio](https://rosapanter98.github.io/typed-xaml-wpf/vsix-showcase.jpg)
 
+## What's new in 3.9.0
+
+With a compatible compiler, IntelliSense offers grid search modes, filter
+limits and text header delay. With Controls, it can help you choose a
+validation or save method for the declared draft type.
+In Visual Studio 2026, open a [binding capture](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md)
+from 3.9 and press F12 on a binding to select its XAML source. If the
+current editor text differs from the capture, rebuild and capture again.
+
 ## What's new in 3.8.0
 
 With the 3.8 compiler, **Type this view…** can show the constructor

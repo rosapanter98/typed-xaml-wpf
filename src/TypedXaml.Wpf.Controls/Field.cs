@@ -139,7 +139,12 @@ public sealed partial class Field : Control
         {
             Validation.RemoveErrorHandler(previous, OnError);
             Binding.RemoveSourceUpdatedHandler(previous, OnEdited);
-            if (previous is IPendingInputEditor oldPending) oldPending.PendingChanged -= OnEdited;
+            if (previous is IPendingInputEditor oldPending)
+            {
+                oldPending.PendingChanged -= OnEdited;
+                // Retire the editor even if creating its replacement or reading its baseline fails.
+                Form.Owner(this)?.RetireEditor(oldPending);
+            }
         }
         source = null;
         generatedName = null;
@@ -178,6 +183,8 @@ public sealed partial class Field : Control
         {
             EditProperty = property;
             Binding.AddSourceUpdatedHandler(editor, OnEdited);
+            if (EditorTemplate != null)
+                editor.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler(Form.TemplateTextChanged), true);
             if (editor is IPendingInputEditor pending) pending.PendingChanged += OnEdited;
         }
         Validation.AddErrorHandler(editor, OnError);
@@ -198,7 +205,7 @@ public sealed partial class Field : Control
     private void OnEdited(object? sender, EventArgs args)
     {
         RefreshPendingError();
-        Form.Owner(this)?.Edited();
+        Form.Owner(this)?.Edited(this);
     }
 
     private void RefreshPendingError()
@@ -226,14 +233,14 @@ public sealed partial class Field : Control
             // A failed conversion leaves the model unchanged, so no source update is raised.
             if (args.Action == ValidationErrorEventAction.Added &&
                 args.Error.BindingInError is BindingExpressionBase { IsDirty: true })
-                Form.Owner(this)?.Edited();
+                Form.Owner(this)?.Edited(this);
             return;
         }
         if (Editor is IPendingInputEditor)
             RefreshPendingError();
         else if (Editor is { } editor)
             ErrorMessage = Validation.GetErrors(editor).FirstOrDefault()?.ErrorContent?.ToString();
-        if (EditBinding?.IsDirty == true) Form.Owner(this)?.Edited();
+        if (EditBinding?.IsDirty == true) Form.Owner(this)?.Edited(this);
     }
 
     private static Type Underlying(PropertyInfo property) =>

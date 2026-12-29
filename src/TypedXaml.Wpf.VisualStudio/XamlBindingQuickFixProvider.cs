@@ -133,7 +133,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var (input, compilation, generatorOptions, dictionary) = scope;
         var editor36 = SupportsEditor36(project);
         var editor37 = SupportsEditor37(project);
-        if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions, editor36, editor37) is { } import)
+        if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions, editor36, editor37,
+                SupportsEditor39(project)) is { } import)
             return import;
         if (XamlTemplatePartEditor.Find(project, input, compilation, generatorOptions, selection, token)?.Fix(text) is { } part)
             return part;
@@ -179,6 +180,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     internal static bool SupportsEditor38(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
             "_TypedXamlSupportsEditor38");
+
+    internal static bool SupportsEditor39(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "_TypedXamlSupportsEditor39");
 
     internal static bool SupportsSelectionShorthand(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,

@@ -128,6 +128,46 @@ or declare `SortBy` on the grid.
 For 3.5 and 3.6, use direct row properties for column filters and direct
 string properties for search. [See the search box and two text filters](../samples/EquipmentCheckout/Verification/GridQuery34.xaml).
 
+## Find a row without hiding the others
+
+In 3.9, set `SearchMode="Find"` on a `DataGrid` to keep neighboring rows
+visible while you search. Omitting `SearchMode` or setting it to `Filter`
+keeps the usual behavior of hiding rows that do not match.
+
+~~~xml
+<Grid Rows="Auto,*">
+    <TextBox Text="{Bind Search, UpdateSourceTrigger=PropertyChanged}" />
+    <DataGrid Row="1" ItemsSource="{Bind Loans}" Search="{Bind Search}" SearchMode="Find">
+        <Column Bind="Equipment" Searchable="True" />
+        <Column Bind="Customer.Name" Searchable="True" />
+        <Column Bind="SupplierId" Lookup="{Bind Suppliers}" SelectedValuePath="Id"
+                DisplayMemberPath="Name" Searchable="True" />
+    </DataGrid>
+</Grid>
+~~~
+
+Typing scrolls the first match into view and outlines its row. A custom
+control template needs an `AdornerLayer` to show the outline. With focus
+in the grid, press `F3` for the next matching row or `Shift+F3` for the
+previous one. Navigation wraps in either direction and leaves focus and
+selection unchanged. Finish or cancel a row edit before navigating.
+Clear the search to remove the outline.
+
+Keep the default `DataGridRowsPresenter` when using column virtualization.
+If a custom virtualizing panel replaces it and row headers take up space,
+WPF can leave cells blank or fail during layout. Find then announces the
+match and outlines it when the row loads, without scrolling the grid.
+For a plain `VirtualizingStackPanel` with row headers, omit the `Virtualize`
+shorthand and use `EnableRowVirtualization="True"` together with
+`EnableColumnVirtualization="False"`.
+
+Both modes require `Search` and either `Searchable` columns or a list of
+direct string properties in `SearchMembers`. Find follows the current sort
+order and searches only rows that pass the other filters. In Find mode,
+`LiveFiltering="True"` needs a separate row or column filter, and
+`DeferFilterRefresh="True"` needs a column filter or a filter header.
+[See the example with quantity limits](../samples/EquipmentCheckout/Verification/Grid39Probe.xaml).
+
 ## Filter from the column headers
 
 In 3.8, set `FilterHeaders="True"` to add a text box to string columns
@@ -164,6 +204,17 @@ to apply changes immediately, or `DeferFilterRefresh="True"` to batch a
 grid that only uses search and bound column filters. A pending edit still
 delays the refresh until commit or cancellation.
 
+In 3.9, set `FilterHeaderDelay="120"` on the grid to wait 120 ms after
+typing stops in a generated text header. The default is zero. **Enter**
+applies the text immediately. Clearing it cancels any pending update.
+Dropdowns and view-model filters still respond immediately using the
+last applied text. Use [Debounce](SimpleXaml.md#debounce-a-text-edit)
+on your own search box if you also want to delay that binding.
+
+Use this option when each letter refreshes a large view. Fewer refreshes
+leave the dispatcher available for typing, at the cost of a wait after
+the last letter. [Replay the typing measurement](../samples/EquipmentCheckout/README.md#measure-header-typing).
+
 If the source turns out to be an existing collection view or an
 `IBindingList` at runtime, the grid leaves it alone and disables the header
 editors. With headers or deferred refresh enabled, a recoverable error
@@ -174,6 +225,34 @@ header is clear, so adding or replacing an item with `null` cannot expose
 a null row. With only header filters, a fixed read-only list without change
 notifications can avoid WPF's filtered copy after a check for null items.
 That check can still scan the list.
+
+## Filter a range of numbers or dates
+
+In 3.9, use `FilterMin` and `FilterMax` to show loans with a minimum
+quantity or a due date between two dates. Both endpoints are inclusive.
+
+~~~xml
+<DataGrid ItemsSource="{Bind Loans}" DeferFilterRefresh="True">
+    <Column Bind="Quantity" FilterMin="{Bind MinimumUnits}" />
+    <Column Bind="Due" FilterMin="{Bind FromDate}" FilterMax="{Bind ThroughDate}"
+            Format="yyyy-MM-dd" />
+</DataGrid>
+~~~
+
+For an `int` quantity and a `DateOnly?` due date, use `int?` for
+`MinimumUnits` and `DateOnly?` for the two dates on the view model.
+The compiler checks that each bound has the same underlying type as the
+row property. The grid compares the original values before formatting.
+
+Omit a bound or set it to `null` to leave that end open. A row with a
+missing value or parent, such as a missing `Customer` in `Customer.Limit`,
+matches only when both ends are open. A minimum above the maximum matches
+no rows. Use a range on a numeric or `DateOnly` property without a
+`Lookup`, `Filter` or `FilterHeader="True"` on that column.
+
+Range changes share the grid's private view with other filters. Set
+`DeferFilterRefresh="True"` to apply two changes in one dispatcher turn.
+Use `LiveFiltering="True"` to follow changes to notifying row properties.
 
 ## Summarize the filtered rows
 

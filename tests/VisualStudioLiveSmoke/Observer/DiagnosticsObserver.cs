@@ -475,6 +475,13 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 passed &= await CheckCompletionAsync("ColumnSort", "", "Descending", commitPrefix: "Desce",
                     element: "<DataGrid ItemsSource=\"{Bind Rows}\"><Column Bind=\"Equipment\" Sort=\"Desce\" /></DataGrid>");
             }
+            if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_GRID39") == "1")
+            {
+                passed &= await CheckCompletionAsync("FilterHeaderDelay", "", "FilterHeaderDelay", commitPrefix: "FilterHeaderD",
+                    element: "<DataGrid ItemsSource=\"{Bind Rows}\" FilterHeaders=\"True\" FilterHeaderD=\"150\"><Column Bind=\"Equipment\"/></DataGrid>");
+                passed &= await CheckCompletionAsync("GridSearchMode", "", "Find", commitPrefix: "Fin",
+                    element: "<DataGrid ItemsSource=\"{Bind Rows}\" Search=\"{Bind StockName}\" SearchMembers=\"Equipment\" SearchMode=\"Fin\"/>");
+            }
             passed &= await CheckCompletionAsync("CompactStyle", "", "Padding", commitPrefix: "Pad",
                 element: "<Button><Button.Style><tx:Style TargetType=\"Button\" Pad=\"4\" /></Button.Style></Button>");
             passed &= await CheckCompletionAsync("ImplicitStyle", "", "Padding", commitPrefix: "Pad",
@@ -868,6 +875,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Replace(buffer, offset, "  Name", "Name");
                 AssertBuffer(initial, "Navigation cleanup");
             }
+            if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_PROFILE39") == "1")
+                await ObserveProfileNavigationAsync();
             if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPACT") == "1")
             {
                 await ObserveDesignerActionAsync(standalone: false);
@@ -877,6 +886,55 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     await ObserveProjectOptOutAsync();
             }
             Write(run, "Navigation.Passed=True");
+
+            async Task ObserveProfileNavigationAsync()
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                var start = AttributeStart("Text=\"{tx:Bind Name}\"");
+                var line = buffer.CurrentSnapshot.GetLineFromPosition(start);
+                // Stable v2 identity of the fixture's TextBlock.Text site. Hash
+                // the complete fixture separately to allow other test edits.
+                using var sha = SHA256.Create();
+                var hash = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(
+                    initial.Replace("\r\n", "\n").Replace('\r', '\n')))).Replace("-", "").ToLowerInvariant();
+                var path = Path.Combine(run, "binding-profile.json");
+                File.WriteAllText(path, $$$"""
+                    {"schemaVersion":2,"timestampFrequency":1000,"truncated":false,"bindings":[
+                      {"file":"Live.xaml","line":{{{line.LineNumber + 1}}},"column":{{{start - line.Start.Position + 1}}},
+                       "member":"Name","target":"TextBlock.Text","engine":"direct","documentHash":"{{{hash}}}",
+                       "siteId":"8e3e2962b32ca7e739fb93177f6ef8b8ccd70571340e1fccf7533779164bac07",
+                       "notifications":2,"evaluations":3,"writes":3,"failures":0,"elapsedTicks":20,"transitions":null}],
+                     "dispatcher":{"arrivals":0,"merged":0,"deliveries":0,"canceled":0,"posts":0,"waitTicks":0,"waitBuckets":[0,0,0,0,0]}}
+                    """);
+                var saved = HashFile(path);
+                VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider, path, VSConstants.LOGVIEWID_Code,
+                    out _, out _, out var frame, out var adapter);
+                ErrorHandler.ThrowOnFailure(frame.Show());
+                await Dispatcher.Yield(DispatcherPriority.Loaded);
+                if (editorAdapters?.GetWpfTextView(adapter) is not { } json ||
+                    CommandFactory?.GetService(json, json.TextBuffer) is not { } commands)
+                    throw new InvalidOperationException("Missing profile editor or command broker.");
+                var at = json.TextSnapshot.GetText().IndexOf("elapsedTicks", StringComparison.Ordinal);
+                Write(run, $"Navigation.ProfileEditor={json.TextBuffer.ContentType.TypeName}; Offset={at}");
+                json.Caret.MoveTo(new SnapshotPoint(json.TextSnapshot, at));
+                view.Selection.Clear();
+                Replace(buffer, initial.Length, "", " ");
+                try
+                {
+                    commands.Execute((editor, subject) => new GoToDefinitionCommandArgs(editor, subject),
+                        () => throw new InvalidOperationException("The profile command did not check the stale measurement."));
+                    if (!view.Selection.IsEmpty) throw new InvalidOperationException("A stale profile selected XAML.");
+                }
+                finally { Replace(buffer, initial.Length, " ", ""); }
+                commands.Execute((editor, subject) => new GoToDefinitionCommandArgs(editor, subject),
+                    () => throw new InvalidOperationException("The profile command was not handled."));
+                var selection = view.Selection.StreamSelectionSpan.SnapshotSpan;
+                if (selection.Start.Position != start || selection.GetText() != "Text" || saved != HashFile(path))
+                    throw new InvalidOperationException("Profile F12 did not select the measured XAML attribute.");
+                AssertBuffer(initial, "Profile navigation");
+                Write(run, "Navigation.Profile39=True; StaleBlocked=True; Attribute=Text; DiskIntact=True");
+            }
 
             async Task ObserveDesignerActionAsync(bool standalone)
             {

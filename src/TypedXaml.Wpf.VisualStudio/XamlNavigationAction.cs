@@ -136,17 +136,8 @@ internal sealed class XamlNavigationAction : ISuggestedAction
             if (!request.IsCurrent) return unavailable;
             // The C# project's AdditionalFile can still contain the saved text of an open XAML editor.
             // Never fall back to the saved copy of an open document whose buffer isn't available.
-            var documents = new RunningDocumentTable(request.Services);
-            var snapshots = new Dictionary<string, ITextSnapshot?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var path in consumers.SelectMany(search => XamlBindingNavigation.Pages(search.Project))
-                .Select(file => Path.GetFullPath(file.Path)).Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                token.ThrowIfCancellationRequested();
-                if (documents.FindDocument(path) is not { } data) continue;
-                if (data is IVsTextBufferProvider provider && provider.GetTextBuffer(out var lines) >= 0)
-                    data = lines;
-                snapshots[path] = data is IVsTextBuffer buffer ? request.Adapters.GetDataBuffer(buffer)?.CurrentSnapshot : null;
-            }
+            var snapshots = OpenPages(request.Services, request.Adapters,
+                consumers.SelectMany(search => XamlBindingNavigation.Pages(search.Project)), token);
 
             var results = await Task.Run(() => query(consumers,
                 snapshots.ToDictionary(pair => pair.Key, pair => pair.Value is { } snapshot ?
@@ -162,6 +153,23 @@ internal sealed class XamlNavigationAction : ISuggestedAction
             Trace.TraceWarning("Typed XAML could not search for references: {0}", error.Message);
         }
         return unavailable;
+    }
+
+    internal static Dictionary<string, ITextSnapshot?> OpenPages(IServiceProvider services,
+        IVsEditorAdaptersFactoryService adapters, IEnumerable<AdditionalText> pages, CancellationToken token)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var documents = new RunningDocumentTable(services);
+        var snapshots = new Dictionary<string, ITextSnapshot?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in pages.Select(file => Path.GetFullPath(file.Path)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            token.ThrowIfCancellationRequested();
+            if (documents.FindDocument(path) is not { } data) continue;
+            if (data is IVsTextBufferProvider provider && provider.GetTextBuffer(out var lines) >= 0)
+                data = lines;
+            snapshots[path] = data is IVsTextBuffer buffer ? adapters.GetDataBuffer(buffer)?.CurrentSnapshot : null;
+        }
+        return snapshots;
     }
 
     public void Invoke(CancellationToken cancellationToken) =>
@@ -244,22 +252,31 @@ internal sealed class XamlNavigationAction : ISuggestedAction
                 return;
             }
 
-            VsShellUtilities.OpenDocument(request.Services, hit.Path, VSConstants.LOGVIEWID_Code,
-                out _, out _, out var frame, out var editor);
-            if (editor is null || request.Adapters.GetWpfTextView(editor) is not { } view) return;
-            var snapshot = view.TextSnapshot;
-            if (!hit.Matches(snapshot.GetText())) return;
-            ErrorHandler.ThrowOnFailure(frame.Show());
-            var span = new SnapshotSpan(snapshot, hit.Span.Start, hit.Span.Length);
-            view.Caret.MoveTo(span.Start);
-            view.Selection.Select(span, isReversed: false);
-            view.ViewScroller.EnsureSpanVisible(span);
+            ShowTarget(request.Services, request.Adapters, hit);
         }
         catch (Exception error) when (XamlEditorDiagnostics.IsRecoverable(error))
         {
             token.ThrowIfCancellationRequested();
             Trace.TraceWarning("Typed XAML could not open a navigation target: {0}", error.Message);
         }
+    }
+
+    internal static bool ShowTarget(IServiceProvider services, IVsEditorAdaptersFactoryService adapters,
+        XamlBindingNavigation.Target hit)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        VsShellUtilities.OpenDocument(services, hit.Path, VSConstants.LOGVIEWID_Code,
+            out _, out _, out var frame, out var editor);
+        if (editor is null || adapters.GetWpfTextView(editor) is not { } view) return false;
+        var snapshot = view.TextSnapshot;
+        if (!hit.Matches(snapshot.GetText())) return false;
+        ErrorHandler.ThrowOnFailure(frame.Show());
+        if (view.TextSnapshot != snapshot) return false;
+        var span = new SnapshotSpan(snapshot, hit.Span.Start, hit.Span.Length);
+        view.Caret.MoveTo(span.Start);
+        view.Selection.Select(span, isReversed: false);
+        view.ViewScroller.EnsureSpanVisible(span);
+        return true;
     }
 
     public bool TryGetTelemetryId(out Guid telemetryId)

@@ -188,6 +188,7 @@ internal sealed class WpfNativeDeferredLoad
             return new ResolvedPropertyAssignment("Binding", switchExpr, null, null, line, column);
         }
 
+        var beforeGuard = context.Diagnostics.Count;
         if (WpfExpressionBinding.TryReadCondition(value, out var code, requireShorthand: true))
         {
             if (scope.NativePathQuery is { SupportsEditor38: false }) return null;
@@ -197,7 +198,7 @@ internal sealed class WpfNativeDeferredLoad
                 ReportGuard(load.Directive);
                 return null;
             }
-            admitted.Add(load);
+            AdmitConditional(load, beforeGuard);
             return new ResolvedPropertyAssignment("Binding", guard, null, null, line, column);
         }
 
@@ -217,8 +218,85 @@ internal sealed class WpfNativeDeferredLoad
         // Navigate using the authored argument. The synthetic OneWay binding has different offsets.
         if (scope.NativePathQuery?.RecordPathProperty is { } record && property is not null)
             record(assignment with { Value = load.Directive.Value }, 0, 1, property);
-        admitted.Add(load);
+        AdmitConditional(load, beforeGuard);
         return new ResolvedPropertyAssignment("Binding", expression, null, null, line, column);
+    }
+
+    private void AdmitConditional(Load load, int beforeGuard)
+    {
+        admitted.Add(load);
+        // Mark only validated branches. A nested template owns its own lifetime.
+        if (context.Diagnostics.Count != beforeGuard || load.Directive.Name.LocalName is not ("When" or "Load")) return;
+        load.Template!.AddAnnotation(load);
+        load.ElseContainer?.AddAnnotation(load);
+    }
+
+    internal void CheckPendingEdit(XamlObjectNode node, XamlPropertyAssignment text, INamedTypeSymbol? owner,
+        BindingContext scope, WpfNativeMarkupRewriter markupRewriter)
+    {
+        if (admitted.Count == 0 || text is not { XmlNamespace.Length: 0, IsAttached: false, Condition: null } ||
+            owner is not { Name: "TextBox", ContainingAssembly.Name: "PresentationFramework" } ||
+            !markupRewriter.AttributeIndex.TryGetValue((text.Line, text.Column), out var matches) || matches.Length != 1 ||
+            matches[0].Parent is not { } editor || editor.Name != Wpf + "TextBox") return;
+
+        var readOnly = editor.Attribute("IsReadOnly") ?? editor.Attribute("TextBox.IsReadOnly") ??
+            editor.Attribute("TextBoxBase.IsReadOnly");
+        if (readOnly is not null && (!bool.TryParse(readOnly.Value, out var value) || value)) return;
+        if (editor.Attribute("Style") is not null ||
+            editor.Elements().Any(e => e.Name.LocalName.EndsWith(".IsReadOnly", StringComparison.Ordinal) ||
+                e.Name.LocalName.EndsWith(".Style", StringComparison.Ordinal))) return;
+
+        Load? branch = null;
+        foreach (var element in editor.AncestorsAndSelf())
+        {
+            if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && BlocksInput(a.Name.LocalName, a.Value)) ||
+                element.Elements().Any(p => p.Name.LocalName.Contains('.') && !p.HasElements &&
+                    BlocksInput(p.Name.LocalName, p.Value))) return;
+            if (branch is not null) continue;
+            if (element.Name == Wpf + "ControlTemplate")
+            {
+                branch = element.Parent?.Annotation<Load>();
+                if (branch is null) return;
+            }
+            if (element.Name.LocalName is "DataTemplate" or "HierarchicalDataTemplate" or "ResourceDictionary" or "Style" ||
+                element.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)) return;
+
+            bool BlocksInput(string member, string raw)
+            {
+                var dot = member.LastIndexOf('.');
+                var name = dot < 0 ? member : member.Substring(dot + 1);
+                return name switch
+                {
+                    "Visibility" => raw.Trim() is "Hidden" or "Collapsed",
+                    "IsEnabled" => bool.TryParse(raw, out var enabled) && !enabled,
+                    "Focusable" when element == editor => bool.TryParse(raw, out var focusable) && !focusable,
+                    "IsTextReadOnly" when member == "Form.IsTextReadOnly" => bool.TryParse(raw, out var locked) && locked,
+                    _ => false
+                };
+            }
+        }
+        if (branch is null) return;
+
+        // The ordinary compiler has already checked the target and source writer.
+        // TextBox.Text uses TwoWay and LostFocus when the options are Default.
+        if (!WpfCompiledBinding.IsDirectMarker(text.Value, scope, out var markup) ||
+            markup.NamedArguments.ContainsKey("Debounce")) return;
+        string? Option(string name, string? inherited) => markup.NamedArguments.TryGetValue(name, out var raw)
+            ? XamlQuotedValueSemantics.TrimAndUnquote(raw).Trim() : inherited;
+        if (Option("Mode", scope.NativeBindingDefaults.Mode) is not (null or "Default" or "TwoWay" or "OneWayToSource"))
+            return;
+        var trigger = Option("UpdateSourceTrigger", scope.NativeBindingDefaults.UpdateSourceTrigger);
+        if (trigger is not (null or "Default" or "LostFocus" or "Explicit")) return;
+        if (markupRewriter.TypedResources?.FindAuthoredImplicitStyle(node, owner) is not null) return;
+
+        var directive = branch.Directive.Name.LocalName == "When" ? "tx:If" : "tx:Load";
+        var issue = trigger == "Explicit"
+            ? "before the explicit source update. Commit the text first or use Visibility to preserve the editor."
+            : "before the text is committed on focus loss. Use UpdateSourceTrigger=PropertyChanged for immediate updates or Visibility to preserve the editor.";
+        var diagnostic = new DiagnosticInfo("TX0246", directive + " can remove this TextBox " + issue,
+            context.Document.FilePath, text.Line, text.Column, IsError: false);
+        context.Diagnostics.Add(diagnostic);
+        context.RecordAttributeValueSpan?.Invoke(diagnostic, text, new TextSpan(0, text.Value.Length));
     }
 
     private static bool HasConverter(string value) => new MarkupExpressionParser().TryParseMarkupExtension(value, out var markup) &&

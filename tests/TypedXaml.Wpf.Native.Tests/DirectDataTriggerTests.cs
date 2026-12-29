@@ -22,7 +22,7 @@ using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
 
-public sealed class DirectDataTriggerTests
+public sealed partial class DirectDataTriggerTests
 {
     private const string ModelSource = """
         using System;
@@ -343,6 +343,110 @@ public sealed class DirectDataTriggerTests
             Assert.Equal(FontWeights.Bold, label.FontWeight);
             Assert.Equal(Colors.Black, ((SolidColorBrush)label.Foreground).Color);
             Assert.Equal(reads + 1, (int)row.OverdueReads);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false, "deliver")]
+    [InlineData(true, false, "deliver")]
+    [InlineData(false, true, "deliver")]
+    [InlineData(true, true, "deliver")]
+    [InlineData(false, false, "abort")]
+    [InlineData(false, true, "abort")]
+    [InlineData(false, false, "throw")]
+    [InlineData(false, true, "throw")]
+    public void Trigger_recycling_uses_the_replacement_rows_first_pending_context(bool shared, bool profiled, string previous)
+    {
+        var fixture = DirectBindingTests.PrepareQueuedTargets(PrepareDirect(TemplateBody), true,
+            shared ? Core.Emission.WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol : "DEFAULT_QUEUE",
+            "DEBUG", profiled ? ProfileSymbol : "NO_PROFILE");
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic first = vm.Loans[0], second = vm.Loans[1];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = first, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", presenter);
+            var tag = new AsyncLocal<string?>();
+            DispatcherOperation? oldPost = null;
+            void Posted(object? sender, DispatcherHookEventArgs e)
+            {
+                if (view.Dispatcher.CheckAccess() || e.Operation.Priority != DispatcherPriority.Normal) return;
+                oldPost = e.Operation;
+                if (previous == "throw") throw new InvalidOperationException("Posted before failure");
+            }
+            view.Dispatcher.Hooks.OperationPosted += Posted;
+            try
+            {
+                void Publish() => Task.Run(() => { tag.Value = "old"; first.IsOverdue = true; }).GetAwaiter().GetResult();
+                if (previous == "throw")
+                    Assert.Equal("Posted before failure", Assert.Throws<InvalidOperationException>(Publish).Message);
+                else Publish();
+            }
+            finally { view.Dispatcher.Hooks.OperationPosted -= Posted; }
+            Assert.NotNull(oldPost);
+            presenter.DataContext = second;
+            string? observed = null;
+            second.OnNextOverdueRead = (Action)(() => observed = tag.Value);
+            Task.Run(() =>
+            {
+                tag.Value = "new";
+                second.IsOverdue = true;
+                tag.Value = "later";
+                second.IsOverdue = false;
+            }).GetAwaiter().GetResult();
+            if (previous == "abort") Assert.True(oldPost.Abort());
+            view.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("new", observed);
+            Assert.Equal(Colors.Black, ((SolidColorBrush)label.Foreground).Color);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Failed_dispatch_releases_other_trigger_reservations_even_during_retry(bool duringRetry)
+    {
+        var fixture = DirectBindingTests.PrepareQueuedTargets(PrepareDirect(TemplateBody), shared: false);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic first = vm.Loans[0], second = vm.Loans[2];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var a = new ContentPresenter { Content = first, ContentTemplate = template };
+            var b = new ContentPresenter { Content = second, ContentTemplate = template };
+            a.ApplyTemplate();
+            b.ApplyTemplate();
+            var label = (TextBlock)template.FindName("StatusText", b);
+            var dispatcher = view.Dispatcher;
+            int attempts = 0;
+            void Posted(object? sender, DispatcherHookEventArgs e)
+            {
+                if (dispatcher.CheckAccess() || e.Operation.Priority != DispatcherPriority.Normal) return;
+                attempts++;
+                e.Operation.Abort();
+                if (duringRetry && attempts == 1) return;
+                second.IsOverdue = true;
+                throw new InvalidOperationException("Failed post");
+            }
+            dispatcher.Hooks.OperationPosted += Posted;
+            try
+            {
+                void Publish() => Task.Run(() => { first.IsOverdue = true; }).GetAwaiter().GetResult();
+                if (duringRetry) Publish();
+                else Assert.Equal("Failed post", Assert.Throws<InvalidOperationException>(Publish).Message);
+            }
+            finally { dispatcher.Hooks.OperationPosted -= Posted; }
+            Assert.Equal(duringRetry ? 2 : 1, attempts);
+            Assert.Equal(Colors.Black, ((SolidColorBrush)label.Foreground).Color);
+            Task.Run(() => { second.IsOverdue = true; }).GetAwaiter().GetResult();
+            dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(Colors.Purple, ((SolidColorBrush)label.Foreground).Color);
+            GC.KeepAlive(a);
+            GC.KeepAlive(b);
         });
     }
 

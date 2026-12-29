@@ -32,6 +32,28 @@ public sealed class Column : System.Windows.Controls.DataGridTextColumn
         set => SetValue(FilterProperty, value);
     }
 
+    /// <summary>Identifies the inclusive lower bound for a numeric or DateOnly column.</summary>
+    public static readonly System.Windows.DependencyProperty FilterMinProperty =
+        System.Windows.DependencyProperty.Register(nameof(FilterMin), typeof(object), typeof(Column));
+
+    /// <summary>Bind the minimum on the grid view model. A null bound leaves the range open.</summary>
+    public object? FilterMin
+    {
+        get => GetValue(FilterMinProperty);
+        set => SetValue(FilterMinProperty, value);
+    }
+
+    /// <summary>Identifies the inclusive upper bound for a numeric or DateOnly column.</summary>
+    public static readonly System.Windows.DependencyProperty FilterMaxProperty =
+        System.Windows.DependencyProperty.Register(nameof(FilterMax), typeof(object), typeof(Column));
+
+    /// <summary>Bind the maximum on the grid view model. A null bound leaves the range open.</summary>
+    public object? FilterMax
+    {
+        get => GetValue(FilterMaxProperty);
+        set => SetValue(FilterMaxProperty, value);
+    }
+
     /// <summary>Override the binding used when copying cells from this column to the clipboard. Lookup and Format columns copy displayed or formatted text automatically.</summary>
     public static readonly System.Windows.DependencyProperty ClipboardContentBindingProperty =
         System.Windows.DependencyProperty.Register(nameof(ClipboardContentBinding), typeof(System.Windows.Data.BindingBase), typeof(Column));

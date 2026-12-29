@@ -43,6 +43,8 @@ try {
         $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
         [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
     }
+    $sourceText = [IO.File]::ReadAllText("$source/ProbeView.xaml").Replace("`r`n", "`n").Replace("`r", "`n")
+    $sourceHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($sourceText))).ToLowerInvariant()
     $cases = @(
         @{ Label = 'enabled'; Config = 'Debug'; Flags = @('-p:TypedXamlBindingProfiler=true'); Report = 'bindings.json' }
         @{ Label = 'queued'; Config = 'Debug'; Flags = @('-p:TypedXamlBindingProfiler=true', '-p:TypedXamlSharedDispatcherQueue=true'); Report = 'queued.json' }
@@ -71,6 +73,16 @@ try {
         }
         & dotnet $app $mode "$run/$($case.Report)"
         if ($LASTEXITCODE) { throw "$($case.Label) runtime profiler checks failed." }
+        if ($case.Report) {
+            $capture = Get-Content -LiteralPath "$run/$($case.Report)" -Raw | ConvertFrom-Json
+            if (!$capture.bindings -or @($capture.bindings | Where-Object { $_.documentHash -cne $sourceHash }).Count) {
+                throw "$($case.Label) profile does not match the authored XAML."
+            }
+            if ($case.Label -eq 'enabled') { $baseline = $capture.bindings.siteId }
+            elseif (Compare-Object $baseline $capture.bindings.siteId) {
+                throw 'Enabling the shared queue changed the identity of a binding.'
+            }
+        }
     }
     [pscustomobject]@{
         Passed = $true; PackageVersion = $verified.PackageVersion; PackageSHA256 = $verified.PackageSHA256

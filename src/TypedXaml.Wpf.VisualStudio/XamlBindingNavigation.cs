@@ -41,23 +41,25 @@ internal static class XamlBindingNavigation
         }
     }
 
-    private static async Task<Target?> DeclarationAsync(Project project, IPropertySymbol property, CancellationToken token)
+    private static async Task<Target?> DeclarationAsync(Project project, ISymbol symbol, CancellationToken token)
     {
-        if (property.Locations.Length != 1 ||
-            property.Locations[0] is not { SourceTree: { } tree } location ||
+        if (symbol.Locations.Length != 1 ||
+            symbol.Locations[0] is not { SourceTree: { } tree } location ||
             project.Solution.GetDocument(tree)?.FilePath is not { } sourcePath || !Path.IsPathRooted(sourcePath)) return null;
 
         return new Target(Path.GetFullPath(sourcePath), await tree.GetTextAsync(token).ConfigureAwait(false),
-            location.SourceSpan, property.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat));
+            location.SourceSpan, symbol.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat));
     }
 
     // Hover and Go to Definition resolve all references in a page regardless of the caret.
     // Keep only one page per live compilation. Read fresh options before each lookup since
     // project default configuration can change independently of the Roslyn snapshot.
     internal sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
-        bool deferredImages, bool editor36, bool grid37, bool editor37, bool editor38, bool directBindings, bool report, bool twoWay,
+        bool deferredImages, bool editor36, bool grid37, bool editor37, bool editor38, bool grid39, bool editor39,
+        bool directBindings, bool report, bool twoWay,
         ImmutableArray<WpfBindingPropertyReference> references,
-        ImmutableArray<WpfBindingExplanation> explanations, ImmutableArray<WpfLocalizationReference> localizations)
+        ImmutableArray<WpfBindingExplanation> explanations, ImmutableArray<WpfLocalizationReference> localizations,
+        ImmutableArray<WpfFormHandlerReference> handlers)
     {
         internal XamlFileInput Input { get; } = input;
         internal GeneratorOptions Options { get; } = options;
@@ -68,12 +70,15 @@ internal static class XamlBindingNavigation
         internal bool Grid37 { get; } = grid37;
         internal bool Editor37 { get; } = editor37;
         internal bool Editor38 { get; } = editor38;
+        internal bool Grid39 { get; } = grid39;
+        internal bool Editor39 { get; } = editor39;
         internal bool DirectBindings { get; } = directBindings;
         internal bool Report { get; } = report;
         internal bool TwoWay { get; } = twoWay;
         internal ImmutableArray<WpfBindingExplanation> Explanations { get; } = explanations;
         internal ImmutableArray<WpfBindingPropertyReference> References { get; } = references;
         internal ImmutableArray<WpfLocalizationReference> Localizations { get; } = localizations;
+        internal ImmutableArray<WpfFormHandlerReference> Handlers { get; } = handlers;
     }
 
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Page?>> PagesByCompilation = new();
@@ -93,6 +98,8 @@ internal static class XamlBindingNavigation
         var grid37 = XamlFormProperties.SupportsGrid37(project);
         var editor37 = XamlBindingQuickFixProvider.SupportsEditor37(project);
         var editor38 = XamlBindingQuickFixProvider.SupportsEditor38(project);
+        var grid39 = XamlFormProperties.SupportsGrid39(project);
+        var editor39 = XamlBindingQuickFixProvider.SupportsEditor39(project);
         var global = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
         var directBindings = includeExplanations && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindings");
         var report = directBindings && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindingsReport");
@@ -102,21 +109,24 @@ internal static class XamlBindingNavigation
         if (page is not null && page.Input == input && page.Options == options &&
             page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties &&
             page.DeferredImages == deferredImages && page.Editor36 == editor36 && page.Grid37 == grid37 &&
-            page.Editor37 == editor37 && page.Editor38 == editor38 &&
+            page.Editor37 == editor37 && page.Editor38 == editor38 && page.Grid39 == grid39 && page.Editor39 == editor39 &&
             (!includeExplanations || (page.DirectBindings == directBindings && page.Report == report && page.TwoWay == twoWay)))
             return page;
 
         var explanations = directBindings ? ImmutableArray.CreateBuilder<WpfBindingExplanation>() : null;
         var localizations = editor36 ? ImmutableArray.CreateBuilder<WpfLocalizationReference>() : null;
+        var handlers = editor39 ? ImmutableArray.CreateBuilder<WpfFormHandlerReference>(0) : null;
         var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token,
             directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties,
             includeDeferredImages: deferredImages, explanations: explanations, directTwoWayBindings: twoWay,
             localizations: localizations, supportsEditor36: editor36, supportsGrid37: grid37, supportsEditor37: editor37,
-            supportsEditor38: editor38);
+            supportsEditor38: editor38, supportsGrid39: grid39, supportsEditor39: editor39, handlers: handlers);
         token.ThrowIfCancellationRequested();
-        var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, editor36, grid37, editor37, editor38, directBindings,
-            report, twoWay, references, explanations?.ToImmutable() ?? ImmutableArray<WpfBindingExplanation>.Empty,
-            localizations?.ToImmutable() ?? ImmutableArray<WpfLocalizationReference>.Empty);
+        var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, editor36, grid37,
+            editor37, editor38, grid39, editor39, directBindings, report, twoWay, references,
+            explanations?.ToImmutable() ?? ImmutableArray<WpfBindingExplanation>.Empty,
+            localizations?.ToImmutable() ?? ImmutableArray<WpfLocalizationReference>.Empty,
+            handlers?.ToImmutable() ?? ImmutableArray<WpfFormHandlerReference>.Empty);
         Interlocked.CompareExchange(ref slot.Value, current, page);
         return current;
     }
@@ -141,10 +151,16 @@ internal static class XamlBindingNavigation
                 declaration = await DeclarationAsync(project, hits[0].Property, token).ConfigureAwait(false);
             else if (hits.Length == 0)
             {
-                var locHits = page.Localizations.Where(loc => loc.KeySpan.Contains(selection)).Take(2).ToArray();
-                declaration = locHits.Length == 1
-                    ? await DeclarationAsync(project, locHits[0].Property, token).ConfigureAwait(false)
-                    : XamlTemplateEditor.Definition(project, current.Input, current.Compilation, current.Options, selection, token);
+                var handler = page.Handlers.FirstOrDefault(h => h.MethodSpan.Contains(selection));
+                if (handler.Method is not null)
+                    declaration = await DeclarationAsync(project, handler.Method, token).ConfigureAwait(false);
+                else
+                {
+                    var locHits = page.Localizations.Where(loc => loc.KeySpan.Contains(selection)).Take(2).ToArray();
+                    declaration = locHits.Length == 1
+                        ? await DeclarationAsync(project, locHits[0].Property, token).ConfigureAwait(false)
+                        : XamlTemplateEditor.Definition(project, current.Input, current.Compilation, current.Options, selection, token);
+                }
             }
             else
                 declaration = null;

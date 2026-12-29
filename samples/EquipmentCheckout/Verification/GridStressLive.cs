@@ -19,6 +19,29 @@ internal static partial class GridStress
         int count = Setting("CHECKOUT_GRID_ROWS", 250_000, 1_024, 1_000_000);
         int seed = Setting("CHECKOUT_STRESS_SEED", 72931, 0, int.MaxValue);
         var variant = Environment.GetEnvironmentVariable("CHECKOUT_GRID_VARIANT") ?? "both";
+#if CHECKOUT_CONTROLS_38
+        if (variant == "save-switch")
+        {
+            await MeasureSaveAndSwitchAsync(count, Setting("CHECKOUT_GRID_STEPS", 32, 1, 512));
+            return;
+        }
+#endif
+#if CHECKOUT_VERIFY_GRID39
+        if (variant == "find")
+        {
+            var run = new WorkflowRun(count, Setting("CHECKOUT_GRID_STEPS", 16, 1, 512), seed, false);
+            await run.FindAsync();
+            return;
+        }
+#endif
+#if CHECKOUT_VERIFY_GRID38
+        if (variant == "header-typing")
+        {
+            var run = new WorkflowRun(count, Setting("CHECKOUT_GRID_STEPS", 16, 1, 512), seed, false);
+            run.TypeInHeader();
+            return;
+        }
+#endif
 #if CHECKOUT_VERIFY_GRID37
         if (variant is "workflow" or "workflow-stock")
         {
@@ -79,7 +102,7 @@ internal static partial class GridStress
             return;
         }
 #endif
-        Require(variant is "stock" or "compiled" or "both", "Use stock, native, compiled, both, light, enum, enum-stock, lookup, lookup-stock or (with 3.6+ direct bindings) live-columns for CHECKOUT_GRID_VARIANT.");
+        Require(variant is "stock" or "compiled" or "both", "Unsupported CHECKOUT_GRID_VARIANT for this build. See the grid workloads in samples/EquipmentCheckout/README.md and check the package version and Controls settings.");
         if (variant != "compiled") await MeasureLiveAsync(new GridStressStock(), count, steps, seed);
         if (variant != "stock") await MeasureLiveAsync(new GridStressTyped(), count, steps, seed);
 

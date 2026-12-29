@@ -153,12 +153,12 @@ Pre-release Native builds passed the following checks on Windows x64.
 the verified package. Add `-Toolkit` to check the [MVVM Toolkit quickstart](Quickstart.md) instead.
 Pass `-SdkVersion` to test a specific .NET 10 or 11 SDK.
 
-To test an upgrade from 3.7.0 and a rollback without cleaning, first
+To test an upgrade from 3.8.0 and a rollback without cleaning, first
 [verify the local package](../eng/Test-Native.ps1). Use a fresh
 output directory. The first restore needs access to NuGet.org.
 
 ~~~powershell
-./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.7.0 -OutputRoot (Join-Path $run 'upgrade')
+./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.8.0 -OutputRoot (Join-Path $run 'upgrade')
 ~~~
 
 To compare two locally verified builds, point `-BaselineVerificationRoot`
@@ -302,6 +302,39 @@ design model updates. Use standard WPF styles and templates for preview.
 The [Checkout theme tests](../samples/EquipmentCheckout/README.md) cover the
 compiled behavior separately.
 
+### See why a build regenerated pages
+
+In 3.9, run `dotnet build -p:TypedXamlBuildProfile=true` to add one line
+at minimal verbosity for each successful Native preparation. The setting
+is off by default. You can switch it on for an existing incremental build
+without changing the preparation cache, worker identity or generated files.
+
+```text
+Typed XAML build | cache miss (XAML changed SelectedView.xaml) | 2 pages, 1 reused, 1 regenerated | worker started (first request) | 2821 ms (inputs 47, cache 9, compiler 2720, other 45)
+```
+
+In this build of the package smoke test, an edit invalidated the publication.
+The compiler started a new worker and reused the other prepared page.
+A cache hit skips the compiler completely. The count covers pages selected
+for preparation. With `TypedXamlValidateResourceKeys=true`, the compiler can
+still validate ordinary resource dictionaries when the count is zero.
+
+- For a page edit, the message lists up to three edited XAML file names.
+  A binding context change or previous warnings can force unchanged pages
+  through validation again. Regenerated pages can produce identical output.
+- `shared inputs changed` groups C# sources, references, generator inputs,
+  configuration and page membership or metadata. These share one fingerprint.
+  `no valid publication` covers a first build and damaged or missing outputs.
+- A worker identity change can come from the project, compiler, generator
+  scope or environment. The profile omits paths, environment values and
+  XAML contents. The worker policy and retirement limits are described below.
+
+All times are elapsed milliseconds inside the preparation task. Inputs
+include scanning and hashing. Cache time includes validating the previous
+publication. Compiler time includes process startup when needed. Other time
+includes creating the request and publishing outputs. The timings exclude
+the subsequent WPF and C# compilation steps.
+
 ### Optional compiler process reuse
 
 Leave `TypedXamlReuseCompilerProcess` unset for automatic reuse on local
@@ -311,20 +344,25 @@ it. The previous successful build must have seen one of these configurations.
 
 - No peer generator candidates, including projects already configured to skip
   all peer generators.
+- A .NET 10 or 11 SDK build using only the packaged Typed XAML generators
+  or supported .NET 8–11 generators for JSON, regular expressions, COM,
+  JavaScript and library interop, logging, options validation or Windows Forms
+  application configuration. Bindings can use generated properties.
 - CommunityToolkit.Mvvm 8.4.2 with only the packaged Typed XAML generators
-  and supported .NET 8–11 SDK generators alongside it. The compiler checks
-  the actual C# generators it discovers. Analyzer-only packages such as EF
-  Core analyzers do not disqualify the project.
+  and supported .NET 8–11 SDK generators alongside it.
 
+The compiler checks the actual C# generators it discovers. Analyzer-only
+packages such as EF Core analyzers do not disqualify the project.
 Other Toolkit versions or an unrecognized generator use a fresh process.
 Keep generators enabled when bindings use generated properties or commands.
 Each request loads generators again and runs them against the current inputs.
-For Toolkit builds, the shared input hash covers analyzer binaries and DLLs
+For SDK and Toolkit workers, the shared input hash covers analyzer binaries and DLLs
 in their dependency search directories, even if a replacement keeps its
 length and timestamp. If a generator changes between fingerprinting and
 discovery, rebuild after the file finishes updating. The compiler rejects the
-stale request with `TX0306`. A C# edit, reference or generator configuration change
-forces fresh preparation. CI builds with `ContinuousIntegrationBuild=true`
+stale request with `TX0306`. A C# edit or a change to the SDK, target framework,
+references, analyzer configuration or Hot Reload setting forces fresh preparation.
+CI builds with `ContinuousIntegrationBuild=true`
 or `CI=true` skip automatic reuse.
 
 Set `TypedXamlReuseCompilerProcess` to `false` to force fresh processes.
@@ -337,10 +375,13 @@ unrecognized generators. Use this only if your generators tolerate process reuse
 </PropertyGroup>
 ```
 
-Automatic Toolkit, automatic peer-free and explicit workers use separate
+Automatic SDK, Toolkit, peer-free and explicit workers use separate
 processes. Run `eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $verified -OutputRoot $fresh`
 with a local `Test-Native.ps1` result and a new output directory to verify
 worker identity, generated members, diagnostics and fallback behavior.
+Add `-SdkOnly -SdkMajor 10` or `-SdkOnly -SdkMajor 11` to check a view that
+binds to an SDK-generated JSON contract. The fixture also changes analyzer
+configuration and toggles Hot Reload while leaving the XAML untouched.
 Add `-IncludeWindowsForms` to test the SDK's Windows Forms application
 configuration generator in a WPF project. The script changes
 `ApplicationVisualStyles` and checks that a reused worker produces the
@@ -797,6 +838,11 @@ picker and the **Add missing enum cases** action for `TX0245`. The receipt
 records `ModelPickerPassed` and `EnumCasesPassed` separately. Both edits
 must undo in one step and leave the original files on disk untouched.
 
+On Visual Studio 2026 with the 3.9 compiler and extension, `-IncludeNavigation`
+also opens a version 2 binding capture. The observer checks that a stale
+editor buffer prevents navigation, then verifies the exact XAML location in
+the matching buffer. The receipt records `ProfileNavigationPassed`.
+
 Add `-IncludeOrdinaryBindingQuickAction` to check the stock binding typo repair.
 The probe uses the editor's Quick Actions service, applies the VSIX action,
 and verifies that only the misspelled path member changed. It checks diagnostics
@@ -818,8 +864,9 @@ so a capture failure still leaves usable diagnostics.
 
 To run the editor and Designer checks manually, select **Windows CI** and
 choose `both` for `live-editor`. Visual Studio 2022 and 2026 test the same
-package and VSIX on separate runners. Each job uploads its results and
-captures. Choose `2026` to test just that version. The default, `skip`,
+package and VSIX on separate runners. Each live check can start as soon
+as both archives pass verification. The migration check runs independently.
+Each job uploads its results and captures. Choose `2026` to test just that version. The default, `skip`,
 leaves the IDE closed.
 
 For earlier IDEs, choose `2022` for the installed Visual Studio 2022
@@ -989,9 +1036,12 @@ worker-enabled package and a fresh output directory.
 
 Use `-AutomaticCompilerReuse` in place of `-CompilerReuse` to compare the
 default setting against explicit `false` in a fixture with peer generators
-disabled. Run this comparison outside CI.
+disabled. For the 3.9 SDK case, use `-AutomaticSdkCompilerReuse` instead.
+Each view reads `Contract.Loan.Type.FullName` through a member supplied by
+the SDK's JSON generator. Both runs keep generators enabled. Run automatic
+reuse comparisons outside CI.
 
-Either mode uses one MSBuild host and submits separate incremental WPF builds
+Each mode uses one MSBuild host and submits separate incremental WPF builds
 with shared C# compilation disabled by default. Add `-SharedCSharp` to
 request Roslyn's compiler server for both legs. This does not change the
 Typed XAML worker setting. A request can fall back to standalone compilation.
@@ -1012,6 +1062,44 @@ for each page version. With peer generators disabled in both cases, median
 Native preparation fell from 894 ms with explicit `false` to 145 ms with
 automatic reuse. Median build time went from 4.06 s to 3.47 s. These numbers
 do not apply to separate CLI invocations or builds that run peer generators.
+
+With the SDK JSON generator enabled, a local 3.9.0 package produced the
+following medians for a single changed page in 200 views. Run the command
+below for each SDK with a separate output directory.
+
+```powershell
+./eng/Measure-WpfBuild.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run "sdk10") -AutomaticSdkCompilerReuse -SharedCSharp -ViewCounts 200 -Repetitions 6 -SdkVersion 10.0.405
+```
+
+| SDK | Fresh preparation | Automatic preparation | Fresh build | Automatic build |
+| --- | ---: | ---: | ---: | ---: |
+| 10.0.405 | 1,275 ms | 493 ms | 2.48 s | 1.74 s |
+| 11.0.101 | 1,146 ms | 531 ms | 2.34 s | 1.80 s |
+
+Both sides used the same 3.9 compiler and requested shared C# compilation.
+The fresh side set `TypedXamlReuseCompilerProcess=false`. Automatic reuse
+reduced preparation time in all six pairs per SDK. Total build time fell
+in six pairs on SDK 10 and five on SDK 11. In the remaining SDK 11 pair,
+the C# tasks took 2.68 s with reuse and 0.56 s with fresh preparation.
+These results cover edits in one MSBuild process.
+
+In a separate SDK 10.0.405 comparison, both packages used their default
+reuse settings. The same 200 views referenced the generated JSON context.
+We alternated the published 3.8.0 package and local 3.9.0 package over
+six pairs of MSBuild hosts, requested shared C# compilation and took the
+median of each host's medians.
+
+| Build in an existing host | 3.8 preparation | 3.9 preparation | 3.8 elapsed | 3.9 elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Edit one XAML page | 1,356 ms | 578 ms | 2.74 s | 2.11 s |
+| No changes | 33 ms | 41 ms | 318 ms | 320 ms |
+
+Each editing host alternated two versions of one page, warming up twice
+before four timed builds. All six pairs favored 3.9 for edits. Separate
+hosts ran four warmups and 16 unchanged builds each. No unchanged build
+ran C# compilation or rewrote the assembly or XAML publication. Preparation
+now checks generator and dependency contents even when file sizes and
+timestamps match. The unchanged-build test did not time hashing separately.
 
 In the 1.8 compiler, XAML parsing and root type resolution
 can overlap generator discovery on multicore systems. All generators still
@@ -1374,27 +1462,28 @@ The library, CLI and controls have separate publish jobs. If one fails, choose *
 
 For a hosted dry run, set `$candidateBranch` to a pushed branch or tag.
 Run both workflows on the same commit. The publication workflow checks
-its own eight jobs. It does not wait for the separate live editor run.
+its own nine jobs. Confirm the separate live editor run before tagging.
 
 ```powershell
 gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f publish=false -f publish-vsix=false -f include-controls=true
 gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f full-matrix=true -f live-editor=both
 ```
 
-Before tagging 3.8, check that the dry run and Windows CI both passed on
+Before tagging 3.9, check that the dry run and Windows CI both passed on
 the exact release commit. Confirm both Visual Studio 2022 and 2026 passed
 the migration preview. The 2026 job also checks Cancel, Apply and one Undo,
-the model picker and the **Add missing enum cases** action.
+the model picker, the **Add missing enum cases** action and navigation from
+a binding capture to its XAML source.
 The dry run builds the selected commit and its pinned compiler with Git line
 endings and produces the package and symbols for review.
 
-For 3.8.0, rehearse the stable version on the integrated commit with
+For 3.9.0, rehearse the stable version on the integrated commit with
 `publish=false`, `publish-vsix=false` and `include-controls=true`. Once the
-core package passes verification, tooling, samples, installed consumers,
-desktop checks, compatibility, reproduction and ARM64 can run in parallel.
-Publication requires success from all eight jobs, including the core build.
+core package passes verification, migration, VSIX, samples, installed
+consumers, desktop checks, compatibility, reproduction and ARM64 can run in
+parallel. Publication requires success from all nine jobs, including the core build.
 The compatibility job checks the exact package hash,
-upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0, 3.5.0, 3.6.0 and 3.7.0 and rolls back
+upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0, 3.5.0, 3.6.0, 3.7.0 and 3.8.0 and rolls back
 each time without clearing `bin` or `obj`. It also checks 34 consecutive
 Toolkit edits across compiler retirement. These checks block publication.
 A publishing run checks all selected NuGet IDs for conflicting contents
@@ -1424,11 +1513,11 @@ the `typed-xaml-arm64-<attempt>` artifact.
 The release workflow also installs the matching migration tool, builds and runs
 a migrated WPF project against the verified archive, and runs the same project
 again after ejection on the .NET 10 SDK. It checks that the ejected app builds
-without the package and starts with the expected binding behavior. The Windows
-job also builds the Quick Actions VSIX, checks its manifest version against the
-verified package, and runs the headless workspace and design-time MSBuild checks.
-Download the tool package and development VSIX from
-the workflow's `typed-xaml-wpf-tooling-<attempt>` artifact. See [migration and ejection](Migration.md).
+without the package and starts with the expected binding behavior. A separate
+job builds the Quick Actions VSIX, checks its manifest version against the
+verified package and runs the headless workspace and design-time MSBuild checks.
+Download the tool from `typed-xaml-wpf-tooling-<attempt>` and the development
+extension from `typed-xaml-wpf-vsix-<attempt>`. See [migration and ejection](Migration.md).
 
 Use a tag matching `Directory.Build.props` on `main` for stable versions.
 Prerelease tags may also point to a commit on `v3`. Set `$releaseTag` to

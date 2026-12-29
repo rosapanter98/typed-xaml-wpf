@@ -67,7 +67,9 @@ internal static class WpfTypedXamlSyntaxCompletion
         bool namespaceOnly,
         int caret,
         CancellationToken cancellationToken,
-        bool supportsEditor38 = true)
+        bool supportsEditor38 = true,
+        bool supportsGrid39 = true,
+        bool supportsEditor39 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var text = input.Text;
@@ -89,12 +91,23 @@ internal static class WpfTypedXamlSyntaxCompletion
             var colon = text.IndexOf(':', currentTag.NameStart, currentTag.NameEnd - currentTag.NameStart);
             if (colon <= currentTag.NameStart || caret <= colon || currentTag.LocalName.Contains(":")) return null;
             var xmlPrefix = text.Substring(currentTag.NameStart, colon - currentTag.NameStart);
-            if (!IsTypedPrefix(xmlPrefix)) return null;
-
             var localStart = colon + 1;
             var localEnd = currentTag.NameEnd;
             var filter = text.Substring(localStart, caret - localStart);
             var parent = stack.Count > 0 ? stack[stack.Count - 1] : null;
+            if (!IsTypedPrefix(xmlPrefix))
+            {
+                if (!supportsEditor39 || parent is not { IsWpf: true } ||
+                    !parent.LocalName.EndsWith(".Command", StringComparison.Ordinal) ||
+                    !"GuardedCommand".StartsWith(filter, StringComparison.OrdinalIgnoreCase) ||
+                    !HasGuardedCommand(xmlPrefix, namespaces, compilation)) return null;
+                var owner = parent.LocalName.Substring(0, parent.LocalName.Length - ".Command".Length);
+                return WpfKnownTypeResolver.TryResolveControl("System.Windows.Controls", owner, compilation, out var control) &&
+                    control is not null && TypeMemberFinder.FindProperty(control, "Command") is { SetMethod.DeclaredAccessibility: Accessibility.Public } command &&
+                    SymbolEqualityComparer.Default.Equals(command.Type, compilation.GetTypeByMetadataName("System.Windows.Input.ICommand"))
+                    ? new WpfBindingMemberCompletion(TextSpan.FromBounds(localStart, localEnd), ImmutableArray.Create("GuardedCommand"))
+                    : null;
+            }
             var candidates = GetElementCandidates(parent, stack.Count >= 2 ? stack[stack.Count - 2] : null, namespaceOnly);
             var matches = candidates
                 .Where(name => name.StartsWith(filter, StringComparison.OrdinalIgnoreCase))
@@ -109,6 +122,21 @@ internal static class WpfTypedXamlSyntaxCompletion
             return null;
 
         var attrFilter = text.Substring(localAttrStart, caret - localAttrStart);
+        // GridPaste is an optional Controls attachment. Leave other WPF members to the XAML editor.
+        const string paste = "GridPaste.";
+        if (supportsGrid39 && attrPrefix is not null && attrFilter.StartsWith(paste, StringComparison.Ordinal) &&
+            "GridPaste.FillDown".StartsWith(attrFilter, StringComparison.OrdinalIgnoreCase))
+        {
+            bool Controls(string? prefix) => prefix is not null && namespaces.TryGetValue(prefix, out var ns) &&
+                ns == WpfNativeImplicitProperties.ControlsNamespace;
+            if (!Controls(attrPrefix) || currentTag.LocalName != "DataGrid" ||
+                !namespaces.TryGetValue(currentTag.Prefix ?? "", out var host) || host != WpfXmlNamespaces.Presentation ||
+                !currentTag.Attributes.Any(a => a.LocalName == "GridPaste.Handler" && Controls(a.Prefix)) ||
+                currentTag.Attributes.Any(a => a.LocalName == "GridPaste.FillDown" && Controls(a.Prefix) &&
+                    (caret < a.NameStart || caret > a.NameEnd)) || !SupportsFillDown(compilation)) return null;
+            return new WpfBindingMemberCompletion(TextSpan.FromBounds(localAttrStart + paste.Length, localAttrEnd),
+                ImmutableArray.Create("FillDown"));
+        }
         var existingAttrs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var attr in currentTag.Attributes)
         {
@@ -157,6 +185,20 @@ internal static class WpfTypedXamlSyntaxCompletion
         return attrMatches.IsEmpty ? null : new WpfBindingMemberCompletion(TextSpan.FromBounds(localAttrStart, localAttrEnd), attrMatches);
     }
 
+    private static bool HasGuardedCommand(string? prefix, IReadOnlyDictionary<string, string> namespaces, Compilation compilation) =>
+        prefix is not null && namespaces.TryGetValue(prefix, out var ns) && ns == WpfNativeImplicitProperties.ControlsNamespace &&
+        compilation.GetTypeByMetadataName("TypedXaml.Wpf.Controls.GuardedCommand")?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
+
+    // The project may have upgraded the compiler before the Controls package.
+    internal static bool SupportsFillDown(Compilation compilation) =>
+        compilation.GetTypeByMetadataName("TypedXaml.Wpf.Controls.GridPaste") is
+            { ContainingAssembly.Name: "TypedXaml.Wpf.Controls" } paste &&
+        paste.GetMembers("SetFillDown").OfType<IMethodSymbol>().Any(method =>
+            method.IsStatic && method.DeclaredAccessibility == Accessibility.Public && method.Parameters.Length == 2 &&
+            method.Parameters[1].Type.SpecialType == SpecialType.System_Boolean &&
+            SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type,
+                compilation.GetTypeByMetadataName("System.Windows.Controls.DataGrid")));
+
     // Avoid walking the entire XAML buffer for ordinary property-name completion.
     internal static bool MayBeSyntaxCompletion(string text, int caret)
     {
@@ -180,7 +222,8 @@ internal static class WpfTypedXamlSyntaxCompletion
         GeneratorOptions options,
         int position,
         CancellationToken cancellationToken,
-        bool supportsEditor38 = true)
+        bool supportsEditor38 = true,
+        bool supportsEditor39 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var text = input.Text;
@@ -207,6 +250,12 @@ internal static class WpfTypedXamlSyntaxCompletion
         {
             parent = stack.Count >= 2 ? stack[stack.Count - 2] : null;
         }
+
+        if (supportsEditor39 && currentTag.LocalName == "GuardedCommand" &&
+            position >= currentTag.NameStart && position < currentTag.NameEnd &&
+            HasGuardedCommand(currentTag.Prefix, namespaces, compilation))
+            return (TextSpan.FromBounds(currentTag.NameStart, currentTag.NameEnd),
+                currentTag.Prefix + ":GuardedCommand" + Environment.NewLine + DescribeMember("GuardedCommand"));
 
         // Hovering element tag name: <tx:Match>, <tx:Case>, <tx:Default>, <tx:When> (inside tx:Match), <tx:Match.Cases>
         if (position >= currentTag.NameStart && position < currentTag.NameEnd && IsTypedPrefix(currentTag.Prefix))
@@ -296,7 +345,7 @@ internal static class WpfTypedXamlSyntaxCompletion
 
         // Element name right after '<' or '</'
         if (start == 0 || (start == 1 && tagText[0] == '/'))
-            return colon > 0 && local is "Match" or "Match.Cases" or "Switch" or "When" or "Case" or "Default";
+            return colon > 0 && local is "Match" or "Match.Cases" or "Switch" or "When" or "Case" or "Default" or "GuardedCommand";
 
         // Attribute name followed by '='
         if (!char.IsWhiteSpace(tagText[start - 1])) return false;
@@ -319,6 +368,8 @@ internal static class WpfTypedXamlSyntaxCompletion
 
     internal static string? DescribeMember(string name) => name switch
     {
+        "FillDown" => "Enable Ctrl+D with GridPaste.Handler. Select a rectangle of at least two rows to fill the rows below with the top row's typed values in one operation.",
+        "GuardedCommand" => "Ask Form.TryLeaveAsync before running Command. Bind Form by ElementName and set ConfirmDiscard on the form to prompt for unsaved changes. Command receives the original CommandParameter.",
         "Match" => "Dispatches on the runtime type of Value across tx:When branches and an optional tx:Default fallback.",
         "Match.Cases" => "Selects a ContentTemplate on a ContentControl using predicate tx:Case branches and an optional tx:Default fallback.",
         "When" => "Branch matching a runtime type inside tx:Match (or a trigger state inside tx:Style / tx:Template).",

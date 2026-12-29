@@ -68,6 +68,25 @@ internal sealed class CheckoutAllocationPaste : ObservableObject
         if (!GridPaste.TryPaste(grid, "2147483647\t2147483647\n1\t2") || commits != 2 ||
             book.Current is not { Requested: 2147483648L, Available: 2147483649L })
             throw new InvalidOperationException("Valid allocation rows must have readable totals even when their sum exceeds Int32.");
+#if CHECKOUT_CONTROLS_39
+        var beforeFill = book.Current;
+        grid.SelectionUnit = DataGridSelectionUnit.Cell;
+        grid.CurrentCell = new DataGridCellInfo(beforeFill.Rows[0], grid.Columns[0]);
+        grid.SelectedCells.Clear();
+        foreach (var row in beforeFill.Rows)
+            grid.SelectedCells.Add(new DataGridCellInfo(row, grid.Columns[0]));
+        if (GridPaste.TryFillDown(grid) || commits != 2 || !ReferenceEquals(book.Current, beforeFill) ||
+            beforeFill.Rows[1] is not { Requested: 1, Available: 2 } ||
+            GridPaste.GetError(grid) is not { RowIndex: 1, DisplayIndex: 0, Message: AllocationRule.Excess })
+            throw new InvalidOperationException("Filling only Requested must respect Available on the destination.");
+        foreach (var row in beforeFill.Rows)
+            grid.SelectedCells.Add(new DataGridCellInfo(row, grid.Columns[1]));
+        if (!GridPaste.TryFillDown(grid) || commits != 3 || GridPaste.GetError(grid) is not null ||
+            book.Current is not { Requested: 4294967294L, Available: 4294967294L } ||
+            !ReferenceEquals(book.Current.Rows[0], beforeFill.Rows[0]) || !ReferenceEquals(grid.ItemsSource, book.Current.Rows))
+            throw new InvalidOperationException("Filling both columns must publish once and leave the source row untouched.");
+        Console.WriteLine($"{grid.GetType().Name} rejected an invalid fill, then filled both columns in one transaction.");
+#endif
     }
 }
 #endif

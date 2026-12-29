@@ -23,11 +23,23 @@ public sealed partial class DirectBindingTests
             public event PropertyChangedEventHandler? PropertyChanged;
             public int Id { get; private set; } = id;
             public void Rekey(int key) { Id = key; PropertyChanged?.Invoke(this, new(nameof(Id))); }
-            public string Name { get; private set; } = name;
+            private string label = name;
+            public int LabelReads { get; private set; }
+            public bool RejectRead { get; set; }
+            public string Name
+            {
+                get { LabelReads++; return RejectRead ? throw new System.InvalidOperationException("Rejected") : label; }
+            }
             public Department Nested => this;
             public string PrivateRead { private get; set; } = "";
             public static int Shared => 0;
-            public void Rename(string name) { Name = name; PropertyChanged?.Invoke(this, new(nameof(Name))); }
+            public void Rename(string name) { label = name; PropertyChanged?.Invoke(this, new(nameof(Name))); }
+            public void Replace(int key, string name, string? notification)
+            {
+                Id = key;
+                label = name;
+                PropertyChanged?.Invoke(this, new(notification));
+            }
             public override string ToString() => Name;
         }
         public sealed class DepartmentList : ObservableCollection<Department> { }
@@ -294,6 +306,137 @@ public sealed partial class DirectBindingTests
             {
                 view.UpdateLayout();
                 Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            }
+        });
+    }
+
+    [Fact]
+    public void NativeLookupColumn_renames_only_read_changed_choices_and_copy_drains_the_batch_once()
+    {
+        var fixture = PrepareLookup("""
+            <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"/>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var column = grid.Columns[0];
+            dynamic model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.DirectoryModel", true)!)!;
+            model.Add(3, "Unrelated");
+            dynamic first = model.Departments[0], second = model.Departments[1], other = model.Departments[2];
+            dynamic row = model.Rows[0];
+            view.DataContext = (object)model;
+            Assert.Equal("Finance", Copy(1));
+            int before = other.LabelReads, firstReads = first.LabelReads;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                first.Rename("Old");
+                second.Rename("Support");
+                first.Rename("New");
+            }).GetAwaiter().GetResult();
+
+            Assert.Equal(firstReads, (int)first.LabelReads);
+            Assert.Equal("New", Copy(1));
+            Assert.Equal("Support", Copy(2));
+            Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            Assert.Equal(firstReads + 1, (int)first.LabelReads);
+            Assert.Equal(before, (int)other.LabelReads);
+
+            // A failed getter must not strand the other changes from that batch.
+            first.Rename("Recovered");
+            second.RejectRead = true;
+            second.Rename("Later");
+            Assert.Throws<InvalidOperationException>(() => Copy(1));
+            second.RejectRead = false;
+            other.Rename("Trigger");
+            Assert.Equal("Recovered", Copy(1));
+            Assert.Equal("Later", Copy(2));
+
+            // Both wildcard forms and key changes invalidate first-match ownership.
+            model.Add(1, "Duplicate");
+            Assert.Equal("Recovered", Copy(1));
+            first.Rename("Previous");
+            first.Replace(4, "Moved", null);
+            second.Rename("After wildcard");
+            Assert.Equal("Duplicate", Copy(1));
+            Assert.Equal("Moved", Copy(4));
+            first.Replace(1, "Restored", "");
+            Assert.Equal("Restored", Copy(1));
+            Assert.Equal("", Copy(4));
+            first.Rename("Pending removal");
+            model.Departments.RemoveAt(0);
+            second.Rename("Still present");
+            Assert.Equal("Duplicate", Copy(1));
+            Assert.Equal("Still present", Copy(2));
+
+            // One item in two slots keeps its listener until the final occurrence is removed.
+            model.Departments.Add(second);
+            second.Rekey(1);
+            Assert.Equal("Still present", Copy(1));
+            Assert.Equal("", Copy(2));
+            model.Departments.RemoveAt(0);
+            Assert.Equal("Duplicate", Copy(1));
+            second.Rekey(2);
+            Assert.Equal("Still present", Copy(2));
+            second.Rename("One left");
+            Assert.Equal("One left", Copy(2));
+            model.Departments.Remove(second);
+            Assert.Equal("", Copy(2));
+            before = other.LabelReads;
+            second.Rename("Retired");
+            Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            Assert.Equal(before, (int)other.LabelReads);
+
+            object Copy(int id)
+            {
+                row.DepartmentId = id;
+                return column.OnCopyingCellClipboardContent((object)row);
+            }
+        });
+    }
+
+    [Fact]
+    public void NativeLookupColumn_cancelled_refresh_recovers_and_a_stale_abort_cannot_drop_a_newer_edit()
+    {
+        var fixture = PrepareLookup("""
+            <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"/>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var column = Assert.IsType<DataGrid>(view.Content).Columns[0];
+            dynamic model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.DirectoryModel", true)!)!;
+            dynamic first = model.Departments[0], second = model.Departments[1];
+            object row = model.Rows[0];
+            view.DataContext = (object)model;
+            Assert.Equal("Finance", column.OnCopyingCellClipboardContent(row));
+
+            Assert.True(QueueRename("Cancelled").Abort());
+            second.Rename("Another");
+            Assert.Equal("Cancelled", column.OnCopyingCellClipboardContent(row));
+
+            var stale = QueueRename("Copied");
+            Assert.Equal("Copied", column.OnCopyingCellClipboardContent(row));
+            first.Rename("Newest");
+            Assert.True(stale.Abort());
+            Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+            Assert.Equal("Newest", column.OnCopyingCellClipboardContent(row));
+
+            DispatcherOperation QueueRename(string label)
+            {
+                var hooks = Dispatcher.CurrentDispatcher.Hooks;
+                DispatcherOperation? posted = null;
+                hooks.OperationPosted += Capture;
+                try { first.Rename(label); }
+                finally { hooks.OperationPosted -= Capture; }
+                return Assert.IsType<DispatcherOperation>(posted);
+
+                void Capture(object? sender, DispatcherHookEventArgs args)
+                {
+                    if (args.Operation.Priority == DispatcherPriority.DataBind) posted = args.Operation;
+                }
             }
         });
     }

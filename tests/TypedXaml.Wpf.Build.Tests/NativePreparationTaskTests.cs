@@ -13,6 +13,61 @@ public sealed class NativePreparationTaskTests
 {
     private const int WorkerTimeoutSeconds = 8;
 
+    [Fact]
+    public async Task Build_profile_explains_edits_without_changing_the_cache_or_logging_paths_and_values()
+    {
+        var directory = Directory.CreateTempSubdirectory("private build profile ");
+        try
+        {
+            var root = directory.FullName;
+            var intermediate = Path.Combine(root, "obj");
+            var records = Path.Combine(intermediate, "wxsg", "native");
+            var pages = Enumerable.Range(0, 5).Select(i => Path.Combine(root, $"View{i}.xaml")).ToArray();
+            foreach (var page in pages) File.WriteAllText(page, Dictionary("SensitiveKey", "Gold"));
+            var dependency = Path.Combine(directory.CreateSubdirectory("private").FullName, "PrivateModel.dll");
+            File.WriteAllBytes(dependency, [1, 2, 3]);
+            var project = WriteProject(root, intermediate,
+                [.. pages.Select(path => Selected(path, "PrivateFolder/" + Path.GetFileName(path))),
+                 new XElement("Reference", new XAttribute("Include", dependency))]);
+
+            var cold = await Run();
+            Assert.Contains("cache miss (no valid publication)", cold);
+            Assert.Contains("5 pages, 0 reused, 5 regenerated", cold);
+            Assert.Contains("standalone (reuse disabled)", cold);
+            var record = Assert.Single(Directory.GetFiles(records, "publication_*.xml"));
+            var original = File.ReadAllBytes(record);
+            var off = await BuildTaskTestHost.Run(project, "Prepare");
+            Assert.True(off.ExitCode == 0, off.Text);
+            Assert.DoesNotContain("Typed XAML build |", off.Text);
+            Assert.Contains("Reused=True", off.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("cache hit | 5 pages, 5 reused, 0 regenerated | compiler skipped", await Run());
+            Assert.Equal(record, Assert.Single(Directory.GetFiles(records, "publication_*.xml")));
+            Assert.Equal(original, File.ReadAllBytes(record));
+
+            File.WriteAllText(pages[3], Dictionary("SensitiveKey", "Coral"));
+            var edit = await Run();
+            Assert.Contains("XAML changed View3.xaml", edit);
+            Assert.DoesNotContain("View0.xaml", edit);
+            Assert.Contains("4 rechecked", edit);
+            foreach (var page in pages) File.WriteAllText(page, Dictionary("SensitiveKey", "Azure"));
+            Assert.Contains("View0.xaml, View1.xaml, View2.xaml +2 more", await Run());
+            File.WriteAllBytes(dependency, [1, 2, 4]);
+            Assert.Contains("cache miss (shared inputs changed)", await Run());
+
+            async Task<string> Run()
+            {
+                var build = await BuildTaskTestHost.Run(project, "Prepare", "-p:TypedXamlBuildProfile=true");
+                Assert.True(build.ExitCode == 0, build.Text);
+                var line = Assert.Single(build.Text.Split('\n'), s => s.Contains("Typed XAML build |", StringComparison.Ordinal));
+                Assert.Matches(@"\d+ ms \(inputs \d+, cache \d+, compiler \d+, other \d+\)", line);
+                foreach (var value in new[] { root, "PrivateFolder", "PrivateModel", "SensitiveKey", "Coral", "Azure" })
+                    Assert.DoesNotContain(value, line, StringComparison.OrdinalIgnoreCase);
+                return line;
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData("omit")]
     [InlineData("missing")]
@@ -216,6 +271,7 @@ public sealed class NativePreparationTaskTests
             new XElement("Target", new XAttribute("Name", "Prepare"),
                 new XElement("WxsgPrepareNativeXaml", new XAttribute("Pages", "@(SelectedPage)"),
                     new XAttribute("References", "@(Reference)"),
+                    new XAttribute("BuildProfile", "$(TypedXamlBuildProfile)"),
                     new XAttribute("CompilerAssembly", worker), new XAttribute("ProjectDirectory", root),
                     new XAttribute("IntermediateDirectory", intermediate), new XAttribute("AssemblyName", "Prepare"),
                     new XAttribute("ProjectName", "Prepare"), new XAttribute("TimeoutSeconds", WorkerTimeoutSeconds),
@@ -428,6 +484,7 @@ public sealed class NativePreparationTaskTests
                 // page must stay in staging even though its new contents are valid.
                 if (fault != "missing" || original != originals[1]) File.Copy(input, path);
                 result.Add(new XElement("Page", new XAttribute("Path", path), new XAttribute("OriginalPath", input),
+                    new XAttribute("InputHash", original.Attribute(XName.Get("NativeInputSHA256", "urn:typed-xaml:native-input-snapshot"))!.Value),
                     original.Attribute("TargetPath")!, original.Attribute("PhysicalTargetPath")!,
                     original.Attribute("SourceItemGroup")!, original.Attribute("NamespaceOnly")!));
                 result.Add(new XElement("File", new XAttribute("Path", path)));

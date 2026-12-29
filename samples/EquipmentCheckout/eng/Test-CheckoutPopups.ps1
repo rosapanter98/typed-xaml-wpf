@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$AppDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls', 'Workflow', 'Extended', 'Stress', 'Suite')][string]$Probe = 'Popups',
+    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls', 'FormEditing', 'GridFill', 'Workflow', 'Extended', 'Stress', 'Suite')][string]$Probe = 'Popups',
     [ValidateSet('grid', 'grid-live', 'swap', 'memory', 'mixed')][string[]]$StressCase = @('grid', 'swap', 'memory', 'mixed')
 )
 
@@ -126,6 +126,8 @@ $cases = switch ($probes) {
     }
     'Workflow' { @{ Argument = '--verify-workflow "' + (Join-Path $directory 'workflow') + '"'; Log = 'workflow-verify.log' } }
     'Controls' { @{ Argument = '--verify-controls'; Log = 'controls-verify.log' } }
+    'FormEditing' { @{ Argument = '--measure-form-edits'; Log = 'form-editing.log' } }
+    'GridFill' { @{ Argument = '--measure-grid-fill'; Log = 'grid-fill.log' } }
     'KeyboardFocus' { @{ Argument = '--verify-keyboard-focus'; Log = 'keyboard-focus-verify.log' } }
     'WindowLifetime' { @{ Argument = '--verify-window-lifetime'; Log = 'window-lifetime-verify.log' } }
     'Composition' {

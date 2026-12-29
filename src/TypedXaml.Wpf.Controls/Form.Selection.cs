@@ -5,12 +5,12 @@ using System.Windows.Threading;
 
 namespace TypedXaml.Wpf.Controls;
 
-/// <summary>The choice made when a row change would leave a modified draft.</summary>
+/// <summary>The choice made when leaving a modified draft.</summary>
 public enum FormSelectionChoice { KeepEditing, Discard, Save }
 
 public sealed partial class Form
 {
-    /// <summary>Override the save, discard or keep editing prompt for a guarded selection.</summary>
+    /// <summary>Override the save, discard or keep editing prompt for guarded selections and commands.</summary>
     [DependencyProperty] public partial Func<FormSelectionChoice>? SelectionPrompt { get; set; }
 
     /// <summary>Confirm leaving this draft before writing a read-only grid's explicitly updated SelectedItem.</summary>
@@ -26,6 +26,20 @@ public sealed partial class Form
 
     public static string? GetSelectionKeyPath(DataGrid grid) => (string?)grid.GetValue(SelectionKeyPathProperty);
     public static void SetSelectionKeyPath(DataGrid grid, string? path) => grid.SetValue(SelectionKeyPathProperty, path);
+
+    // Generated XAML supplies a stateless comparison for the declared row type and key.
+    // Null means the path or actual runtime type needs the ordinary property walk.
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static readonly DependencyProperty SelectionKeyMatcherProperty = DependencyProperty.RegisterAttached(
+        "SelectionKeyMatcher", typeof(Func<string, object, object, bool?>), typeof(Form));
+
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static Func<string, object, object, bool?>? GetSelectionKeyMatcher(DataGrid grid) =>
+        (Func<string, object, object, bool?>?)grid.GetValue(SelectionKeyMatcherProperty);
+
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static void SetSelectionKeyMatcher(DataGrid grid, Func<string, object, object, bool?>? match) =>
+        grid.SetValue(SelectionKeyMatcherProperty, match);
 
     private static readonly DependencyProperty DecidingSelectionProperty = DependencyProperty.RegisterAttached(
         "DecidingSelection", typeof(bool), typeof(Form), new PropertyMetadata(false));
@@ -94,6 +108,7 @@ public sealed partial class Form
         {
             // Check availability both before asking and after the modal prompt pumps the dispatcher.
             if (form.switching || form.IsSaving) return;
+            form.CheckPendingTemplates();
             if (!form.IsDirty)
             {
                 if (CanCommit()) selection.UpdateSource();
@@ -159,11 +174,14 @@ public sealed partial class Form
 
     private static object? ResolveRow(DataGrid grid, object key, string[]? path)
     {
+        var match = path is { Length: 1 } ? GetSelectionKeyMatcher(grid) : null;
         object? found = null;
         foreach (var row in grid.Items)
         {
             if (row == null || row == CollectionView.NewItemPlaceholder) continue;
-            if (path == null ? !ReferenceEquals(row, key) : !Equals(key, ReadKey(row, path))) continue;
+            var matches = path == null ? ReferenceEquals(row, key) :
+                match?.Invoke(path[0], row, key) ?? Equals(key, ReadKey(row, path));
+            if (!matches) continue;
             if (found != null) return null;
             found = row;
         }
@@ -192,6 +210,7 @@ public sealed partial class Form
         Unloaded += OnUnload;
         try
         {
+            RefreshActions();
             object? key = members == null ? row : ReadKey(row, members);
             var originalKey = members == null ? original : ReadKey(original, members);
             // A synchronous save can replace ItemsSource. Leave SelectionChanged before calling it.
@@ -236,6 +255,7 @@ public sealed partial class Form
             Unloaded -= OnUnload;
             grid.Unloaded -= OnUnload;
             switching = false;
+            RefreshActions();
         }
     }
 }

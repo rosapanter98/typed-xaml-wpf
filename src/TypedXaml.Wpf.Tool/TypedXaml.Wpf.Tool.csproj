@@ -46,6 +46,8 @@
     <Compile Include="..\Shared\CompactProjectEdit.cs" Link="CompactProjectEdit.cs" />
     <Compile Include="..\TypedXaml.Wpf.Compiler\BindingRepairReport.cs" Link="BindingRepairReport.cs" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../eng/ExpressionHotReload/Watch.targets;../../eng/ExpressionHotReload/ExpressionRefresh.cs"
+          Link="ExpressionHotReload/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeFileBatch.cs" Link="NativeFileBatch.cs" />
     <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeInputFile.cs" Link="NativeInputFile.cs" />
     <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />

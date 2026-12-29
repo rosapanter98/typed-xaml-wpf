@@ -23,10 +23,10 @@ internal static partial class WpfNativeDirectBindingEmitter
     internal static string Emit(
         XamlDocumentModel document,
         string identity,
-        WpfNativeDirectBindingPlanner planner, string? supportOwner, bool queueCells, out WpfNativeBindingSupport shared)
+        WpfNativeDirectBindingPlanner planner, string? supportOwner, bool queueTargets, out WpfNativeBindingSupport shared)
     {
         shared = WpfNativeBindingSupport.None;
-        if ((!planner.HasEntries && !queueCells) || string.IsNullOrWhiteSpace(document.ClassName))
+        if ((!planner.HasEntries && !queueTargets) || string.IsNullOrWhiteSpace(document.ClassName))
             return string.Empty;
 
         var sb = new StringBuilder(2048);
@@ -43,8 +43,8 @@ internal static partial class WpfNativeDirectBindingEmitter
         // still contribute their helper requirements to incremental compilations.
         var observation = supportOwner is null ? "__TxObservation_" + identity : "__TxObservation";
         var support = GetSupport(planner.RootEntries);
-        // A DataGrid with an explicit row type can have direct cells without a view binder.
-        if (queueCells) support |= WpfNativeBindingSupport.DirectObservation;
+        // Direct cells and template triggers can use the queue without a view binder.
+        if (queueTargets) support |= WpfNativeBindingSupport.DirectObservation;
         foreach (var group in planner.TemplateGroups)
             support |= GetSupport(group.Entries);
         if (supportOwner is not null)
@@ -103,9 +103,9 @@ internal static partial class WpfNativeDirectBindingEmitter
             EmitSessionBase(sb, support, shared: true);
         else
         {
-            // A cells-only project needs the queue, but has no subclasses to initialize a session.
+            // A cells- or triggers-only project has no subclasses to initialize a session.
             sb.AppendLine("    internal static class DirectSession {");
-            EmitObservation(sb, "__TxObservation");
+            EmitObservation(sb, "__TxObservation", (support & WpfNativeBindingSupport.Profiler) != 0);
             sb.AppendLine("    }");
         }
         sb.AppendLine("#nullable disable");
@@ -199,7 +199,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     }
             """);
         if (shared && (support & WpfNativeBindingSupport.DirectObservation) != 0)
-            EmitObservation(sb, "__TxObservation");
+            EmitObservation(sb, "__TxObservation", (support & WpfNativeBindingSupport.Profiler) != 0);
         EmitSessionHelpers(sb, "", support);
         sb.AppendLine("    }");
     }
@@ -448,8 +448,43 @@ internal static partial class WpfNativeDirectBindingEmitter
             entry.TargetPropertyName == "Text" &&
             entry.TargetOwnerType.ToDisplayString() == "System.Windows.Controls.TextBlock");
 
-    private static void EmitObservation(StringBuilder sb, string name)
+    internal const string DispatchProfiler = "global::TypedXaml.Wpf.Diagnostics.BindingProfiler.Dispatch";
+
+    private static void EmitObservation(StringBuilder sb, string name, bool profiling = false)
     {
+        // All profiling code is emitted conditionally. In particular, release
+        // callbacks retain their original state, identity and allocation costs.
+        var arrival = profiling ? ", arrival" : "";
+        var stamp = profiling ? ", long arrival" : "";
+        var arrive = profiling ? $"var arrival = {DispatchProfiler}.Arrive();" : "";
+        var merged = profiling ? $"{{ {DispatchProfiler}.Merge(arrival); return; }}" : "return;";
+        var workerPost = !profiling ? "" : $$"""
+                private void PostWorker(global::System.Windows.Threading.DispatcherOperationCallback callback, object state,
+                    long arrival, global::System.Action? cancel = null)
+                {
+                    {{DispatchProfiler}}.Schedule(dispatcher, deliver =>
+                    {
+                        {{DispatchProfiler}}.Finish(arrival, deliver && target is not null);
+                        if (deliver) callback(state);
+                        else cancel?.Invoke();
+                    }, preserveOnThrow: arrival);
+                }
+            """;
+        var textPost = profiling ? "PostWorker(TextRefresh.Deliver, current, arrival, current.Retire);" : """
+            global::System.Windows.Threading.DispatcherOperation operation;
+                        try
+                        {
+                            operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, TextRefresh.Deliver, current);
+                        }
+                        catch
+                        {
+                            current.Retire();
+                            throw;
+                        }
+                        operation.Aborted += current.Aborted;
+                        if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                            current.Retire();
+            """;
         // A view can be constructed, bound and discarded without ever receiving Unloaded.
         // Keep disconnected subscriptions weak. Connected views can detach via SourceChanged even before Loaded.
         // Each delivery retains its own registration, even when A -> B -> A reuses the same source.
@@ -463,21 +498,22 @@ internal static partial class WpfNativeDirectBindingEmitter
                 private readonly BindingQueue queue;
                 private global::System.ComponentModel.PropertyChangedEventHandler? changed;
 
+            {{workerPost}}
             #if !{{SharedDispatcherQueueSymbol}}
                 private volatile global::System.Windows.Threading.DispatcherOperationCallback? deliver;
             #else
                 private readonly SharedQueue sharedQueue;
                 private long pendingMask;
 
-                // Retain only the weak cell adapter. Each reservation carries a token so
+                // Retain only the weak cell or trigger adapter. Each reservation carries a token so
                 // unloading and recycling cannot consume a newer row's pending update.
-                internal abstract class CellTarget
+                internal abstract class QueueTarget
                 {
                     private readonly SharedQueue queue;
-                    protected CellTarget(global::System.Windows.Threading.Dispatcher dispatcher) => queue = SharedQueue.For(dispatcher);
-                    internal void Post(global::System.Windows.Threading.Dispatcher dispatcher, int token) =>
-                        queue.PostCell(dispatcher, this, token);
-                    internal abstract void Complete(int token, bool deliver);
+                    protected QueueTarget(global::System.Windows.Threading.Dispatcher dispatcher) => queue = SharedQueue.For(dispatcher);
+                    internal void Post(global::System.Windows.Threading.Dispatcher dispatcher, int token{{stamp}}) =>
+                        queue.PostTarget(dispatcher, this, token{{arrival}});
+                    internal abstract void Complete(int token, bool deliver{{stamp}});
                 }
 
                 private readonly struct WorkItem
@@ -486,12 +522,14 @@ internal static partial class WpfNativeDirectBindingEmitter
                     internal readonly int Route;
                     internal readonly global::System.ComponentModel.PropertyChangedEventArgs? Raw;
                     internal readonly global::System.Threading.ExecutionContext? Context;
+                    {{(profiling ? "internal readonly long Arrival;" : "")}}
 
-                    internal WorkItem(object owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
+                    internal WorkItem(object owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw{{stamp}})
                     {
                         Owner = owner;
                         Route = route;
                         Raw = raw;
+                        {{(profiling ? "Arrival = arrival;" : "")}}
                         Context = global::System.Threading.ExecutionContext.Capture();
                     }
 
@@ -499,10 +537,11 @@ internal static partial class WpfNativeDirectBindingEmitter
                     {
                         if (Owner is {{name}} observation)
                         {
+                            {{(profiling ? DispatchProfiler + ".Finish(Arrival, observation.target is not null);" : "")}}
                             if (Raw is not null) observation.DeliverRaw(Raw);
                             else observation.Deliver(Route);
                         }
-                        else ((CellTarget)Owner).Complete(Route, true);
+                        else ((QueueTarget)Owner).Complete(Route, true{{(profiling ? ", Arrival" : "")}});
                     }
                 }
 
@@ -516,7 +555,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     {
                         internal readonly SharedQueue Owner;
                         internal readonly global::System.EventHandler Aborted;
-                        internal int AbortHandled;
+                        internal int Claimed;
                         private WorkItem current;
                         private global::System.Threading.SynchronizationContext? uiContext;
                         private global::System.Globalization.CultureInfo? culture;
@@ -583,6 +622,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     private readonly global::System.WeakReference<global::System.Windows.Threading.Dispatcher> ownerDispatcher;
                     private readonly global::System.Collections.Concurrent.ConcurrentQueue<WorkItem> items = new();
                     private DrainRun? activeRun;
+                    private int drainDepth;
 
                     private SharedQueue(global::System.Windows.Threading.Dispatcher dispatcher) =>
                         ownerDispatcher = new(dispatcher);
@@ -607,7 +647,8 @@ internal static partial class WpfNativeDirectBindingEmitter
 
                     internal void Post({{name}} owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
                     {
-                        if (owner.dispatcher.HasShutdownStarted) { Clear(); return; }
+                        {{arrive}}
+                        if (owner.dispatcher.HasShutdownStarted) { {{(profiling ? DispatchProfiler + ".Finish(arrival, false); " : "")}}Clear(); return; }
                         // A property keeps its first queued context and reads the current
                         // value. A wildcard covers all ordinary pending property reads.
                         long bit = RouteBit(route);
@@ -616,19 +657,20 @@ internal static partial class WpfNativeDirectBindingEmitter
                             long pending = UpdateMask(ref owner.pendingMask, bit, add: true);
                             if (pending < 0 || (pending & bit) != 0)
                             {
+                                {{(profiling ? DispatchProfiler + ".Merge(arrival);" : "")}}
                                 if (global::System.Threading.Volatile.Read(ref activeRun) is null)
                                     Schedule(owner.dispatcher, retriesRemaining: 2);
                                 return;
                             }
                         }
-                        items.Enqueue(new WorkItem(owner, route, raw));
+                        items.Enqueue(new WorkItem(owner, route, raw{{arrival}}));
                         Schedule(owner.dispatcher, retriesRemaining: 2);
                     }
 
-                    internal void PostCell(global::System.Windows.Threading.Dispatcher dispatcher, CellTarget cell, int token)
+                    internal void PostTarget(global::System.Windows.Threading.Dispatcher dispatcher, QueueTarget target, int token{{stamp}})
                     {
-                        if (dispatcher.HasShutdownStarted) { cell.Complete(token, false); Clear(); return; }
-                        items.Enqueue(new WorkItem(cell, token, null));
+                        if (dispatcher.HasShutdownStarted) { target.Complete(token, false{{arrival}}); Clear(); return; }
+                        items.Enqueue(new WorkItem(target, token, null{{arrival}}));
                         Schedule(dispatcher, retriesRemaining: 2);
                     }
 
@@ -638,9 +680,10 @@ internal static partial class WpfNativeDirectBindingEmitter
                         {
                             if (dropped.Owner is not {{name}} observation)
                             {
-                                ((CellTarget)dropped.Owner).Complete(dropped.Route, false);
+                                ((QueueTarget)dropped.Owner).Complete(dropped.Route, false{{(profiling ? ", dropped.Arrival" : "")}});
                                 continue;
                             }
+                            {{(profiling ? DispatchProfiler + ".Finish(dropped.Arrival, false);" : "")}}
                             long bit = RouteBit(dropped.Route);
                             if (bit != 0) UpdateMask(ref observation.pendingMask, bit, add: false);
                         }
@@ -663,6 +706,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                         try
                         {
                             // No producer owns the shared drain, including retries and continuations.
+                            {{(profiling ? DispatchProfiler + ".Post();" : "")}}
                             if (global::System.Threading.ExecutionContext.IsFlowSuppressed())
                                 operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, DrainRun.Callback, next);
                             else
@@ -671,7 +715,9 @@ internal static partial class WpfNativeDirectBindingEmitter
                         }
                         catch
                         {
-                            global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, next);
+                            // An OperationPosted hook can enqueue other targets, then throw before
+                            // the abort handler is attached. Retire this failed wakeup.
+                            OnAborted(next, retriesRemaining: 0, postFailed: true);
                             throw;
                         }
                         operation.Aborted += next.Aborted;
@@ -679,25 +725,32 @@ internal static partial class WpfNativeDirectBindingEmitter
                             OnAborted(next, retriesRemaining);
                     }
 
-                    private void OnAborted(DrainRun run, int retriesRemaining)
+                    private void OnAborted(DrainRun run, int retriesRemaining, bool postFailed = false)
                     {
-                        // The event and the post-time status check can observe the same abort.
+                        // BeginInvoke can throw after the callback has already started running.
+                        // Only the winner can drain or cancel this reservation.
                         // Keep the gate until terminal cancellation has discarded its entries.
-                        if (global::System.Threading.Interlocked.Exchange(ref run.AbortHandled, 1) != 0 ||
+                        if (global::System.Threading.Interlocked.Exchange(ref run.Claimed, 1) != 0 ||
                             global::System.Threading.Volatile.Read(ref activeRun) != run) return;
                         bool stopped = !ownerDispatcher.TryGetTarget(out var d) || d.HasShutdownStarted;
-                        if (stopped || retriesRemaining == 0) Clear();
+                        // A nested post can fail while a previous drain still owns accepted
+                        // work. Let that drain finish rather than canceling its remaining items.
+                        bool handoff = postFailed && global::System.Threading.Volatile.Read(ref drainDepth) != 0;
+                        if (stopped || (retriesRemaining == 0 && !handoff)) Clear();
                         global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, run);
-                        // New items may have arrived between clearing and releasing the gate.
-                        if (stopped || items.IsEmpty) return;
+                        // Recheck after releasing the gate in case the last drain has exited
+                        // or new items arrived during cancellation.
+                        if (stopped || items.IsEmpty || (handoff && global::System.Threading.Volatile.Read(ref drainDepth) != 0)) return;
                         try { Schedule(d!, retriesRemaining == 0 ? 2 : retriesRemaining - 1); }
                         catch { }
                     }
 
                     private void Drain(DrainRun run)
                     {
+                        if (global::System.Threading.Interlocked.Exchange(ref run.Claimed, 1) != 0) return;
                         // Release the gate before invoking user code so nested DispatcherFrames
                         // (e.g. ShowDialog) never freeze or deadlock subsequent worker updates.
+                        global::System.Threading.Interlocked.Increment(ref drainDepth);
                         global::System.Threading.Interlocked.CompareExchange(ref activeRun, null, run);
                         try
                         {
@@ -714,13 +767,15 @@ internal static partial class WpfNativeDirectBindingEmitter
                                 if (bit != 0)
                                 {
                                     long pending = UpdateMask(ref observation.pendingMask, bit, add: false);
-                                    if (pending < 0 && item.Route != BindingQueue.All) continue;
+                                    if (pending < 0 && item.Route != BindingQueue.All) {{(profiling ? "{ " + DispatchProfiler + ".Merge(item.Arrival); continue; }" : "continue;")}}
                                 }
                                 if (observation.target is not null) run.Invoke(item);
+                                {{(profiling ? "else " + DispatchProfiler + ".Finish(item.Arrival, false);" : "")}}
                             }
                         }
                         finally
                         {
+                            global::System.Threading.Interlocked.Decrement(ref drainDepth);
                             if (!items.IsEmpty)
                             {
                                 if (!ownerDispatcher.TryGetTarget(out var d) || d.HasShutdownStarted) Clear();
@@ -772,6 +827,7 @@ internal static partial class WpfNativeDirectBindingEmitter
 
                 private void QueueText()
                 {
+                    {{arrive}}
                     while (true)
                     {
                         var current = global::System.Threading.Volatile.Read(ref refresh);
@@ -781,7 +837,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                             current = global::System.Threading.Interlocked.CompareExchange(ref refresh, next, null) ?? next;
                         }
                         var previous = global::System.Threading.Interlocked.CompareExchange(ref current.State, 1, 0);
-                        if (previous == 1) return;
+                        if (previous == 1) {{merged}}
                         if (previous == 2)
                         {
                             global::System.Threading.Interlocked.CompareExchange(ref refresh, null, current);
@@ -789,19 +845,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                         }
                         // A dispatcher hook can abort the operation before BeginInvoke returns.
                         // Retire only this run, even if both checks observe the cancellation.
-                        global::System.Windows.Threading.DispatcherOperation operation;
-                        try
-                        {
-                            operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, TextRefresh.Deliver, current);
-                        }
-                        catch
-                        {
-                            current.Retire();
-                            throw;
-                        }
-                        operation.Aborted += current.Aborted;
-                        if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                            current.Retire();
+                        {{textPost}}
                         return;
                     }
                 }
@@ -892,7 +936,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     internal void Enqueue({{name}} owner, int route)
                     {
                         var callback = route == 0 ? First : route == All ? Refresh : ForRoute(route);
-                        owner.dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, callback, owner);
+                        {{(profiling ? "owner.PostWorker(callback, owner, " + DispatchProfiler + ".Arrive());" : "owner.dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, callback, owner);")}}
                     }
 
                     private global::System.Windows.Threading.DispatcherOperationCallback ForRoute(int route)
@@ -1022,7 +1066,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             #if {{SharedDispatcherQueueSymbol}}
                         sharedQueue.Post(this, -1, e);
             #else
-                        dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= DeliverRaw, e);
+                        {{(profiling ? "PostWorker(deliver ??= DeliverRaw, e, " + DispatchProfiler + ".Arrive());" : "dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, deliver ??= DeliverRaw, e);")}}
             #endif
                         return;
                     }

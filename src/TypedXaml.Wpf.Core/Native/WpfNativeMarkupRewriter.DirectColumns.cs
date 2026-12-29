@@ -814,20 +814,27 @@ internal sealed partial class WpfNativeMarkupRewriter
             """;
 
         var queueGuard = "#if " + WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol + " && !" + WpfNativeDirectBindingEmitter.TemporarySymbol;
+        const string dispatchProfile = WpfNativeDirectBindingEmitter.DispatchProfiler;
+        var arrival = profiling ? ", arrival" : "";
+        var stamp = profiling ? ", long arrival" : "";
         var cellDispatch = cellQueue is null ? "" : $$"""
             {{queueGuard}}
                     private CellDispatch dispatch;
 
-                    private sealed class CellDispatch : {{cellQueue}}.CellTarget
+                    private sealed class CellDispatch : {{cellQueue}}.QueueTarget
                     {
                         private readonly global::System.WeakReference<CellText> weak;
                         internal CellDispatch(CellText cell) : base(cell.Dispatcher) => weak = cell.weakSelf;
 
-                        internal override void Complete(int token, bool deliver)
+                        internal override void Complete(int token, bool deliver{{stamp}})
                         {
                             if (weak.TryGetTarget(out var cell) &&
                                 global::System.Threading.Interlocked.CompareExchange(ref cell.pending, 0, token) == token && deliver)
+                            {
+                                {{(profiling ? dispatchProfile + ".Finish(arrival, true);" : "")}}
                                 cell.{{notifyMethod}}();
+                            }
+                            {{(profiling ? "else " + dispatchProfile + ".Finish(arrival, false);" : "")}}
                         }
                     }
             #endif
@@ -837,7 +844,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         try
                         {
                             if (dispatch == null) dispatch = new CellDispatch(this);
-                            dispatch.Post(Dispatcher, token);
+                            dispatch.Post(Dispatcher, token{{arrival}});
                         }
                         catch
                         {
@@ -845,6 +852,32 @@ internal sealed partial class WpfNativeMarkupRewriter
                             throw;
                         }
             #else
+            """;
+        var postRefresh = profiling ? $$"""
+                        {{dispatchProfile}}.Schedule(Dispatcher, deliver =>
+                        {
+                            var active = global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token) == token && deliver;
+                            {{dispatchProfile}}.Finish(arrival, active);
+                            if (active) Notify();
+                        });
+            """ : $$"""
+                        global::System.Action cb = () =>
+                        {
+                            if (global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token) == token) {{notifyMethod}}();
+                        };
+                        global::System.Windows.Threading.DispatcherOperation op;
+                        try
+                        {
+                            op = Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, cb);
+                        }
+                        catch
+                        {
+                            global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
+                            throw;
+                        }
+                        op.Aborted += (_, __) => global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
+                        if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                            global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
             """;
 
         return $$"""
@@ -1195,25 +1228,16 @@ internal sealed partial class WpfNativeMarkupRewriter
                         }
                         var token = global::System.Threading.Interlocked.Increment(ref pendingId);
                         if (token == 0) token = global::System.Threading.Interlocked.Increment(ref pendingId);
-                        if (global::System.Threading.Interlocked.CompareExchange(ref pending, token, 0) != 0) return;
+                        {{(profiling ? "var arrival = " + dispatchProfile + ".Arrive();" : "")}}
+                        if (global::System.Threading.Interlocked.CompareExchange(ref pending, token, 0) != 0) {{(profiling ? "{ " + dispatchProfile + ".Merge(arrival); return; }" : "return;")}}
+                        PostRefresh(token{{arrival}});
+                    }
+
+                    // Only a worker that claimed this cell needs a callback closure.
+                    private void PostRefresh(int token{{stamp}})
+                    {
             {{queuePost}}
-                        global::System.Action cb = () =>
-                        {
-                            if (global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token) == token) {{notifyMethod}}();
-                        };
-                        global::System.Windows.Threading.DispatcherOperation op;
-                        try
-                        {
-                            op = Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, cb);
-                        }
-                        catch
-                        {
-                            global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
-                            throw;
-                        }
-                        op.Aborted += (_, __) => global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
-                        if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                            global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
+            {{postRefresh}}
             {{(cellQueue is null ? "" : "#endif")}}
                     }
 

@@ -1,0 +1,14 @@
+<UserControl x:Class="ControlsSmoke.FormHandlerProbe" DataType="HandlerWorkspace"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls">
+    <StackPanel>
+        <ui:Form x:Name="LoanForm" Edit="{Bind Draft}" SaveCommand="{Bind Save}"
+                 Validator="{tx:Handler ValidateLoanAsync}" SaveHandler="{Handler SaveLoanAsync}">
+            <ui:Section Header="Loan">
+                <ui:Field x:Name="Borrower" Bind="Borrower" />
+            </ui:Section>
+        </ui:Form>
+        <ui:Form x:Name="Snapshot" Edit="{Bind Draft, Mode=OneTime}" SaveCommand="{Bind Save, Mode=OneTime}"
+                 SaveHandler="{tx:Handler SaveLoanAsync}" />
+    </StackPanel>
+</UserControl>

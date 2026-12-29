@@ -33,9 +33,9 @@ public sealed partial class Form : FrameworkElement
 
     public Form()
     {
-        SubmitCommand = new FormCommand(() => Edit != null && !IsSaving && !IsValidating &&
+        SubmitCommand = new FormCommand(() => !switching && Edit != null && !IsSaving && !IsValidating &&
             (SaveCommand?.CanExecute(null) ?? SaveHandler != null), Submit);
-        DiscardCommand = new FormCommand(() => IsDirty && !IsSaving, () => TryDiscard());
+        DiscardCommand = new FormCommand(() => !switching && IsDirty && !IsSaving, () => TryDiscard());
         InitializeValidation();
         InitializeNavigation();
         content.SetValue(ScopeProperty, this);
@@ -73,10 +73,12 @@ public sealed partial class Form : FrameworkElement
         }
         finally { resetting = false; }
         ResetValidation(previous, current);
+        InvalidateSnapshots();
         RefreshDirty();
     }
 
     partial void OnAutoGenerateChanged(bool value) => GenerateFields();
+    partial void OnConfirmDiscardChanged(bool value) => RefreshActions();
 
     private void GenerateFields()
     {
@@ -124,6 +126,7 @@ public sealed partial class Form : FrameworkElement
     internal IEnumerable<Field> Fields => order;
     private readonly List<Field> order = [];
     private readonly List<IPendingInputEditor> editors = [];
+    private readonly HashSet<IPendingInputEditor> fieldEditors = new(ReferenceEqualityComparer.Instance);
 
     // Regrouped fields keep their tracking, but errors and focus must follow the new layout.
     internal void Arrange(IEnumerable<Field> arranged)
@@ -138,7 +141,7 @@ public sealed partial class Form : FrameworkElement
 
     // Editors inside a template or directly in the form. A Field reports the editor that it created.
     private IEnumerable<IPendingInputEditor> CustomEditors =>
-        editors.Where(editor => !order.Any(field => ReferenceEquals(field.Editor, editor)));
+        editors.Where(editor => !fieldEditors.Contains(editor));
 
     private void Adopt(IPendingInputEditor editor)
     {
@@ -156,7 +159,7 @@ public sealed partial class Form : FrameworkElement
 
     private void CustomEdited(object? sender, EventArgs args)
     {
-        if (CustomEditors.Contains(sender)) Edited();
+        if (sender is IPendingInputEditor editor && !fieldEditors.Contains(editor) && editors.Contains(editor)) Edited();
     }
 
     private readonly Dictionary<Field, Snapshot?> fields = [];
@@ -169,7 +172,16 @@ public sealed partial class Form : FrameworkElement
         private object? baseline = property.GetValue(owner);
         internal object? Value => property.GetValue(owner);
         internal bool Changed => !Equals(Value, baseline);
-        internal void Accept() => baseline = Value;
+        // Only notifying leaves can reuse a comparison between edits. Plain CLR
+        // drafts and restoration always need the actual current value.
+        private bool? observed;
+        internal bool ObservedChange => owner is INotifyPropertyChanged ? observed ??= Changed : Changed;
+        internal void Invalidate() => observed = null;
+        internal void Accept()
+        {
+            baseline = Value;
+            Invalidate();
+        }
         internal void Restore()
         {
             if (!Changed) return;
@@ -183,6 +195,8 @@ public sealed partial class Form : FrameworkElement
                 property.SetValue(owner, baseline, BindingFlags.DoNotWrapExceptions, null, null, null);
         }
     }
+
+    internal void RetireEditor(IPendingInputEditor editor) => fieldEditors.Remove(editor);
 
     internal void Track(Field field)
     {
@@ -198,13 +212,15 @@ public sealed partial class Form : FrameworkElement
             !fields.Values.Any(s => ReferenceEquals(s?.Owner, notifying)))
             PropertyChangedEventManager.AddHandler(notifying, ModelChanged, "");
         fields[field] = snapshot;
+        if (field.Editor is IPendingInputEditor input) fieldEditors.Add(input);
         if (!order.Contains(field)) order.Add(field);
-        Edited();
+        Edited(field);
     }
 
     private void Detach(Field field, bool rebuilding = false)
     {
         if (!fields.Remove(field, out var snapshot)) return;
+        if (field.Editor is IPendingInputEditor input) fieldEditors.Remove(input);
         if (!rebuilding) order.Remove(field);
         if (snapshot?.Owner is INotifyPropertyChanged notifying &&
             !fields.Values.Any(s => ReferenceEquals(s?.Owner, notifying)))
@@ -219,15 +235,53 @@ public sealed partial class Form : FrameworkElement
             Dispatcher.InvokeAsync(() => ModelChanged(sender, args));
             return;
         }
-        if (fields.Values.Any(s => s != null && ReferenceEquals(s.Owner, sender) &&
-            (string.IsNullOrEmpty(args.PropertyName) || s.Property.Name == args.PropertyName)))
-            Edited();
+        bool changed = false;
+        bool all = string.IsNullOrEmpty(args.PropertyName);
+        foreach (var snapshot in fields.Values)
+        {
+            if (snapshot == null || !ReferenceEquals(snapshot.Owner, sender) ||
+                !all && args.PropertyName != snapshot.Property.Name) continue;
+            snapshot.Invalidate();
+            changed = true;
+            if (!all) break; // All aliases share the same snapshot.
+        }
+        if (changed) RefreshEdit();
     }
 
     // An edit can supersede a discard prompt while its dialog pumps the dispatcher.
     private int editRevision;
 
-    internal void Edited()
+    private void InvalidateSnapshots()
+    {
+        foreach (var snapshot in fields.Values) snapshot?.Invalidate();
+    }
+
+    // Plain CLR leaves have no revision signal. Check them explicitly across
+    // application callbacks that can authorize a discard, write or navigation.
+    private (Snapshot Snapshot, object? Value)[] CapturePlainValues() =>
+        fields.Values.OfType<Snapshot>().Where(s => s.Owner is not INotifyPropertyChanged)
+            .Distinct().Select(s => (s, s.Value)).ToArray();
+
+    private bool Unchanged((Snapshot Snapshot, object? Value)[] values)
+    {
+        foreach (var pair in values)
+            if (!Equals(pair.Snapshot.Value, pair.Value))
+            {
+                Edited();
+                return false;
+            }
+        return true;
+    }
+
+    internal void Edited(Field? field = null)
+    {
+        // A source update can also come from an editor whose setter did not notify.
+        if (field == null) InvalidateSnapshots();
+        else fields.GetValueOrDefault(field)?.Invalidate();
+        RefreshEdit();
+    }
+
+    private void RefreshEdit()
     {
         if (resetting) return;
         editRevision++;
@@ -235,23 +289,77 @@ public sealed partial class Form : FrameworkElement
         RefreshDirty();
     }
 
+    // A valid value awaiting an explicit or delayed write has no ValidationError.
+    // The template owns that write. A nested Field or Form owns its own edits.
+    internal static void TemplateTextChanged(object sender, TextChangedEventArgs args)
+    {
+        if (args.OriginalSource is TextBox text && Owner(text) is { } form &&
+            BindingOperations.GetBindingExpressionBase(text, TextBox.TextProperty) is { IsDirty: true } &&
+            Enclosing(text) is { } field && field.Editor == sender)
+            form.Edited(field);
+    }
+
+    private static IEnumerable<BindingExpressionBase> TemplateUpdates(Field field)
+    {
+        if (field is not { EditorTemplate: not null, Editor: { } editor }) yield break;
+        foreach (var binding in BindingOperations.GetSourceUpdatingBindings(editor))
+            if (binding.Target is FrameworkElement target && Enclosing(target) == field)
+                yield return binding;
+
+        // WPF registers a group instead of its individual bindings. A group
+        // inherited from outside this template can also cover sibling fields.
+        var inherited = editor.BindingGroup;
+        foreach (var group in BindingOperations.GetSourceUpdatingBindingGroups(editor))
+            if (group != inherited)
+                foreach (var binding in Updates(group)) yield return binding;
+        if (inherited != null)
+            foreach (var binding in Updates(inherited)) yield return binding;
+
+        IEnumerable<BindingExpressionBase> Updates(BindingGroup group)
+        {
+            foreach (var binding in group.BindingExpressions)
+                if ((binding.IsDirty || binding.HasError) && binding.Target is FrameworkElement target && Enclosing(target) == field)
+                    yield return binding;
+        }
+    }
+
     private static FrameworkElement? PendingEditor(Field field)
     {
         if (field.EditBinding?.IsDirty == true || field.Editor is IPendingInputEditor { HasPendingInput: true })
             return field.Editor;
-        if (field is { EditorTemplate: not null, Editor: { } custom })
-            foreach (var error in TemplateErrors(custom))
-                if (error.BindingInError is BindingExpressionBase { IsDirty: true } binding)
-                    return binding.Target as FrameworkElement ?? custom;
+        if (field.EditorTemplate != null)
+            foreach (var binding in TemplateUpdates(field))
+                if (binding.IsDirty) return binding.Target as FrameworkElement;
         return null;
+    }
+
+    private FrameworkElement? PendingTemplateEditor()
+    {
+        foreach (var field in order)
+            if (field.EditorTemplate != null && fields[field] != null && PendingEditor(field) is { } editor)
+                return editor;
+        return null;
+    }
+
+    private void CheckPendingTemplates()
+    {
+        if (!IsDirty && PendingTemplateEditor() != null) RefreshDirty();
     }
 
     private void RefreshDirty()
     {
-        IsDirty = fields.Any(pair => pair.Value != null && (pair.Value.Changed || PendingEditor(pair.Key) != null)) ||
-            CustomEditors.Any(editor => editor.HasPendingInput);
+        IsDirty = HasChanges();
         NotifyChanges();
         RefreshActions();
+    }
+
+    private bool HasChanges()
+    {
+        foreach (var (field, snapshot) in fields)
+            if (snapshot != null && (snapshot.ObservedChange || PendingEditor(field) != null)) return true;
+        foreach (var editor in editors)
+            if (editor.HasPendingInput && !fieldEditors.Contains(editor)) return true;
+        return false;
     }
 
     public void AcceptChanges()
@@ -303,9 +411,8 @@ public sealed partial class Form : FrameworkElement
     private static void ResetEditor(Field field)
     {
         field.EditBinding?.UpdateTarget();
-        if (field is { EditorTemplate: not null, Editor: { } custom })
-            foreach (var error in TemplateErrors(custom).ToArray())
-                if (error.BindingInError is BindingExpressionBase binding) binding.UpdateTarget();
+        if (field.EditorTemplate != null)
+            foreach (var binding in TemplateUpdates(field).ToArray()) binding.UpdateTarget();
         if (field.Editor is IPendingInputEditor pending) pending.DiscardInput();
     }
 
@@ -314,7 +421,8 @@ public sealed partial class Form : FrameworkElement
     private bool TryDiscard(Func<bool>? stillCurrent)
     {
         VerifyAccess();
-        if (IsSaving) return false;
+        if (IsSaving || switching) return false;
+        CheckPendingTemplates();
         if (!IsDirty) return true;
         if (ConfirmDiscard && !ConfirmDiscardChanges()) return false;
         if (stillCurrent != null && !stillCurrent()) return false;
@@ -342,6 +450,12 @@ public sealed partial class Form : FrameworkElement
             pending.CommitInput();
             if (!ReferenceEquals(draft, Edit)) return false;
         }
+        if (PendingTemplateEditor() is { } editor)
+        {
+            RefreshDirty();
+            FocusEditor(editor);
+            return false;
+        }
         // A standalone editor may already have lost focus to Save. Its rejected text
         // has no Field to report the failed conversion and the draft still holds the old value.
         foreach (var error in TemplateErrors(content))
@@ -352,18 +466,12 @@ public sealed partial class Form : FrameworkElement
                 return false;
             }
 
-        // Plain CLR drafts can change without notifying us while validation or a write awaits.
-        var values = handler == null ? null : fields.Values.OfType<Snapshot>()
-            .Where(snapshot => snapshot.Owner is not INotifyPropertyChanged).Distinct()
-            .Select(snapshot => (snapshot, snapshot.Value)).ToArray();
+        var values = handler == null ? null : CapturePlainValues();
+        var revision = editRevision;
         bool SameDraft()
         {
             if (!ReferenceEquals(draft, Edit) || !ReferenceEquals(context, DataContext)) return false;
-            if (values == null || values.All(pair => Equals(pair.snapshot.Value, pair.Value))) return true;
-            // This is the only notification for an edit made directly to a plain CLR property.
-            // Protect it from the next row change even if the draft was clean when saving began.
-            Edited();
-            return false;
+            return (values == null || Unchanged(values)) && PendingTemplateEditor() == null;
         }
 
         if (!await ValidateAsync(cancellationToken))
@@ -374,7 +482,10 @@ public sealed partial class Form : FrameworkElement
         cancellationToken.ThrowIfCancellationRequested();
         if (!ReferenceEquals(draft, Edit) || SaveCommand != command || SaveHandler != handler ||
             command?.CanExecute(null) == false || stillCurrent?.Invoke() == false) return false;
-        if (handler != null) return SameDraft() && await PersistAsync(draft, handler, SameDraft, cancellationToken);
+        // CanExecute itself is application code. Never persist data different
+        // from what was just validated, even if that callback returned true.
+        if (!SameDraft() || revision != editRevision || SaveCommand != command || SaveHandler != handler) return false;
+        if (handler != null) return await PersistAsync(draft, handler, SameDraft, cancellationToken);
         command!.Execute(null);
         return true;
     }

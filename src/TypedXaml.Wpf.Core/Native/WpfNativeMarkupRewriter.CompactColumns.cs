@@ -110,6 +110,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (!Has(name) && name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
                     members.Add(name);
             }
+            var hasRange = Has("FilterMin") || Has("FilterMax");
             if (!HasHeaderTemplate(column) && (query.SupportsGrid37 ||
                 !column.PropertyAssignments.Any(p => p is { XmlNamespace.Length: 0, PropertyName: "Bind" } &&
                     TryExtractColumnExpression(p, context.WithXmlNamespaces(column.XmlNamespaces), out _))))
@@ -125,7 +126,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     if (!grid.PropertyAssignments.Any(p => p.PropertyName is "Items.SearchMembers" or "SearchMembers"))
                         Offer("Searchable");
-                    if (!UsesFilterHeader(column)) Offer("Filter");
+                    if (!hasRange && !UsesFilterHeader(column)) Offer("Filter");
                 }
             }
             if (lookup)
@@ -141,7 +142,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             else
             {
                 if (flag is null) Offer("Editable");
-                if (!UsesFilterHeader(column)) Offer("Lookup");
+                if (!hasRange && !UsesFilterHeader(column)) Offer("Lookup");
                 if (flag is null || !isReadOnly) Offer("Editor");
                 if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
             }
@@ -157,9 +158,10 @@ internal sealed partial class WpfNativeMarkupRewriter
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
                 (a.Name.NamespaceName.Length != 0 || a.Name.LocalName != formatProbe &&
                  a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "Editable" or "IsReadOnly" or
-                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter" or "ClipboardContentBinding" or "Summary" or "SortMemberPath"))))
+                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter" or "FilterMin" or "FilterMax" or
+                    "ClipboardContentBinding" or "Summary" or "SortMemberPath"))))
         {
-            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, SortMemberPath, Searchable, Filter, FilterHeader, ClipboardContentBinding and Summary.");
+            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, SortMemberPath, Searchable, Filter, FilterMin, FilterMax, FilterHeader, ClipboardContentBinding and Summary.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
@@ -627,6 +629,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             column.Attribute("Editable")?.Remove();
             column.Attribute("Filter")?.Remove();
+            column.Attribute("FilterMin")?.Remove();
+            column.Attribute("FilterMax")?.Remove();
             if (column.Attribute("IsReadOnly") is null)
                 column.SetAttributeValue("IsReadOnly", isReadOnly ? "True" : "False");
             var format = column.Attribute("Format");

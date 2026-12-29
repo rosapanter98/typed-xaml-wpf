@@ -62,6 +62,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             if (current is { IsValueType: false } && current.SpecialType != SpecialType.System_String)
                 Report(context, line, column, requirement);
+            else if (current is not null && rowType is not null && value is not null)
+                PrepareSelectionKey(node, rowType, value.Trim(), current, context);
         }
 
         // A style or a binding can supply these values at run time. Only reject explicit
@@ -135,6 +137,64 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             Report(context, binding.Line, binding.Column, message);
         }
+    }
+
+    private System.Text.StringBuilder? selectionKeyMatchers;
+    private int selectionKeyCount;
+
+    // Save-and-switch proves uniqueness before and after the write. Compare without boxing
+    // every row's key, but leave hidden members, late-bound rows and old Controls on ReadKey.
+    private void PrepareSelectionKey(XamlObjectNode node, INamedTypeSymbol row, string path,
+        ITypeSymbol key, BindingContext context)
+    {
+        static bool Obsolete(ISymbol symbol) =>
+            symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute");
+        static bool Nameable(ITypeSymbol type)
+        {
+            for (var current = type as INamedTypeSymbol; current != null; current = current.ContainingType)
+                if (!current.CanBeReferencedByName || current.IsFileLocal || current.IsGenericType || Obsolete(current))
+                    return false;
+            return true;
+        }
+
+        if (IsDesignerPreview || string.IsNullOrEmpty(context.Document.ClassFullName) ||
+            path.IndexOf('.') >= 0 || row.TypeKind != TypeKind.Class || row.IsAbstract ||
+            !Nameable(row) || !context.Compilation.IsSymbolAccessibleWithin(row, context.Compilation.Assembly) ||
+            !elements.TryGetValue((node.Line, node.Column), out var nodes) || nodes.Length != 1) return;
+        var form = context.Compilation.GetTypeByMetadataName("TypedXaml.Wpf.Controls.Form");
+        if (form?.ContainingAssembly.Name != "TypedXaml.Wpf.Controls" ||
+            form.GetMembers("SelectionKeyMatcherProperty").IsEmpty) return;
+        // Arbitrary structs may give IEquatable<T> and object.Equals different semantics.
+        if (key.SpecialType is not (SpecialType.System_String or SpecialType.System_Boolean or
+                SpecialType.System_Char or SpecialType.System_DateTime) && !WpfCompiledBinding.IsNumericColumn(key) &&
+            key.TypeKind != TypeKind.Enum && key.ToDisplayString() is not
+                ("System.Guid" or "System.DateOnly" or "System.DateTimeOffset" or "System.TimeOnly" or "System.TimeSpan")) return;
+        if (!Nameable(key) || !context.Compilation.IsSymbolAccessibleWithin(key, context.Compilation.Assembly) ||
+            !WpfNativeDirectBindingPlanner.TryResolveSteps(row, path, context.Compilation, out var steps) ||
+            Obsolete(steps[0].Property) || Obsolete(steps[0].Property.GetMethod!)) return;
+        var grid = nodes[0];
+        var attribute = XName.Get("Form.SelectionKeyMatcher", WpfNativeImplicitProperties.ControlsNamespace);
+        if (grid.Attribute(attribute) is not null || grid.Element(attribute) is not null) return;
+        var prefix = Qualify("clr-namespace:" + context.Document.ClassNamespace);
+        var x = grid.GetPrefixOfNamespace(WpfXmlNamespaces.Xaml) ?? Qualify(WpfXmlNamespaces.Xaml);
+        var name = "__WXSG_SelectionKey_" + WpfNativeBindingCompiler.Identity(context.Document) + "_" +
+            (selectionKeyCount++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var rowName = row.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var keyName = key.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        grid.SetAttributeValue(attribute, "{" + x + ":Static " + prefix + ":" + name + ".Match}");
+        (selectionKeyMatchers ??= new()).AppendLine($$"""
+            public static class {{name}}
+            {
+                public static global::System.Func<string, object, object, bool?> Match { get; } = Compare;
+                private static bool? Compare(string path, object row, object key)
+                {
+                    if (path != {{CodeGenUtilities.EscapeStringLiteral(path)}} || row.GetType() != typeof({{rowName}}) ||
+                        !(key is {{keyName}} value)) return null;
+                    return global::System.Collections.Generic.EqualityComparer<{{keyName}}>.Default.Equals(
+                        value, (({{rowName}})row).{{CodeGenUtilities.EscapeIdentifier(path)}});
+                }
+            }
+            """);
     }
 
     private void RewriteFormNavigation(XamlObjectNode node, XamlPropertyAssignment assignment, BindingContext context,

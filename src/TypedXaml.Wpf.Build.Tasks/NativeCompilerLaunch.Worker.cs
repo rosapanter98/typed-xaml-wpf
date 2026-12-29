@@ -17,18 +17,31 @@ internal sealed partial class NativeCompilerLaunch
     private static readonly SemaphoreSlim WorkerSlot = new(1, 1);
     private static Worker? worker;
     private static Timer? expiry;
+    // A diagnostic description, guarded by WorkerSlot. Never log the worker key
+    // or any of the environment, paths or generator data that contributed to it.
+    private static string nextWorker = "worker started (first request)";
 
     internal int RunReusablePreparation(string workingDirectory, int timeoutSeconds, Action throwIfCancelled,
-        Action<string, bool> onLine, string input, string candidate, Action<string> trace, string? automaticScope = null)
+        Action<string, bool> onLine, string input, string candidate, Action<string> trace, string? automaticScope = null,
+        Action<string>? profile = null)
     {
         throwIfCancelled();
 #if NETFRAMEWORK
-        if (Environment.OSVersion.Platform != PlatformID.Win32NT || !WorkerSlot.Wait(0))
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT)
 #else
-        if (!OperatingSystem.IsWindows() || !WorkerSlot.Wait(0))
+        if (!OperatingSystem.IsWindows())
 #endif
+        {
+            profile?.Invoke("standalone (worker requires Windows)");
             return RunPreparation(workingDirectory, timeoutSeconds, throwIfCancelled, onLine, input, candidate);
+        }
+        if (!WorkerSlot.Wait(0))
+        {
+            profile?.Invoke("standalone (worker busy)");
+            return RunPreparation(workingDirectory, timeoutSeconds, throwIfCancelled, onLine, input, candidate);
+        }
 
+        bool requestLimitReached = false;
         try
         {
             expiry?.Dispose();
@@ -36,6 +49,8 @@ internal sealed partial class NativeCompilerLaunch
             var key = (automaticScope is null ? "explicit:" : "auto:" + automaticScope + ":") +
                 WorkerIdentity(workingDirectory);
             var reused = worker is not null && worker.CanReuse(key);
+            profile?.Invoke(reused ? "worker reused" : worker is null ? nextWorker :
+                worker.SameIdentity(key) ? "worker restarted (process unavailable)" : "worker restarted (identity changed)");
             if (!reused)
             {
                 RetireWorker();
@@ -44,7 +59,8 @@ internal sealed partial class NativeCompilerLaunch
             trace("Native compiler worker pid=" + worker!.Id.ToString(CultureInfo.InvariantCulture) +
                 " reused=" + (reused ? "true" : "false"));
             var result = worker.Run(timeoutSeconds, throwIfCancelled, onLine, input, candidate);
-            if (result == 0 && worker.Requests < 32)
+            requestLimitReached = result == 0 && worker.Requests >= 32;
+            if (result == 0 && !requestLimitReached)
             {
                 // A previous timer callback may already be queued. Only its own lease may expire.
                 Timer? lease = null;
@@ -56,6 +72,7 @@ internal sealed partial class NativeCompilerLaunch
                         if (expiry != lease) return;
                         expiry?.Dispose();
                         expiry = null;
+                        nextWorker = "worker restarted (idle timeout)";
                         RetireWorker();
                     }
                     finally { WorkerSlot.Release(); }
@@ -66,7 +83,15 @@ internal sealed partial class NativeCompilerLaunch
         finally
         {
             // Never replay a submitted request. On any failure close the entire job.
-            try { if (expiry is null) RetireWorker(); }
+            try
+            {
+                if (expiry is null)
+                {
+                    nextWorker = requestLimitReached ? "worker restarted (request limit)" :
+                        "worker restarted (previous request failed)";
+                    RetireWorker();
+                }
+            }
             finally { WorkerSlot.Release(); }
         }
     }
@@ -137,7 +162,8 @@ internal sealed partial class NativeCompilerLaunch
             Task.Factory.StartNew(() => output.Read(pipe, Encoding.UTF8, isError),
                 CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-        internal bool CanReuse(string identity) => identity == key && !WindowsProcess.WaitForExit(process, 0) &&
+        internal bool SameIdentity(string identity) => identity == key;
+        internal bool CanReuse(string identity) => SameIdentity(identity) && !WindowsProcess.WaitForExit(process, 0) &&
             !output.Complete && output.Lines.Count == 0;
 
 #if !NETFRAMEWORK

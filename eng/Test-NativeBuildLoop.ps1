@@ -139,6 +139,15 @@ function Native-Snapshot {
         Files = @(Snapshot-Files $owned $snapshotRoot); FileWrites = $writes
         Factories = @($factories | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) }) }
 }
+$profileArgs = @()
+if ([version]($version.Split('-')[0]) -ge [version]'3.9.0') {
+    $profileArgs = @('-p:TypedXamlBuildProfile=true')
+}
+function Assert-BuildProfile($Phase, [string]$Expected) {
+    if ($profileArgs.Count -and !(Select-String -LiteralPath $Phase.Log -SimpleMatch -Quiet -Pattern "Typed XAML build | $Expected")) {
+        throw "Unexpected Typed XAML build profile for $($Phase.Name). See $($Phase.Log)"
+    }
+}
 function Build-Phase([string]$Name, [bool]$ExpectSuccess = $true, [bool]$Restore = $false, [bool]$Diagnostic = $false,
     [string[]]$AdditionalArguments = @()) {
     $arguments = @('build', $project, '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $artifacts,
@@ -271,8 +280,9 @@ try {
     if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$version" -or
         @($assets.packageFolders.PSObject.Properties.Name).Count -ne 1 -or
         [IO.Path]::GetFullPath(@($assets.packageFolders.PSObject.Properties.Name)[0]).TrimEnd('\','/') -ine $packages.TrimEnd('\','/')) { throw 'Unexpected package version or fallback cache.' }
-    $unchanged = Build-Phase '02-no-change' -Diagnostic $true
+    $unchanged = Build-Phase '02-no-change' -Diagnostic $true -AdditionalArguments $profileArgs
     Assert-Same $baseline.Native $unchanged.Native 'No-change native outputs/state changed.'
+    Assert-BuildProfile $unchanged 'cache hit | 2 pages, 2 reused, 0 regenerated | compiler skipped'
     if (-not ([IO.File]::ReadAllText($unchanged.Log)).Contains('WXSG native preparation is unchanged; reused 2 prepared pages.')) { throw 'No-change build did not report native preparation reuse.' }
     $unchanged | Add-Member NoteProperty PreparationReused $true
 
@@ -333,7 +343,8 @@ try {
         $null = Read-Xml $statePath
         throw 'Truncated cache-state probe must be malformed XML.'
     } catch [Xml.XmlException] { }
-    $stateRecovery = Build-Phase '03-cache-state-recovery' -Diagnostic $true
+    $stateRecovery = Build-Phase '03-cache-state-recovery' -Diagnostic $true -AdditionalArguments $profileArgs
+    Assert-BuildProfile $stateRecovery 'cache miss (no valid publication) | 2 pages, 0 reused, 2 regenerated'
     Assert-Same @($baseline.Native.Files | Where-Object Path -ne $baseline.Native.StateRelative) @($stateRecovery.Native.Files | Where-Object Path -ne $stateRecovery.Native.StateRelative) 'Cache recovery rewrote good publication dependencies.'
     if ($stateRecovery.Native.InputSignature -cne $baseline.Native.InputSignature -or
         -not ([IO.File]::ReadAllText($stateRecovery.Log)).Contains('WXSG native preparation completed for 2 pages.')) { throw 'Malformed cache state did not trigger preparation and rebuild its state.' }
@@ -351,7 +362,8 @@ try {
     $before = @($baseline.Sources | Where-Object Path -eq 'SelectedView.xaml')[0]
     $after = @(Snapshot-Files @($selected) $source)[0]
     if ($before.Length -ne $after.Length -or $before.UtcTicks -ne $after.UtcTicks -or $before.SHA256 -ceq $after.SHA256) { throw 'The edit must change only content while preserving length and timestamp.' }
-    $changed = Build-Phase '05-equivalent-expression' -Diagnostic $true
+    $changed = Build-Phase '05-equivalent-expression' -Diagnostic $true -AdditionalArguments $profileArgs
+    Assert-BuildProfile $changed 'cache miss (XAML changed SelectedView.xaml) | 2 pages, 1 reused, 1 regenerated'
     $changedFactories = @($changed.Native.Files | Where-Object {
         $candidate = $_
         $name = [IO.Path]::GetFileName($candidate.Path)
@@ -437,7 +449,8 @@ try {
     $projectConfig = Join-Path $source 'xaml-sourcegen.config.json'
     $validConfig = '{"schemaVersion":1}'
     [IO.File]::WriteAllText($projectConfig, $validConfig)
-    $configBaseline = Build-Phase '10-project-config-baseline'
+    $configBaseline = Build-Phase '10-project-config-baseline' -AdditionalArguments $profileArgs
+    Assert-BuildProfile $configBaseline 'cache miss (shared inputs changed) | 2 pages, 0 reused, 2 regenerated'
     $metadataBefore = Get-Item -LiteralPath $projectConfig
     $configTime = $metadataBefore.LastWriteTimeUtc
     $configLength = $metadataBefore.Length

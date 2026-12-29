@@ -128,7 +128,8 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     internal string EmitColumnEditors(string classNamespace, string? cellQueue)
     {
-        if (IsDesignerPreview || columnEditorOwner is null && lookupColumns is null && columnSummaries is null && directColumns is null) return string.Empty;
+        if (IsDesignerPreview || columnEditorOwner is null && lookupColumns is null && columnSummaries is null &&
+            directColumns is null && selectionKeyMatchers is null) return string.Empty;
         var source = new StringBuilder("#nullable disable\n");
         if (classNamespace.Length != 0)
             source.Append("namespace ").Append(string.Join(".", classNamespace.Split('.').Select(CodeGenUtilities.EscapeIdentifier))).AppendLine("\n{");
@@ -142,6 +143,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (lookupColumns is not null) source.AppendLine(EmitLookupColumn(label));
         }
         if (columnSummaries is not null) source.AppendLine(EmitColumnSummaries());
+        if (selectionKeyMatchers is not null) source.Append(selectionKeyMatchers);
         if (directColumns is not null) source.AppendLine(EmitDirectColumns(cellQueue));
         if (classNamespace.Length != 0) source.AppendLine("}");
         return source.ToString();

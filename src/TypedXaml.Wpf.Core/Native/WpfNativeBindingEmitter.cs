@@ -203,7 +203,7 @@ internal static class WpfNativeBindingEmitter
         }
         if (includeLocalSupport && bindings.Any(binding => binding.FrameworkPayload is not
                 { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.BindingKind or WpfCompiledBinding.TwoWayBindingKind
-                    or WpfNativeCommandCalls.BindingKind }))
+                    or WpfNativeCommandCalls.BindingKind or WpfNativeFormHandlers.BindingKind }))
         {
             builder.AppendLine();
             ExpressionBindingEmitter.EmitHelpers(builder, memberIndent);
@@ -213,6 +213,8 @@ internal static class WpfNativeBindingEmitter
             builder.AppendLine();
             WpfNativeCommandEmitter.EmitHelpers(builder, memberIndent, exposeRunning);
         }
+        if (bindings.Any(binding => binding.FrameworkPayload is { FrameworkId: "WPF", BindingKind: WpfNativeFormHandlers.BindingKind }))
+            WpfNativeFormHandlers.EmitHelpers(builder, memberIndent, document);
         if (markupBindings.Any(binding => binding.Statements.Any(statement =>
                 statement.IndexOf(CollectionCountSignalEmitter.HelperName + ".For", StringComparison.Ordinal) >= 0)))
         {

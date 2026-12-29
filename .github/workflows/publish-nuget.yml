@@ -297,15 +297,14 @@ jobs:
           if-no-files-found: error
 
   # All parallel jobs consume the same immutable artifact ID, including on a partial rerun.
-  verify-tooling:
+  verify-migration:
     needs: verify
     runs-on: windows-latest
     env: *release-build
     outputs:
-      vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
       tool-archive: ${{ steps.migration.outputs.tool-archive }}
       tool-sha256: ${{ steps.migration.outputs.tool-sha256 }}
-      tooling-artifact-id: ${{ steps.tooling-artifact.outputs.artifact-id }}
+      tool-artifact-id: ${{ steps.tool-artifact.outputs.artifact-id }}
     steps:
       - *preserve-lines
       - &release-checkout
@@ -369,7 +368,7 @@ jobs:
               throw "Expected the core build SDK $env:BUILD_SDK. Selected $sdk."
           }
 
-      - name: Test migration and package-free ejection with the release archive
+      - name: Test migration, package-free ejection and watch with the release archive
         id: migration
         shell: pwsh
         env:
@@ -392,49 +391,20 @@ jobs:
               (Get-FileHash -LiteralPath $result.ToolPackage).Hash -cne $result.PackageSHA256) {
               throw 'Migration and package-free ejection did not pass with the verified release package.'
           }
+          if ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.9.0') {
+              $watchRoot = "$output-watch"
+              & ./eng/Test-WpfWatch.ps1 -OutputRoot $watchRoot -ConsumerSdk $buildSdk -LibraryPackage $candidate.PackagePath -ToolPackage $result.ToolPackage -PackageVersion $candidate.PackageVersion
+              $watch = Get-Content -LiteralPath (Join-Path $watchRoot 'result.json') -Raw | ConvertFrom-Json
+              if ($watch.Passed -ne $true -or $watch.PackageVersion -cne $candidate.PackageVersion -or
+                  $watch.ConsumerSdk -cne $buildSdk -or $watch.LibraryPackageSHA256 -cne $candidate.PackageSHA256 -or
+                  $watch.ToolPackageSHA256 -cne $result.PackageSHA256) {
+                  throw 'The installed watch command did not verify the candidate tool and WPF package.'
+              }
+          }
+
           "tool-package=$($result.ToolPackage)" >> $env:GITHUB_OUTPUT
           "tool-archive=$([IO.Path]::GetFileName($result.ToolPackage))" >> $env:GITHUB_OUTPUT
           "tool-sha256=$($result.PackageSHA256)" >> $env:GITHUB_OUTPUT
-
-      - name: Test the Visual Studio XAML Quick Action
-        id: quick-action
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $verified = $env:VERIFIED_ROOT
-          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-visual-studio-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-VisualStudioQuickFix.ps1 -OutputRoot $output
-          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($result.Passed -ne $true -or $result.PackageVersion -cne $candidate.PackageVersion -or
-              (Get-FileHash -LiteralPath $result.Vsix).Hash -cne $result.VsixSHA256) {
-              throw 'The Visual Studio Quick Actions archive did not pass verification for the release package version.'
-          }
-          "vsix=$($result.Vsix)" >> $env:GITHUB_OUTPUT
-          "vsix-sha256=$($result.VsixSHA256)" >> $env:GITHUB_OUTPUT
-
-      - name: Stage verified tooling at the artifact root
-        id: stage-tooling
-        shell: pwsh
-        env:
-          TOOL_PACKAGE: ${{ steps.migration.outputs.tool-package }}
-          TOOL_ARCHIVE: ${{ steps.migration.outputs.tool-archive }}
-          TOOL_HASH: ${{ steps.migration.outputs.tool-sha256 }}
-          VSIX: ${{ steps.quick-action.outputs.vsix }}
-          VSIX_HASH: ${{ steps.quick-action.outputs.vsix-sha256 }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $directory = Join-Path $env:RUNNER_TEMP "typed-xaml-release-tooling-$env:GITHUB_RUN_ATTEMPT"
-          New-Item -ItemType Directory -Path $directory | Out-Null
-          $tool = Join-Path $directory $env:TOOL_ARCHIVE
-          $vsix = Join-Path $directory 'TypedXaml.Wpf.VisualStudio.vsix'
-          Copy-Item -LiteralPath $env:TOOL_PACKAGE -Destination $tool
-          Copy-Item -LiteralPath $env:VSIX -Destination $vsix
-          if ((Get-FileHash -LiteralPath $tool).Hash -cne $env:TOOL_HASH -or
-              (Get-FileHash -LiteralPath $vsix).Hash -cne $env:VSIX_HASH) {
-            throw 'The staged tooling differs from the verified archives.'
-          }
-          "path=$directory" >> $env:GITHUB_OUTPUT
 
       - name: Check the CLI version on NuGet
         if: inputs.publish
@@ -445,11 +415,71 @@ jobs:
         run: |
           & ./eng/Publish-TypedXamlPackage.ps1 -CheckOnly -PackageId TypedXaml.Wpf.Tool -Version $env:VERSION -PackagePath $env:ARCHIVE
 
+      - name: Stage the verified CLI package
+        id: stage-tool
+        shell: pwsh
+        env:
+          TOOL_PACKAGE: ${{ steps.migration.outputs.tool-package }}
+          TOOL_ARCHIVE: ${{ steps.migration.outputs.tool-archive }}
+          TOOL_HASH: ${{ steps.migration.outputs.tool-sha256 }}
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP "typed-xaml-release-tooling-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          $tool = Join-Path $directory $env:TOOL_ARCHIVE
+          Copy-Item -LiteralPath $env:TOOL_PACKAGE -Destination $tool
+          if ((Get-FileHash -LiteralPath $tool).Hash -cne $env:TOOL_HASH) {
+              throw 'The staged CLI package differs from the verified archive.'
+          }
+          "path=$directory" >> $env:GITHUB_OUTPUT
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: tooling-artifact
+        id: tool-artifact
         with:
           name: typed-xaml-wpf-tooling-${{ github.run_attempt }}
-          path: ${{ steps.stage-tooling.outputs.path }}
+          path: ${{ steps.stage-tool.outputs.path }}
+          if-no-files-found: error
+
+  verify-vsix:
+    needs: verify
+    runs-on: windows-latest
+    env: *release-build
+    outputs:
+      vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
+      vsix-artifact-id: ${{ steps.vsix-artifact.outputs.artifact-id }}
+    steps:
+      - *preserve-lines
+      - *release-checkout
+      - *release-sdks
+      - *download-core
+      - *check-core
+      - *check-release-source
+
+      - name: Test the Visual Studio XAML Quick Action
+        id: quick-action
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = Get-Content -LiteralPath (Join-Path $env:VERIFIED_ROOT 'result.json') -Raw | ConvertFrom-Json
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-visual-studio-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-VisualStudioQuickFix.ps1 -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true -or $result.PackageVersion -cne $candidate.PackageVersion -or
+              (Get-FileHash -LiteralPath $result.Vsix).Hash -cne $result.VsixSHA256) {
+              throw 'The Visual Studio Quick Actions archive did not pass verification for the release package version.'
+          }
+          $vsix = Join-Path $env:RUNNER_TEMP 'TypedXaml.Wpf.VisualStudio.vsix'
+          Copy-Item -LiteralPath $result.Vsix -Destination $vsix
+          if ((Get-FileHash -LiteralPath $vsix).Hash -cne $result.VsixSHA256) {
+              throw 'The staged VSIX differs from the verified archive.'
+          }
+          "vsix=$vsix" >> $env:GITHUB_OUTPUT
+          "vsix-sha256=$($result.VsixSHA256)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: vsix-artifact
+        with:
+          name: typed-xaml-wpf-vsix-${{ github.run_attempt }}
+          path: ${{ steps.quick-action.outputs.vsix }}
           if-no-files-found: error
 
   verify-samples:
@@ -618,6 +648,23 @@ jobs:
           }
           $receipt | ConvertTo-Json | Set-Content -LiteralPath $path
 
+      - name: Verify compiler reuse with the SDK generators
+        shell: pwsh
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
+          if ([version]($candidate.PackageVersion.Split('-')[0]) -lt [version]'3.9.0') { exit 0 }
+          foreach ($major in 10, 11) {
+              $reuseRoot = Join-Path $env:RUNNER_TEMP "typed-xaml-sdk-reuse-$major-$env:GITHUB_RUN_ATTEMPT"
+              & ./eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $verified -OutputRoot $reuseRoot -SdkOnly -SdkMajor $major
+              $reuse = Get-Content -LiteralPath (Join-Path $reuseRoot 'result.json') -Raw | ConvertFrom-Json
+              if ($reuse.Passed -ne $true -or $reuse.SdkOnly -ne $true -or $reuse.SdkMajor -ne $major -or
+                  $reuse.WorkerPid -cnotmatch '^[1-9][0-9]*$' -or $reuse.PackageVersion -cne $candidate.PackageVersion) {
+                  throw "Incomplete .NET $major SDK compiler reuse checks."
+              }
+          }
+          exit 0
+
       - name: Test Native incremental builds and warning replay
         shell: pwsh
         run: |
@@ -779,6 +826,7 @@ jobs:
           if ($candidate -gt [version]'3.5.0') { $baselines += '3.5.0' }
           if ($candidate -gt [version]'3.6.0') { $baselines += '3.6.0' }
           if ($candidate -gt [version]'3.7.0') { $baselines += '3.7.0' }
+          if ($candidate -gt [version]'3.8.0') { $baselines += '3.8.0' }
           foreach ($baseline in $baselines) {
               $output = "$env:VERIFIED_ROOT-upgrade-$baseline"
               & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $env:VERIFIED_ROOT -Baseline $baseline -OutputRoot $output
@@ -891,14 +939,15 @@ jobs:
 
   # Every selected package has passed its own conflict check before the first sign-in.
   publish:
-    needs: [verify, verify-tooling, verify-samples, verify-installed, verify-desktop, consumer-compatibility, reproduce, native-package-arm64]
+    needs: [verify, verify-migration, verify-vsix, verify-samples, verify-installed, verify-desktop, consumer-compatibility, reproduce, native-package-arm64]
     if: >-
       !cancelled() &&
       inputs.publish &&
       inputs.recover-symbols-run == '' &&
       github.repository == 'rosapanter98/typed-xaml-wpf' &&
       needs.verify.result == 'success' &&
-      needs.verify-tooling.result == 'success' &&
+      needs.verify-migration.result == 'success' &&
+      needs.verify-vsix.result == 'success' &&
       needs.verify-samples.result == 'success' &&
       needs.verify-installed.result == 'success' &&
       needs.verify-desktop.result == 'success' &&
@@ -964,7 +1013,7 @@ jobs:
           & ./eng/Publish-TypedXamlPackage.ps1 -PackagePath (Join-Path package $env:PACKAGE_FILE) -PackageId TypedXaml.Wpf -Version $env:PACKAGE_VERSION
 
   publish-tool:
-    needs: [verify, verify-tooling, publish]
+    needs: [verify, verify-migration, publish]
     if: >-
       !cancelled() &&
       inputs.publish &&
@@ -981,7 +1030,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify-tooling.outputs.tooling-artifact-id }}
+          artifact-ids: ${{ needs.verify-migration.outputs.tool-artifact-id }}
           path: tooling
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -992,8 +1041,8 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
-          TOOL_FILE: ${{ needs.verify-tooling.outputs.tool-archive }}
-          TOOL_HASH: ${{ needs.verify-tooling.outputs.tool-sha256 }}
+          TOOL_FILE: ${{ needs.verify-migration.outputs.tool-archive }}
+          TOOL_HASH: ${{ needs.verify-migration.outputs.tool-sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $env:PACKAGE_VERSION
@@ -1011,7 +1060,7 @@ jobs:
       - name: Publish the verified CLI package
         shell: pwsh
         env:
-          TOOL_FILE: ${{ needs.verify-tooling.outputs.tool-archive }}
+          TOOL_FILE: ${{ needs.verify-migration.outputs.tool-archive }}
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
           NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
@@ -1263,7 +1312,7 @@ jobs:
           exit $LASTEXITCODE
 
   release-assets:
-    needs: [verify, verify-tooling, publish-tool, publish-controls, publish-symbols]
+    needs: [verify, verify-vsix, publish-tool, publish-controls, publish-symbols]
     if: >-
       !cancelled() &&
       inputs.publish &&
@@ -1286,7 +1335,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify-tooling.outputs.tooling-artifact-id }}
+          artifact-ids: ${{ needs.verify-vsix.outputs.vsix-artifact-id }}
           path: tooling
 
       - name: Attach the verified archives to the GitHub Release
@@ -1296,13 +1345,13 @@ jobs:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
           PACKAGE_HASH: ${{ needs.verify.outputs.sha256 }}
           SYMBOLS_HASH: ${{ needs.verify.outputs.symbols-sha256 }}
-          VSIX_HASH: ${{ needs.verify-tooling.outputs.vsix-sha256 }}
+          VSIX_HASH: ${{ needs.verify-vsix.outputs.vsix-sha256 }}
         run: |
           & ./eng/Publish-TypedXamlReleaseAssets.ps1 -Version $env:PACKAGE_VERSION -PackageDirectory package -PackageHash $env:PACKAGE_HASH -SymbolsHash $env:SYMBOLS_HASH -ToolingDirectory tooling -VsixHash $env:VSIX_HASH
 
   publish-vsix:
     # The VSIX manifest uses the stable channel. Never advertise a NuGet preview as a stable extension.
-    needs: [verify, verify-tooling, release-assets]
+    needs: [verify, verify-vsix, release-assets]
     if: >-
       !cancelled() &&
       github.repository == 'rosapanter98/typed-xaml-wpf' &&
@@ -1325,7 +1374,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.recover-vsix == ''
         with:
-          artifact-ids: ${{ needs.verify-tooling.outputs.tooling-artifact-id }}
+          artifact-ids: ${{ needs.verify-vsix.outputs.vsix-artifact-id }}
           path: tooling
 
       - name: Download the pinned VSIX from a published stable release
@@ -1365,7 +1414,7 @@ jobs:
         env:
           PACKAGE_VERSION: ${{ steps.recovery.outputs.version || needs.verify.outputs.package-version }}
           RECOVERY_HASH: ${{ steps.recovery.outputs.sha256 }}
-          VSIX_HASH: ${{ steps.recovery.outputs.sha256 || needs.verify-tooling.outputs.vsix-sha256 }}
+          VSIX_HASH: ${{ steps.recovery.outputs.sha256 || needs.verify-vsix.outputs.vsix-sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:PACKAGE_VERSION -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Publish only a stable extension.' }

@@ -24,17 +24,20 @@ internal static partial class WpfNativeControlBehaviorEmitter
     {
         if (plans is not { Count: > 0 }) return string.Empty;
         var search = plans.Any(p => p.SearchMembers.Count != 0);
+        var find = plans.Any(p => p.Find);
         var lookupPlans = plans.Where(p => p.SearchMembers.Any(m => m.LookupId >= 0)).ToArray();
         var lookupSearch = lookupPlans.Length != 0;
         var slots = plans.SelectMany(p => p.ColumnFilters.Select((filter, index) =>
-            (Name: ColumnFilterName(index, filter), Text: filter.Kind == WpfNativeColumnFilterKind.StringContains)))
+            (Name: ColumnFilterName(index, filter), Text: filter.Kind == WpfNativeColumnFilterKind.StringContains,
+                Delayed: p.FilterHeaderDelay > 0 && filter.HeaderSlot >= 0 && filter.Kind == WpfNativeColumnFilterKind.StringContains)))
             .Distinct().ToArray();
-        var dynamicFilter = search || slots.Length > 0;
-        var needSearchCallback = search || slots.Any(slot => slot.Text);
+        var dynamicFilter = plans.Any(p => !p.Find && p.SearchMembers.Count != 0) || slots.Length > 0;
+        var delayedHeaders = slots.Any(slot => slot.Delayed);
+        var needSearchCallback = search || slots.Any(slot => slot.Text && !slot.Delayed);
         var needFilterCallback = slots.Any(slot => !slot.Text);
         var factories = new StringBuilder();
         static bool HeadersOnly(WpfNativeCollectionPlan plan) =>
-            plan.Filter is null && plan.SearchMembers.Count == 0 && plan.ColumnFilters.Count != 0 &&
+            plan.Filter is null && (plan.Find || plan.SearchMembers.Count == 0) && plan.ColumnFilters.Count != 0 &&
             plan.ColumnFilters.All(f => f.HeaderSlot >= 0);
 
         static string Contains(string read, string term) =>
@@ -62,19 +65,25 @@ internal static partial class WpfNativeControlBehaviorEmitter
             }
             foreach (var group in plan.GroupBy)
                 configure.AppendLine($"                    if (view.CanGroup) view.GroupDescriptions.Add(new global::System.Windows.Data.PropertyGroupDescription({CodeGenUtilities.EscapeStringLiteral(group)}));");
-            if (plan.SearchMembers.Count != 0 || plan.Filter is not null || plan.ColumnFilters.Count != 0)
+            if (plan.Find)
+            {
+                EmitFindMatcher(plan, factories, Contains);
+                configure.AppendLine($"                    query.Find = new GridFind((global::System.Windows.Controls.DataGrid)list, Find{plan.Id});");
+            }
+            var searchFilter = !plan.Find && plan.SearchMembers.Count != 0;
+            if (searchFilter || plan.Filter is not null || plan.ColumnFilters.Count != 0)
             {
                 string predicate = "item is " + plan.RowType + " row";
                 if (plan.Filter is { } filter)
                     predicate += " && row." + CodeGenUtilities.EscapeIdentifier(filter);
-                if (plan.SearchMembers.Count != 0 || plan.ColumnFilters.Count != 0)
+                if (searchFilter || plan.ColumnFilters.Count != 0)
                 {
                     // A view may outlive its grid. Capture only text, typed filters and matching
                     // key snapshots. Never retain a grid, lookup column or editor in its predicate.
                     var arguments = new List<string>();
                     var parameters = new List<string>();
                     var conditions = new List<string>();
-                    if (plan.SearchMembers.Count != 0)
+                    if (searchFilter)
                     {
                         arguments.Add("GetSearch(list)?.Trim()");
                         parameters.Add("string term");
@@ -101,7 +110,9 @@ internal static partial class WpfNativeControlBehaviorEmitter
                         switch (col.Kind)
                         {
                             case WpfNativeColumnFilterKind.StringContains:
-                                arguments.Add(read + "?.Trim()");
+                                arguments.Add(plan.FilterHeaderDelay > 0 && col.HeaderSlot >= 0
+                                    ? $"query.TextHeaders.Applied(HeaderFilter{col.HeaderSlot}Property)"
+                                    : read + "?.Trim()");
                                 parameters.Add("string " + term);
                                 conditions.Add("(string.IsNullOrEmpty(" + term + ") || " + Contains(col.Read, term) + ")");
                                 break;
@@ -110,16 +121,42 @@ internal static partial class WpfNativeControlBehaviorEmitter
                                 parameters.Add("string " + term);
                                 conditions.Add("(string.IsNullOrWhiteSpace(" + term + ") || string.Equals(" + col.Read + ", " + term + ", global::System.StringComparison.Ordinal))");
                                 break;
+                            case WpfNativeColumnFilterKind.ValueMinimum:
+                            case WpfNativeColumnFilterKind.ValueMaximum:
+                                CaptureValue(i, read, col.ValueType);
+                                var lower = col.Kind == WpfNativeColumnFilterKind.ValueMinimum;
+                                var other = lower ? WpfNativeColumnFilterKind.ValueMaximum : WpfNativeColumnFilterKind.ValueMinimum;
+                                // Both endpoints of a column are consecutive, in either order.
+                                // Skip the getter when inactive, and evaluate it only once otherwise.
+                                if (i + 1 < plan.ColumnFilters.Count && plan.ColumnFilters[i + 1] is { } next &&
+                                    next.Kind == other && next.Member == col.Member)
+                                {
+                                    var value = "__range" + i;
+                                    var second = "term" + (i + 1);
+                                    var min = lower ? term : second;
+                                    var max = lower ? second : term;
+                                    var pattern = col.RowIsNullable ? col.ValueType : "var";
+                                    i++;
+                                    CaptureValue(i, "Get" + ColumnFilterName(i, next) + "(list)", next.ValueType);
+                                    conditions.Add($"(!{min}.HasValue && !{max}.HasValue || {col.Read} is {pattern} {value} && " +
+                                        $"(!{min}.HasValue || {value} >= {min}.Value) && (!{max}.HasValue || {value} <= {max}.Value))");
+                                }
+                                else
+                                    conditions.Add($"(!{term}.HasValue || {col.Read} {(lower ? ">=" : "<=")} {term}.Value)");
+                                break;
                             case WpfNativeColumnFilterKind.ValueExact:
-                                var valueVar = "__f" + i;
-                                arguments.Add(read + " is " + col.ValueType + " " + valueVar +
-                                    " ? (" + col.ValueType + "?)" + valueVar + " : (" + col.ValueType + "?)null");
-                                parameters.Add(col.ValueType + "? " + term);
+                                CaptureValue(i, read, col.ValueType);
                                 var match = col.RowIsNullable
                                     ? "global::System.Nullable.Equals<" + col.ValueType + ">(" + col.Read + ", " + term + ")"
                                     : "global::System.Collections.Generic.EqualityComparer<" + col.ValueType + ">.Default.Equals(" + col.Read + ", " + term + ".Value)";
                                 conditions.Add("(!" + term + ".HasValue || " + match + ")");
                                 break;
+                        }
+
+                        void CaptureValue(int index, string getter, string type)
+                        {
+                            arguments.Add($"{getter} is {type} __f{index} ? ({type}?)__f{index} : ({type}?)null");
+                            parameters.Add($"{type}? term{index}");
                         }
                     }
                     // Header controls alone should not make WPF copy an entire list
@@ -152,6 +189,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     }
                     else factories.AppendLine($"        return item => {matchRow};");
                     factories.AppendLine("    }");
+                    if (plan.FilterHeaderDelay > 0)
+                        configure.AppendLine($"                    query.TextHeaders = DelayedHeaders.Attach(list, query, {plan.FilterHeaderDelay});");
                     configure.AppendLine($"                    query.ReadFilter = () => Filter{plan.Id}({string.Join(", ", arguments)});");
                     if (plan.DeferFilterRefresh)
                         configure.AppendLine("                    query.DeferFilterRefresh = true;");
@@ -174,7 +213,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 {
                     configure.AppendLine($"                        if (view.CanFilter && {live}.CanChangeLiveFiltering)");
                     configure.AppendLine("                        {");
-                    var liveMembers = plan.SearchMembers.Select(m => m.Member).Concat(plan.ColumnFilters.Select(f => f.Member));
+                    var liveMembers = plan.ColumnFilters.Select(f => f.Member);
+                    if (searchFilter) liveMembers = plan.SearchMembers.Select(m => m.Member).Concat(liveMembers);
                     if (plan.Filter is { } filterName) liveMembers = liveMembers.Append(filterName);
                     foreach (var member in liveMembers.Distinct())
                         configure.AppendLine($"                            {live}.LiveFilteringProperties.Add({CodeGenUtilities.EscapeStringLiteral(member)});");
@@ -190,8 +230,10 @@ internal static partial class WpfNativeControlBehaviorEmitter
         {{Property("QueryPlan", "int", "-1", "OnQueryChanged")}}
         {{Property("QuerySource", "global::System.Collections.IEnumerable", "null", "OnQueryChanged")}}
         {{(search ? Property("Search", "string", "null", "OnSearchChanged") : "")}}
-        {{string.Concat(slots.Select(slot => Property(slot.Name, slot.Text ? "string" : "object", "null", slot.Text ? "OnSearchChanged" : "OnFilterChanged")))}}
+        {{string.Concat(slots.Select(slot => Property(slot.Name, slot.Text ? "string" : "object", "null", slot.Delayed ? "OnDelayedHeaderChanged" : slot.Text ? "OnSearchChanged" : "OnFilterChanged")))}}
         {{EmitFilterHeaders(owner, plans)}}
+        {{(delayedHeaders ? TextHeaderDelay : "")}}
+        {{(find ? GridFindSupport : "")}}
         {{factories}}
             private static readonly global::System.Windows.DependencyProperty QueryStateProperty =
                 global::System.Windows.DependencyProperty.RegisterAttached("QueryState", typeof(QueryState), typeof({{owner}}));
@@ -243,23 +285,28 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 list.SetValue(QueryStateProperty, query);
         {{(lookupSearch ? "        if (" + string.Join(" || ", lookupPlans.Select(p => "plan == " + p.Id)) + ") query.WatchLookups((global::System.Windows.Controls.DataGrid)list);" : "")}}
                 list.SetCurrentValue(global::System.Windows.Controls.ItemsControl.ItemsSourceProperty, view);
+        {{(find ? "        if (global::System.Object.ReferenceEquals(list.GetValue(QueryStateProperty), query)) query.Find?.Attach();" : "")}}
             }
 
         {{(lookupSearch ? QueryLookupChanged : "")}}
             private sealed class QueryState
             {
+        {{(find ? "        internal GridFind Find;" : "")}}
+        {{(delayedHeaders ? "        internal DelayedHeaders TextHeaders;" : "")}}
                 internal readonly global::System.Windows.Data.CollectionViewSource Source =
                     new global::System.Windows.Data.CollectionViewSource();
                 internal void Detach()
                 {
+        {{(find ? "            Find?.Detach();" : "")}}
+        {{(delayedHeaders ? "            TextHeaders?.Detach();" : "")}}
                     Source.Source = null;
         {{(lookupSearch ? "            WatchLookups(null);" : "")}}
         {{(dynamicFilter ? "            DetachFilter();" : "")}}
                 }
-        {{(lookupSearch ? QueryLookups : "")}}
+        {{(lookupSearch ? QueryLookups(lookupPlans.Any(p => p.Find), lookupPlans.Any(p => !p.Find)) : "")}}
         {{(dynamicFilter ? QuerySearch : "")}}
             }
-        {{(needSearchCallback ? QuerySearchChanged : "")}}
+        {{(needSearchCallback ? QuerySearchChanged(find, dynamicFilter) : "")}}
         {{(needFilterCallback ? QueryFilterChanged : "")}}
         """;
     }
@@ -271,7 +318,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
             }
         """;
 
-    private const string QueryLookups = """
+    private static string QueryLookups(bool find, bool filter) => $$"""
                 private global::System.Windows.Controls.DataGrid lookupGrid;
 
                 internal void WatchLookups(global::System.Windows.Controls.DataGrid grid)
@@ -291,13 +338,13 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
                 internal void RefreshLookups()
                 {
-                    if (pending || detached || lookupGrid == null || string.IsNullOrWhiteSpace(GetSearch(lookupGrid))) return;
-                    pending = true;
-                    QueueRefresh();
+                    if (lookupGrid == null || string.IsNullOrWhiteSpace(GetSearch(lookupGrid))) return;
+        {{(find ? "            if (Find != null) { Find.Restart(); return; }" : "")}}
+        {{(filter ? "            if (pending || detached) return;\n            pending = true;\n            QueueRefresh();" : "")}}
                 }
         """;
 
-    private const string QuerySearchChanged = """
+    private static string QuerySearchChanged(bool find, bool filter) => $$"""
             private static void OnSearchChanged(global::System.Windows.DependencyObject target,
                 global::System.Windows.DependencyPropertyChangedEventArgs args)
             {
@@ -306,7 +353,9 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 // Treat null, empty, and differences in outer whitespace as the same term.
                 var oldTerm = (args.OldValue as string)?.Trim() ?? string.Empty;
                 var newTerm = (args.NewValue as string)?.Trim() ?? string.Empty;
-                if (oldTerm != newTerm) query.FilterChanged();
+                if (oldTerm == newTerm) return;
+        {{(find ? "        if (args.Property == SearchProperty && query.Find != null) { query.Find.Restart(); return; }" : "")}}
+        {{(filter ? "        query.FilterChanged();" : "")}}
             }
         """;
 

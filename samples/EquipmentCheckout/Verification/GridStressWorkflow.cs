@@ -74,7 +74,7 @@ internal static partial class GridStress
     private static void MeasureWorkflow(bool stock, int count, int steps, int seed, bool validate) =>
         new WorkflowRun(count, steps, seed, validate).Run(stock);
 
-    private sealed class WorkflowRun(int count, int steps, int seed, bool validate)
+    private sealed partial class WorkflowRun(int count, int steps, int seed, bool validate)
     {
         private const int Width = 860, Height = 640, RowHeight = 26;
         private readonly Dictionary<string, Operation> operations = [];

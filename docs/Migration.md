@@ -92,7 +92,9 @@ When upgrading from 0.x, remove `TypedXamlBackend` and
 The previous spellings still work. Replace the name in the project or shared
 props file and keep its value. If both names supply different values, the
 build reports [TX0302](Diagnostics.md#tx0302). Remove the old setting.
-[Process reuse](NativeDevelopment.md#optional-compiler-process-reuse) with peer generators remains experimental.
+[Process reuse](NativeDevelopment.md#optional-compiler-process-reuse) is
+automatic for eligible local builds. Forcing reuse with unrecognized
+generators remains experimental.
 
 For DataGrid rows, prefer `tx:DataGrid.RowType`. Existing `tx:Grid.RowType`
 and shorthand `tx:RowType` still compile. Specify the type only once, or
@@ -391,6 +393,33 @@ shape without `fixes`. A scan can finish with exit code `0` and report
 warnings for files it could not read or parse. If there are such warnings,
 `--fix --apply` exits with code `1` before writing changes. Invalid arguments
 return `2`.
+
+### Verify which template triggers compile directly
+
+Use `--perf --verify` on Windows with a **trusted project or solution**.
+It evaluates MSBuild projects and can run restore and custom build targets.
+Plain `--perf` stays a source-only scan.
+
+~~~powershell
+dotnet typed-xaml analyze .\MyApp.csproj --perf --verify
+dotnet typed-xaml analyze .\MyApp.sln --perf --verify --json --scratch E:\TestSpace
+~~~
+
+For eligible `PERF002` findings the tool requests compiler decisions without
+enabling direct bindings. It groups builds by project and configuration,
+including Debug, Release and declared project and solution configurations.
+A trigger becomes
+`Info` only when every condition compiled directly in every target framework
+and configuration. The report checks exact binding locations and the source
+hash. This verifies the binding path. Measure scrolling in your app to check
+the effect on frame time.
+
+If a build fails, a configuration disables direct bindings, a condition uses
+WPF or evidence is missing, stale or ambiguous, the finding stays `High` with
+a reason. Projects and solutions with additional target platforms also stay
+`High`. Loose files and directories need a project or solution for proof.
+The JSON schema stays the same. `--scratch` selects an existing directory for
+temporary build artifacts. Use `--fix` and `--apply` in a separate scan.
 
 ## Install the CLI and Visual Studio extension
 

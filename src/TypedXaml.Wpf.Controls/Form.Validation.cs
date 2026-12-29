@@ -168,6 +168,7 @@ public sealed partial class Form
                 {
                     if (editor is IPendingInputEditor { InvalidInput: true } invalid)
                         Add(new($"{field.MessageCaption} needs {invalid.InvalidMessage}.", field.Bind), field, editor);
+                    if (field.EditorTemplate == null && !Validation.GetHasError(editor)) continue;
                     IEnumerable<ValidationError> bindingErrors = Validation.GetErrors(editor);
                     if (field.EditorTemplate != null) bindingErrors = bindingErrors.Concat(TemplateErrors(editor));
                     foreach (var error in bindingErrors)

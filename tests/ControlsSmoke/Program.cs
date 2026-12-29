@@ -19,22 +19,33 @@ internal static class Program
     {
         if (args is ["--gallery"] or [])
             return new Application().Run(new GalleryWindow());
-        if (args is not ["--verify-controls"] || !EquipmentCheckout.Verification.CheckoutProbeDesktop.IsPrivate())
+        if (args is not ["--verify-controls" or "--measure-form-edits" or "--measure-grid-fill"] ||
+            !EquipmentCheckout.Verification.CheckoutProbeDesktop.IsPrivate())
             throw new InvalidOperationException("Run through eng/Test-Controls.ps1 on the private test desktop.");
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Dispatcher.InvokeAsync(async () =>
         {
             try
             {
+                if (args is ["--measure-form-edits" or "--measure-grid-fill"])
+                {
+                    if (args[0] == "--measure-grid-fill") GridFillBenchmark.Run();
+                    else await FormEditingProbe.Run();
+                    app.Shutdown(0);
+                    return;
+                }
                 await VerifyGallery();
                 await VerifyThemes();
                 LayoutChecks.Run();
                 await StateChecks.Run();
                 await DetailChecks.Run();
                 await GridPasteChecks.Run();
+                await GridFillChecks.Run();
                 await InputChecks.Run();
                 await FormChecks.Run();
+                await GuardedCommandChecks.Run();
                 await FormValidationChecks.Run();
+                await FormHandlerChecks.Run();
                 await FormNavigationChecks.Run();
                 await FormDraftChecks.Run();
                 await PendingInputChecks.Run();

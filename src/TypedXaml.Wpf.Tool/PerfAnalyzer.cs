@@ -86,17 +86,23 @@ internal static partial class PerfAnalyzer
     [GeneratedRegex(@"Project\([^)]+\)\s*=\s*""[^""]+"",\s*""([^""]+\.csproj)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SlnProjectPattern();
 
-    internal static int Run(string[] args, CancellationToken token)
+    internal static async Task<int> RunAsync(string[] args, CancellationToken token)
     {
-        if (!TryParseArgs(args, out var targetArg, out var json, out var fix, out var apply, out var showHelp))
+        const string usage = """
+            dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]
+            dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf --verify [--scratch <directory>] [--json]
+            """;
+        if (!TryParseArgs(args, out var targetArg, out var json, out var fix, out var apply, out var verify,
+            out var scratch, out var showHelp))
         {
-            Console.Error.WriteLine("Usage: dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]");
+            Console.Error.WriteLine("Usage: " + usage);
             return 2;
         }
 
         if (showHelp)
         {
-            Console.WriteLine("dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]");
+            Console.WriteLine(usage);
+            Console.WriteLine("--verify builds trusted projects to check direct trigger coverage.");
             return 0;
         }
 
@@ -109,7 +115,15 @@ internal static partial class PerfAnalyzer
                 return 2;
             }
 
-            var (report, fixes, analyzedContents) = AnalyzeTargetCore(input, computeFixes: fix, token);
+            if (scratch is not null && !Directory.Exists(scratch))
+            {
+                Console.Error.WriteLine("The scratch directory must already exist.");
+                return 2;
+            }
+            var verification = verify ? new TriggerVerification() : null;
+            var (report, fixes, analyzedContents) = AnalyzeTargetCore(input, computeFixes: fix, token, verification);
+            if (verification is not null)
+                report = await verification.VerifyAsync(report, Path.GetFullPath(scratch ?? Path.GetTempPath()), token);
             token.ThrowIfCancellationRequested();
             foreach (var warning in report.ParseWarnings)
                 Console.Error.WriteLine(warning);
@@ -129,7 +143,7 @@ internal static partial class PerfAnalyzer
                 Console.WriteLine(FormatJsonReport(report, fix ? fixes : null));
             else
             {
-                Console.Write(FormatTextReport(report));
+                Console.Write(FormatTextReport(report, verify));
                 if (fix)
                     Console.Write(FormatFixesText(fixes, applied: apply));
             }
@@ -150,12 +164,16 @@ internal static partial class PerfAnalyzer
         out bool json,
         out bool fix,
         out bool apply,
+        out bool verify,
+        out string? scratch,
         out bool showHelp)
     {
         target = null;
         json = false;
         fix = false;
         apply = false;
+        verify = false;
+        scratch = null;
         showHelp = false;
         var perfSeen = false;
 
@@ -185,6 +203,16 @@ internal static partial class PerfAnalyzer
                 fix = true;
                 continue;
             }
+            if (arg == "--verify" && !verify)
+            {
+                verify = true;
+                continue;
+            }
+            if (arg == "--scratch" && scratch is null && i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+            {
+                scratch = args[++i];
+                continue;
+            }
             if (arg == "--apply" && !apply)
             {
                 apply = true;
@@ -198,7 +226,7 @@ internal static partial class PerfAnalyzer
             return false;
         }
 
-        return perfSeen && (!apply || fix);
+        return perfSeen && (!apply || fix) && !(verify && fix) && (scratch is null || verify);
     }
 
     private static string? ResolveInputPath(string? targetArg)
@@ -228,10 +256,11 @@ internal static partial class PerfAnalyzer
         AnalyzeTargetCore(inputPath, computeFixes: false).Report;
 
     private static (PerfReport Report, IReadOnlyList<PerfFix> Fixes, IReadOnlyDictionary<string, byte[]> AnalyzedContents)
-        AnalyzeTargetCore(string inputPath, bool computeFixes, CancellationToken token = default)
+        AnalyzeTargetCore(string inputPath, bool computeFixes, CancellationToken token = default,
+            TriggerVerification? verification = null)
     {
         var fullInput = Path.GetFullPath(inputPath);
-        var targets = DiscoverXamlTargets(fullInput, out var projectsScanned);
+        var targets = DiscoverXamlTargets(fullInput, out var projectsScanned, verification);
         var findings = new List<PerfFinding>();
         var fixes = new List<PerfFix>();
         var analyzedContents = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
@@ -266,7 +295,7 @@ internal static partial class PerfAnalyzer
             try
             {
                 var fileFixes = snapshot is not null ? new List<PerfFix>() : null;
-                var fileFindings = AnalyzeXamlCore(content, file, project, fileFixes);
+                var fileFindings = AnalyzeXamlCore(content, file, project, fileFixes, verification);
                 findings.AddRange(fileFindings);
                 if (fileFixes is { Count: > 0 })
                 {
@@ -295,30 +324,25 @@ internal static partial class PerfAnalyzer
             .ThenBy(f => f.Start)
             .ToArray();
 
-        var fileSummaries = sortedFindings
-            .GroupBy(f => f.File, StringComparer.OrdinalIgnoreCase)
+        var report = new PerfReport(fullInput, projectsScanned, targets.Count, SummarizeFiles(sortedFindings), sortedFindings, warnings);
+        return (report, sortedFixes, analyzedContents);
+    }
+
+    private static bool IsLocalFile(string root, string file)
+    {
+        var relative = Path.GetRelativePath(root, file);
+        return !Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    private static PerfFileSummary[] SummarizeFiles(IEnumerable<PerfFinding> findings) =>
+        findings.GroupBy(f => f.File, StringComparer.OrdinalIgnoreCase)
             .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
             .Select(group =>
             {
                 var items = group.ToArray();
-                return new PerfFileSummary(
-                    items[0].Project,
-                    group.Key,
-                    items.Length,
-                    CountBySeverity(items),
-                    CountByRule(items));
-            })
-            .ToArray();
-
-        var report = new PerfReport(fullInput, projectsScanned, targets.Count, fileSummaries, sortedFindings, warnings);
-        return (report, sortedFixes, analyzedContents);
-
-        static bool IsLocalFile(string root, string file)
-        {
-            var relative = Path.GetRelativePath(root, file);
-            return !Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
-        }
-    }
+                return new PerfFileSummary(items[0].Project, group.Key, items.Length,
+                    CountBySeverity(items), CountByRule(items));
+            }).ToArray();
 
     internal static IReadOnlyList<PerfFinding> AnalyzeXaml(string xaml, string filePath, string projectPath = "") =>
         AnalyzeXamlCore(xaml, filePath, projectPath, fixes: null);
@@ -327,7 +351,8 @@ internal static partial class PerfAnalyzer
         string xaml,
         string filePath,
         string projectPath,
-        List<PerfFix>? fixes)
+        List<PerfFix>? fixes,
+        TriggerVerification? verification = null)
     {
         var document = XDocument.Parse(xaml, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
         const string design = "http://schemas.microsoft.com/expression/blend/2008";
@@ -341,6 +366,7 @@ internal static partial class PerfAnalyzer
         var findings = new List<PerfFinding>();
         var lineStarts = fixes is not null ? BuildLineStarts(xaml) : null;
         VisitElement(document.Root, enclosingDataTemplate: null, new PanelResources(), fixes is not null ? xaml : null, lineStarts, filePath, projectPath, findings, fixes);
+        verification?.Capture(document, xaml, findings);
         return findings;
     }
 
@@ -1476,7 +1502,8 @@ internal static partial class PerfAnalyzer
     private static (int Line, int Column) GetLineInfo(IXmlLineInfo info) =>
         info.HasLineInfo() ? (info.LineNumber, info.LinePosition) : (1, 1);
 
-    private static List<(string Project, string File)> DiscoverXamlTargets(string fullInput, out int projectsScanned)
+    private static List<(string Project, string File)> DiscoverXamlTargets(string fullInput, out int projectsScanned,
+        TriggerVerification? verification)
     {
         var results = new List<(string Project, string File)>();
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1512,6 +1539,8 @@ internal static partial class PerfAnalyzer
             {
                 if (seenFiles.Add(file))
                     results.Add((projectPath, file));
+                else
+                    verification?.SharedPages.Add(file);
             }
         }
 
@@ -1743,7 +1772,7 @@ internal static partial class PerfAnalyzer
         return counts;
     }
 
-    internal static string FormatTextReport(PerfReport report)
+    internal static string FormatTextReport(PerfReport report, bool verify = false)
     {
         using var writer = new StringWriter();
         var totalBySeverity = CountBySeverity(report.Findings);
@@ -1791,7 +1820,13 @@ internal static partial class PerfAnalyzer
         foreach (var rule in AllRules)
         {
             var count = totalByRule[rule.Id];
-            writer.WriteLine($"    {rule.Id} [{rule.Severity,-6}] {rule.Title}: {count}");
+            var severity = rule.Severity.ToString();
+            if (verify && rule == Perf002 && count != 0)
+            {
+                var direct = report.Findings.Count(f => f.RuleId == rule.Id && f.Severity == PerfSeverity.Info);
+                if (direct != 0) severity = direct == count ? "Info" : "Mixed";
+            }
+            writer.WriteLine($"    {rule.Id} [{severity,-6}] {rule.Title}: {count}");
         }
 
         return writer.ToString();

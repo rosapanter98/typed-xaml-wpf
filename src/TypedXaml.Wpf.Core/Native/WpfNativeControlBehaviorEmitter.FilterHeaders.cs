@@ -14,6 +14,44 @@ internal static partial class WpfNativeControlBehaviorEmitter
             .Select(item => $"new HeaderFilterDefinition({item.Id}, HeaderFilter{item.Filter.HeaderSlot}Property, typeof({item.Filter.ValueType}), {CodeGenUtilities.EscapeStringLiteral(item.Filter.Member)})")
             .ToArray();
         if (definitions.Length == 0) return "";
+        var delayed = plans.Where(plan => plan.FilterHeaderDelay > 0)
+            .Select(plan => "definition.Plan == " + plan.Id).ToArray();
+        var delayKeys = delayed.Length == 0 ? "" : $$"""
+                bool composing = false;
+                if (input is global::System.Windows.Controls.TextBox && ({{string.Join(" || ", delayed)}}))
+                {
+                    DelayedHeaders Headers() =>
+                        input.GetBindingExpression(property)?.DataItem is global::System.Windows.Controls.DataGrid grid
+                            ? DelayedHeaders.Get(grid) : null;
+                    void Compose(bool value)
+                    {
+                        if (composing == value) return;
+                        composing = value;
+                        Headers()?.Compose(definition.Slot, value);
+                    }
+                    void Composition(object source, global::System.Windows.Input.TextCompositionEventArgs e) =>
+                        Compose(e.RoutedEvent == global::System.Windows.Input.TextCompositionManager.PreviewTextInputStartEvent);
+                    input.AddHandler(global::System.Windows.Input.TextCompositionManager.PreviewTextInputStartEvent,
+                        new global::System.Windows.Input.TextCompositionEventHandler(Composition), true);
+                    input.AddHandler(global::System.Windows.Input.TextCompositionManager.PreviewTextInputEvent,
+                        new global::System.Windows.Input.TextCompositionEventHandler(Composition), true);
+                    void CancelComposition()
+                    {
+                        if (!composing) return;
+                        composing = false;
+                        Headers()?.CancelComposition(definition.Slot);
+                    }
+                    input.LostKeyboardFocus += (s, e) => CancelComposition();
+                    panel.Unloaded += (s, e) => CancelComposition();
+                    input.PreviewKeyDown += (s, e) =>
+                    {
+                        if (composing || e.Key != global::System.Windows.Input.Key.Enter) return;
+                        Headers()?.Apply();
+                        e.Handled = true;
+                    };
+                }
+            """;
+        var skipComposition = delayed.Length == 0 ? "" : "if (composing) return;";
         return $$"""
             // Each header instance owns only the controls. The grid retains the value
             // when WPF recycles an off-screen header or replaces its template.
@@ -124,6 +162,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     property = global::System.Windows.Controls.Primitives.Selector.SelectedItemProperty;
                     empty = choices[0];
                 }
+        {{delayKeys}}
 
                 // The default header sizes its content to the selected text. Stretch
                 // only the stock default, and restore it before the header is reused.
@@ -182,6 +221,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 {
                     var grid = input.GetBindingExpression(property)?.DataItem as global::System.Windows.Controls.DataGrid;
                     if (grid == null || GetQueryPlan(grid) != definition.Plan) return;
+                    {{(delayed.Length == 0 ? "" : "DelayedHeaders.Get(grid)?.CancelComposition(all ? null : definition.Slot);")}}
                     if (!all) grid.ClearValue(definition.Slot);
                     else foreach (var filter in HeaderFilters)
                         if (filter.Plan == definition.Plan) grid.ClearValue(filter.Slot);
@@ -192,6 +232,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 clearAll.Click += (s, e) => { e.Handled = true; Clear(true); };
                 panel.PreviewKeyDown += (s, e) =>
                 {
+                    {{skipComposition}}
                     var all = e.Key == global::System.Windows.Input.Key.Delete &&
                         e.KeyboardDevice.Modifiers == (global::System.Windows.Input.ModifierKeys.Control | global::System.Windows.Input.ModifierKeys.Shift);
                     if (!all && (e.Key != global::System.Windows.Input.Key.Escape ||
@@ -203,6 +244,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 // grippers retain the stock sort, drag and resize behavior.
                 panel.KeyDown += (s, e) =>
                 {
+                    {{skipComposition}}
                     if (e.Key == global::System.Windows.Input.Key.Enter ||
                         e.Key == global::System.Windows.Input.Key.Space && !(input is global::System.Windows.Controls.TextBox))
                         e.Handled = true;
@@ -212,4 +254,118 @@ internal static partial class WpfNativeControlBehaviorEmitter
             }
         """;
     }
+
+    // Keep the draft on the grid, even if WPF replaces the header mid-keystroke.
+    // Other query changes can still run against the last applied text.
+    private const string TextHeaderDelay = """
+            private static void OnDelayedHeaderChanged(global::System.Windows.DependencyObject target,
+                global::System.Windows.DependencyPropertyChangedEventArgs args)
+            {
+                if (target.GetValue(QueryStateProperty) is QueryState query)
+                    query.TextHeaders?.Changed(args.Property, args.OldValue as string, args.NewValue as string);
+            }
+
+            private sealed class DelayedHeaders
+            {
+                private static readonly global::System.Windows.DependencyProperty StateProperty =
+                    global::System.Windows.DependencyProperty.RegisterAttached("State", typeof(DelayedHeaders), typeof(DelayedHeaders));
+                private readonly global::System.Windows.Controls.ItemsControl grid;
+                private QueryState query;
+                private readonly global::System.Windows.Threading.DispatcherTimer timer;
+                private readonly global::System.Collections.Generic.Dictionary<global::System.Windows.DependencyProperty, string> applied =
+                    new global::System.Collections.Generic.Dictionary<global::System.Windows.DependencyProperty, string>();
+                private global::System.Windows.DependencyProperty composing;
+
+                private DelayedHeaders(global::System.Windows.Controls.ItemsControl grid)
+                {
+                    this.grid = grid;
+                    timer = new global::System.Windows.Threading.DispatcherTimer(
+                        global::System.Windows.Threading.DispatcherPriority.Background, grid.Dispatcher);
+                    timer.Tick += (s, e) => Apply();
+                    grid.SetValue(StateProperty, this);
+                }
+
+                internal static DelayedHeaders Get(global::System.Windows.Controls.ItemsControl grid) =>
+                    grid.GetValue(StateProperty) as DelayedHeaders;
+
+                internal static DelayedHeaders Attach(global::System.Windows.Controls.ItemsControl grid, QueryState query, int milliseconds)
+                {
+                    var state = Get(grid) ?? new DelayedHeaders(grid);
+                    state.query = query;
+                    state.timer.Interval = global::System.TimeSpan.FromMilliseconds(milliseconds);
+                    grid.Loaded += state.Resume;
+                    grid.Unloaded += state.Pause;
+                    return state;
+                }
+
+                internal void Detach()
+                {
+                    timer.Stop();
+                    grid.Loaded -= Resume;
+                    grid.Unloaded -= Pause;
+                    query = null;
+                    // The editor can outlive a source swap. A new query starts with
+                    // the current terms except for unfinished IME composition.
+                    var previous = composing != null && applied.TryGetValue(composing, out var text) ? text : null;
+                    applied.Clear();
+                    if (previous != null) applied[composing] = previous;
+                }
+
+                private void Resume(object sender, global::System.Windows.RoutedEventArgs e) => Restart();
+                private void Pause(object sender, global::System.Windows.RoutedEventArgs e) => timer.Stop();
+
+                private void Restart()
+                {
+                    timer.Stop();
+                    if (query != null && applied.Count != 0 && composing == null && grid.IsLoaded) timer.Start();
+                }
+
+                internal string Applied(global::System.Windows.DependencyProperty slot) =>
+                    applied.TryGetValue(slot, out var term) ? term : (grid.GetValue(slot) as string)?.Trim();
+
+                internal void Changed(global::System.Windows.DependencyProperty slot, string before, string after)
+                {
+                    before = before?.Trim() ?? "";
+                    after = after?.Trim() ?? "";
+                    if (before == after) return;
+                    if (!applied.TryGetValue(slot, out var previous)) previous = before;
+                    // IME composition can temporarily replace the old term with empty text.
+                    if (previous == after || (after.Length == 0 && composing != slot))
+                    {
+                        applied.Remove(slot);
+                        if (applied.Count == 0) timer.Stop();
+                        if (previous != after) query.FilterChanged();
+                        return;
+                    }
+                    applied[slot] = previous;
+                    Restart();
+                }
+
+                internal void Compose(global::System.Windows.DependencyProperty slot, bool active)
+                {
+                    if (active) composing = slot;
+                    else if (composing == slot) composing = null;
+                    if (query == null) applied.Clear();
+                    Restart();
+                }
+
+                internal void CancelComposition(global::System.Windows.DependencyProperty slot)
+                {
+                    var current = composing;
+                    if (current == null || slot != null && current != slot) return;
+                    composing = null;
+                    if (applied.TryGetValue(current, out var previous)) grid.SetCurrentValue(current, previous);
+                    if (query == null) applied.Clear();
+                    Restart();
+                }
+
+                internal void Apply()
+                {
+                    timer.Stop();
+                    if (query == null || applied.Count == 0 || composing != null) return;
+                    applied.Clear();
+                    query.Update();
+                }
+            }
+        """;
 }

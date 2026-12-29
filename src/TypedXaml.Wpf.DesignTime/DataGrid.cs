@@ -6,6 +6,17 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <summary>Describes the row type and read-only column list to the XAML editor.</summary>
 public static class DataGrid
 {
+    /// <summary>Identifies how Search handles matches. Filter is the default. Find reveals matches in the current view.</summary>
+    public static readonly DependencyProperty SearchModeProperty =
+        DependencyProperty.RegisterAttached("SearchMode", typeof(string), typeof(DataGrid), new PropertyMetadata("Filter"));
+
+    /// <summary>Gets the requested search mode.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static string GetSearchMode(WpfDataGrid grid) => (string)grid.GetValue(SearchModeProperty);
+
+    /// <summary>Stores the search mode for the editor.</summary>
+    public static void SetSearchMode(WpfDataGrid grid, string value) => grid.SetValue(SearchModeProperty, value);
+
     /// <summary>Identifies grids that show filter editors on eligible compact columns.</summary>
     public static readonly DependencyProperty FilterHeadersProperty =
         DependencyProperty.RegisterAttached("FilterHeaders", typeof(bool), typeof(DataGrid));
@@ -16,6 +27,17 @@ public static class DataGrid
 
     /// <summary>Stores the filter header option for the editor.</summary>
     public static void SetFilterHeaders(WpfDataGrid grid, bool value) => grid.SetValue(FilterHeadersProperty, value);
+
+    /// <summary>Identifies the delay in milliseconds after typing in generated text filter headers.</summary>
+    public static readonly DependencyProperty FilterHeaderDelayProperty =
+        DependencyProperty.RegisterAttached("FilterHeaderDelay", typeof(int), typeof(DataGrid));
+
+    /// <summary>Gets the requested text filter delay, or zero to filter immediately.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static int GetFilterHeaderDelay(WpfDataGrid grid) => (int)grid.GetValue(FilterHeaderDelayProperty);
+
+    /// <summary>Stores the text filter delay for the editor.</summary>
+    public static void SetFilterHeaderDelay(WpfDataGrid grid, int value) => grid.SetValue(FilterHeaderDelayProperty, value);
 
     /// <summary>Identifies grids that apply multiple filter changes in one dispatcher turn.</summary>
     public static readonly DependencyProperty DeferFilterRefreshProperty =

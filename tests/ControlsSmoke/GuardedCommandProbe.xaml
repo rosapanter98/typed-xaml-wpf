@@ -1,0 +1,20 @@
+<UserControl x:Class="ControlsSmoke.GuardedCommandProbe" DataType="GuardWorkspace"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls">
+    <StackPanel>
+        <StackPanel.InputBindings>
+            <KeyBinding Gesture="Ctrl+N" Command="{Binding Command, ElementName=NewCheckout}" CommandParameter="Key"/>
+        </StackPanel.InputBindings>
+        <Button x:Name="NewCheckout" Content="New checkout" CommandParameter="Button">
+            <Button.Command>
+                <ui:GuardedCommand Form="{Binding ElementName=LoanForm}" Command="{Bind NewCheckoutCommand}"/>
+            </Button.Command>
+        </Button>
+        <Menu>
+            <MenuItem x:Name="NewMenu" Header="New" Command="{Binding Command, ElementName=NewCheckout}" CommandParameter="Menu"/>
+        </Menu>
+        <ui:Form x:Name="LoanForm" Edit="{Bind Draft}" ConfirmDiscard="True">
+            <ui:Field x:Name="Borrower" Bind="Borrower"/>
+            <ui:Field x:Name="Quantity" Bind="Quantity"/>
+        </ui:Form>
+    </StackPanel>
+</UserControl>

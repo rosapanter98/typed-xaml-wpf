@@ -770,6 +770,50 @@ public sealed partial class DirectBindingTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_dispatcher_queue_failed_nested_post_keeps_earlier_accepted_updates(bool profile)
+    {
+        var fixture = PrepareSharedDispatcherQueue();
+        if (profile)
+            fixture = PrepareQueuedTargets(fixture, true, "DEBUG", DispatchProfileSymbol, "TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE");
+        RunOnSta(() =>
+        {
+            var (asm, left) = LoadLiveView(fixture);
+            var right = ParseLiveView(asm, fixture.Result.PreparedXaml);
+            var type = asm.GetType("NativePrepareFixture.SharedQueueVm", true)!;
+            dynamic first = left.DataContext = Activator.CreateInstance(type)!;
+            dynamic second = right.DataContext = Activator.CreateInstance(type)!;
+            var dispatcher = left.Dispatcher;
+            void Pump() => dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+            var failure = new InvalidOperationException("Nested post failed");
+            Exception? observed = null;
+            void FailPost(object? sender, DispatcherHookEventArgs args)
+            {
+                if (!dispatcher.CheckAccess() && args.Operation.Priority == DispatcherPriority.Normal) throw failure;
+            }
+            first.OnRead = new Action<string>(name =>
+            {
+                if (name != "Title") return;
+                first.OnRead = null;
+                dispatcher.Hooks.OperationPosted += FailPost;
+                try { Task.Run(() => { second.Title = "nested"; }).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException ex) { observed = ex; }
+                finally { dispatcher.Hooks.OperationPosted -= FailPost; }
+            });
+            Task.Run(() => { first.Title = "outer"; first.Count = 7; }).GetAwaiter().GetResult();
+            Pump();
+            Assert.Same(failure, observed);
+            Assert.Equal("outer", ((TextBlock)left.FindName("TitleLabel")).Text);
+            Assert.Equal("7", ((TextBlock)left.FindName("CountLabel")).Text);
+            Task.Run(() => { second.Title = "recovered"; }).GetAwaiter().GetResult();
+            Pump();
+            Assert.Equal("recovered", ((TextBlock)right.FindName("TitleLabel")).Text);
+        });
+    }
+
     [Fact]
     public void Shared_dispatcher_queue_restores_remaining_bits_when_a_callback_throws()
     {

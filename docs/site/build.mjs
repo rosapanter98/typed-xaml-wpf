@@ -19,8 +19,8 @@ const gallery = [
   'vsix-showcase.jpg'
 ]
 const tutorials = [
-  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.8',
-    description: 'Upgrade to TypedXaml.Wpf 3.8 for checked migration, saved drafts, grid filters and paste, runtime profiling and experimental expression updates.' },
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.9',
+    description: 'Upgrade to TypedXaml.Wpf 3.9 for grid search, range filters, fill down, guarded commands, profile comparisons and saved expression updates.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',

@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
     [Parameter(Mandatory)][string]$OutputRoot,
-    [ValidateSet('1.5.0','2.10.2','3.0.0-rc.1','3.0.0','3.3.0','3.5.0','3.6.0','3.7.0')][string]$Baseline = '2.10.2',
+    [ValidateSet('1.5.0','2.10.2','3.0.0-rc.1','3.0.0','3.3.0','3.5.0','3.6.0','3.7.0','3.8.0')][string]$Baseline = '2.10.2',
     [ValidateNotNullOrEmpty()][string]$BaselineVerificationRoot
 )
 

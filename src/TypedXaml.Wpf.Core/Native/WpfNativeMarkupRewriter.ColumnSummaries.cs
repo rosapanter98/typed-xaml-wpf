@@ -287,7 +287,8 @@ internal sealed partial class WpfNativeMarkupRewriter
     private static XElement FilterHeaderPanel(ColumnFilterHeader header, XNamespace wpf, string wpfQual)
     {
         XName Attached(string name) => wpfQual.Length == 0 ? XName.Get(name) : wpf + name;
-        const string help = "Filter this column. Esc clears this filter. Ctrl+Shift+Delete clears all header filters.";
+        var help = (header.Delayed ? "Pause typing or press Enter to filter. " : "Filter this column. ") +
+            "Esc clears this filter. Ctrl+Shift+Delete clears all header filters.";
         var input = new XElement(wpf + (header.Text ? "TextBox" : "ComboBox"),
             new XAttribute("MinHeight", 24), new XAttribute("MinWidth", 64),
             new XAttribute("FontWeight", "Normal"), new XAttribute("TabIndex", 0),

@@ -38,10 +38,11 @@ public partial class LoanWorkspace : UserControl
 #if CHECKOUT_CONTROLS_27 && !CHECKOUT_CONTROLS_37
         InputBindings.Add(new KeyBinding(model.CopyLoanIdCommand, Key.C, ModifierKeys.Control | ModifierKeys.Shift));
 #endif
-#if CHECKOUT_FORMS_26
-        LoanForm.Validator = model.ValidateLoanAsync;
+#if CHECKOUT_FORMS_26 && !CHECKOUT_CONTROLS_39
+        // Older packages accept only untyped delegates assigned in code.
+        LoanForm.Validator = (value, token) => model.ValidateLoanAsync((CheckoutDraft)value, token);
 #if CHECKOUT_CONTROLS_38
-        LoanForm.SaveHandler = model.SaveLoanAsync;
+        LoanForm.SaveHandler = (value, token) => model.SaveLoanAsync((CheckoutDraft)value, token);
         TypedXaml.Wpf.Controls.Form.SetSelectionKeyPath(Loans, nameof(Data.Checkout.Id));
         Unsaved.AllowRevert = true;
 #endif

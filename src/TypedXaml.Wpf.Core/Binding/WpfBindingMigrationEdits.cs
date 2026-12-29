@@ -16,6 +16,7 @@ using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.MiniLanguageParsing.Bindings;
 using XamlToCSharpGenerator.MiniLanguageParsing.Text;
 using TypedXaml.Wpf.Core.Framework;
+using TypedXaml.Wpf.Core.Native;
 using TypedXaml.Wpf.Core.Parsing;
 
 namespace TypedXaml.Wpf.Core.Binding;
@@ -97,7 +98,7 @@ internal sealed class WpfBindingMigrationEdits
     }
 
     internal static WpfBindingMigrationQuickFix? TypedImport(string source, TextSpan selection,
-        IReadOnlyDictionary<string, string> prefixes, bool supportsEditor36, bool supportsEditor37 = true)
+        IReadOnlyDictionary<string, string> prefixes, bool supportsEditor36, bool supportsEditor37 = true, bool supportsEditor39 = true)
     {
         if (prefixes.ContainsKey("tx") || source.IndexOf("tx:", StringComparison.Ordinal) < 0)
             return null;
@@ -127,7 +128,10 @@ internal sealed class WpfBindingMigrationEdits
                 if (!value.StartsWith("{tx:", StringComparison.Ordinal)) return null;
                 var kind = value.Substring(4).Split(' ', '\t', '\r', '\n', '}', ',')[0];
                 if (kind is not ("Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or
-                    "Error" or "Async" or "TemplateBind" or "Control") && !(kind == "Loc" && supportsEditor36))
+                    "Error" or "Async" or "TemplateBind" or "Control") && !(kind == "Loc" && supportsEditor36) &&
+                    !(kind == "Handler" && supportsEditor39 && attribute.Name.Namespace == XNamespace.None &&
+                        attribute.Name.LocalName is "Validator" or "SaveHandler" &&
+                        attribute.Parent?.Name == XName.Get("Form", WpfNativeImplicitProperties.ControlsNamespace)))
                     return null;
                 if (kind == "Loc" && !supportsEditor37 && value.IndexOf(',') >= 0)
                 {
@@ -422,7 +426,7 @@ internal sealed class WpfBindingMigrationEdits
         var quoteWidth = XamlQuotedValueSemantics.IsWrapped(token) ? 1 : 0;
         var start = beforeClose.Length - token.Length + quoteWidth;
         var end = beforeClose.Length - quoteWidth;
-        // Loc trims its key after removing the quotes. Keep any padding in the
+        // Loc and Handler trim after removing the quotes. Keep any padding in the
         // source when applying a correction, including encoded XML whitespace.
         if (trimKey)
         {

@@ -1,6 +1,6 @@
-# Paste a block of cells into a WPF DataGrid
+# Paste or fill a block of cells in a WPF DataGrid
 
-Install [TypedXaml.Wpf.Controls](Controls.md) 3.8 and bind
+Install [TypedXaml.Wpf.Controls](Controls.md) 3.8 or later and bind
 `ui:GridPaste.Handler` to a `GridPasteHandler` delegate. Select the first
 destination cell and press **Ctrl+V**. An active text editor or filter
 box keeps its normal paste behavior.
@@ -27,6 +27,47 @@ proposal, including your normal business rules, and publish one replacement
 or use a database transaction. Return an error before changing anything if
 the proposal fails. The control never invokes row setters, runs editor
 validation rules or tries to undo application writes.
+
+## Fill down from the top row (3.9)
+
+Add `ui:GridPaste.FillDown="True"` to enable **Ctrl+D**. This shortcut
+requires a handler and defaults to off. Use cell selection to fill individual
+columns or keep WPF's whole-row selection to fill every visible column.
+
+~~~xml
+<DataGrid x:Name="Allocations" tx:RowType="local:AllocationDraft"
+          ItemsSource="{Binding Current.Rows}"
+          ui:GridPaste.Handler="{Binding Paste, Mode=OneTime}"
+          ui:GridPaste.FillDown="True" SelectionUnit="Cell"
+          SelectionMode="Extended" CanUserAddRows="False">
+    <Column Bind="Requested" Editable="True" />
+    <Column Bind="Available" Editable="True" />
+</DataGrid>
+~~~
+
+Select one rectangle at least two rows tall. The first row in sorted,
+filtered view order supplies the values, even if you selected it last.
+The handler receives one proposal for the remaining rows in view and
+visible column order. A three-row, two-column selection proposes four
+changes. Hidden columns are skipped. Rejection leaves the selection and
+current cell in place.
+
+Fill reads each source property once. Keep getters free of side effects.
+If a getter silently changes another property, the proposal can still
+contain the earlier value. A decimal displayed as `25.58`
+can fill as `25.5789`. Dates keep their time, enums keep their type and a
+lookup using `SelectedValuePath` copies the bound key. The handler is
+responsible for checking whether a key is valid for each destination.
+No text conversion or clipboard access occurs. Call
+`GridPaste.TryFillDown(grid)` for a button or application command. It
+requires the same handler and works with the shortcut disabled.
+
+Both source and destination columns need a direct, writable scalar
+property of the same type. Active edits, gaps, duplicate target members,
+changed rows or columns, and repeated references to a selected item in
+the view reject the operation before the handler runs. To detect repeated
+items, fill scans the current view once, including rows outside the
+viewport. It does not scroll or create cell editors.
 
 ## Validate the proposed rows together
 
@@ -73,7 +114,7 @@ allocation and a notifying `Current` property. The proposal is read-only.
 Its `Item` references point to the actual rows. Stage changes separately
 and complete the handler synchronously.
 
-## Mapping and errors
+## Text paste mapping and errors
 
 - Paste starts at `CurrentCell` and follows the sorted, filtered view and
   visible column order, including rows outside the viewport. Each proposed
@@ -94,8 +135,9 @@ and complete the handler synchronously.
   outside the viewport, WPF exposes the same `Binding.Source` for an implicit
   row and `Source={x:Null}`. Paste assumes the row in that case. Mark columns
   that intentionally bind to null as read-only.
-- Read-only cells, lookups, enums, dates, templates, custom converters and
-  nested property paths are unsupported. The grid rejects malformed or
+- Text paste rejects lookups, enums and dates. Both operations reject
+  read-only cells, templates, custom converters and nested property
+  paths. The grid rejects malformed or
   uneven rows, duplicate destinations, changed targets, active row edits
   and rectangles that extend beyond existing rows or visible columns.
 - `GridPaste.GetError(grid)` reports the first failure. Its `Description`
@@ -107,6 +149,7 @@ To use the same checks without the clipboard, call
 handler accepts the proposal. Set the handler to `null` to remove the paste command.
 
 Return a `GridPasteError` for expected failures. Unexpected application
-exceptions propagate to the caller of `TryPaste`. The routed paste command
-reports a failure and asks the user to check the values before retrying,
+exceptions from the handler propagate to the caller of `TryPaste` or
+`TryFillDown`. The routed commands report a failure and ask the user to
+check the values before retrying,
 since a handler may already have written data.

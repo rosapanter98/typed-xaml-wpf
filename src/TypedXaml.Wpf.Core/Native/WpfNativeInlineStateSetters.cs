@@ -210,7 +210,7 @@ internal sealed class WpfNativeInlineStateSetters
         }
         if (head.EndsWith("Extension", StringComparison.Ordinal))
             head = head.Substring(0, head.Length - "Extension".Length);
-        return head is "Bind" or "Expression" or "Visible" or "Not" or "Call" or "Format" or "Async" or "Resource" or "TemplateBind" or "Control" or "Error";
+        return head is "Bind" or "Expression" or "Visible" or "Not" or "Call" or "Handler" or "Format" or "Async" or "Resource" or "TemplateBind" or "Control" or "Error";
     }
 
     internal static bool TryParseStateAttribute(string xmlNamespace, string localName, bool implicitProperties,

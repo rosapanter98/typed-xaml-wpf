@@ -17,7 +17,8 @@ namespace TypedXaml.Wpf.Core.Native;
 
 internal sealed partial class WpfNativeMarkupRewriter
 {
-    private sealed record LookupColumn(XName Name, XAttribute Choices, int Id, string? ReadKey, string? ReadLabel, string? SortPath);
+    private sealed record LookupColumn(XName Name, XAttribute Choices, int Id, string? ReadKey, string? ReadLabel,
+        string? SortPath, string? RenameProperty = null);
     private Dictionary<XElement, LookupColumn>? lookupColumns;
     // A grid's query is lowered before its child columns. Reserve the same identity for
     // each searched lookup so the runtime does not depend on display index or header text.
@@ -130,9 +131,15 @@ internal sealed partial class WpfNativeMarkupRewriter
         var choices = new XAttribute("ChoicesBinding", "");
         var name = XName.Get("__WXSG_Lookup_" + WpfNativeBindingCompiler.Identity(context.Document),
             "clr-namespace:" + context.Document.ClassNamespace);
+        // A direct string rename cannot change the subscriptions. Nested paths, item keys,
+        // mutable keys and implicit ToString labels still require the full choice walk.
+        var renameProperty = item is { IsReferenceType: true } && key is not null && display is not null &&
+            IsMember(key.Value) && IsMember(display.Value) && key.Value != display.Value &&
+            selected is not null && IsFilterableScalar(selected) && displayType?.SpecialType == SpecialType.System_String
+            ? display.Value : null;
         lookupColumns ??= new();
         lookupColumns.Add(element, new LookupColumn(name, choices, lookupId >= 0 ? lookupId : nextLookupId++, readKey, readLabel,
-            AcceptsSort(sortType) ? sortPath : null));
+            AcceptsSort(sortType) ? sortPath : null, renameProperty));
         if (!IsDesignerPreview) RegisterColumn(lookup, expression, choices, bindings);
         return true;
 

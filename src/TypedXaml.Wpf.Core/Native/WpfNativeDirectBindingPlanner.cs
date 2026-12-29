@@ -1089,12 +1089,17 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                 if (HasColumnQuery(child) || child.Name.LocalName == "DataGrid.Columns" && child.Elements().Any(HasColumnQuery))
                     return true;
 
+        static bool Enabled(XAttribute? option) => bool.TryParse(option?.Value, out var enabled) && enabled;
         static bool HasColumnQuery(XElement column) => column.Name.LocalName == "Column" &&
-            (column.Attribute("Sort") is not null || column.Attribute("Filter") is not null);
+            (column.Attribute("Sort") is not null || column.Attribute("Filter") is not null ||
+             column.Attribute("FilterMin") is not null || column.Attribute("FilterMax") is not null ||
+             Enabled(column.Attribute("FilterHeader")));
         foreach (var attr in element.Attributes())
         {
             if (attr.IsNamespaceDeclaration) continue;
             var local = attr.Name.LocalName;
+            if (targetOwner.Name == "DataGrid" && local is ("FilterHeaders" or "DataGrid.FilterHeaders") && Enabled(attr))
+                return true;
             if (local.StartsWith("Items.", StringComparison.Ordinal) ||
                 local is "ComboBox.Searchable" or "Searchable" or "Search" or "Filter" or "SortBy" or "GroupBy" or "QuerySource" or "QueryPlan")
                 return true;

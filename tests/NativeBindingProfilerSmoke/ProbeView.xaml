@@ -21,5 +21,17 @@
             <Column Bind="Name" />
             <Column Bind="{= Price * Quantity}" Format="N2" />
         </DataGrid>
+        <ItemsControl x:Name="Badges" ItemsSource="{tx:Bind Rows}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="{x:Type local:Loan}">
+                    <TextBlock x:Name="Status" Text="Loan" />
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{tx:Bind IsOverdue}" Value="True">
+                            <Setter TargetName="Status" Property="Foreground" Value="Red" />
+                        </DataTrigger>
+                    </DataTemplate.Triggers>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
     </StackPanel>
 </UserControl>

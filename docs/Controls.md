@@ -1,9 +1,10 @@
 # Typed XAML controls for WPF
 
-The optional `TypedXaml.Wpf.Controls` package adds one WPF assembly and brings in the matching Typed XAML build tools. Apps that use only `TypedXaml.Wpf` keep their existing runtime dependencies. Install the controls in your WPF project with `dotnet add package TypedXaml.Wpf.Controls`. Declare the `ui` prefix as shown below.
+The optional `TypedXaml.Wpf.Controls` package adds one WPF assembly and brings in the matching Typed XAML build tools. Apps that use only `TypedXaml.Wpf` keep their existing runtime dependencies. Install the controls in your WPF project with `dotnet add package TypedXaml.Wpf.Controls`. Use `ui` for controls and `tx` for features such as typed form handlers.
 
 ```xml
 <UserControl xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+             xmlns:tx="urn:typed-xaml"
              DataType="local:CheckoutViewModel" xmlns:local="clr-namespace:EquipmentCheckout">
     <Grid Rows="Auto,Auto" Spacing="12" Loading="{Bind IsBusy}">
         <ui:ResponsiveWrapPanel ItemMinWidth="180" Spacing="12">
@@ -195,6 +196,47 @@ In 3.7, `GestureScope` names the ancestor where the palette listens for unhandle
 `Gesture` supplies the displayed shortcut and automation text. An opener can bind its tooltip to `OpenGestureText`. If your app already registers shortcuts, omit `GestureScope` and keep `Shortcut` as a searchable hint. [Checkout](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/LoanWorkspace.xaml) shows the complete setup.
 
 Search keeps the host's collection filter intact. Hidden, collapsed and disabled commands are skipped by keyboard navigation. `HasMatches` follows changes to the title, shortcut and visibility of each command while the palette is open. Disabled commands still count as visible matches. If the app hides the selected command, use the arrow keys to choose another before pressing Enter.
+
+### Guard a command that leaves a draft (3.9)
+
+Wrap the action once and share the same command with a menu, key binding
+or palette entry. Each host still supplies its own `CommandParameter`.
+
+~~~xml
+<Grid x:Name="Workspace">
+    <StackPanel>
+        <Button x:Name="NewCheckout" Content="New checkout">
+            <Button.Command>
+                <ui:GuardedCommand Form="{Binding ElementName=LoanForm}"
+                                   Command="{Bind NewCheckoutCommand}"/>
+            </Button.Command>
+        </Button>
+        <ui:Form x:Name="LoanForm" Edit="{Bind Draft}" ConfirmDiscard="True"
+                 SaveHandler="{tx:Handler SaveLoanAsync}">
+            <ui:Field Bind="Borrower"/>
+        </ui:Form>
+    </StackPanel>
+    <ui:CommandPalette GestureScope="{Binding ElementName=Workspace}">
+        <ui:PaletteCommand Title="New checkout" Gesture="Ctrl+N"
+                           Command="{Binding Command, ElementName=NewCheckout}"/>
+    </ui:CommandPalette>
+</Grid>
+~~~
+
+Set `ConfirmDiscard="True"` on the [form](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md).
+A dirty form with confirmation disabled blocks the action. With a
+`SaveHandler`, the user can save, discard or keep editing. A successful
+save must finish before the action runs. An ordinary `SaveCommand` alone
+cannot confirm persistence. If validation or the write fails, the draft
+stays open. **Discard** lets the user leave without saving invalid input.
+A superseded request or disabled command prevents navigation.
+An empty, clean form can start its first draft once loaded.
+
+For navigation in code, await `form.TryLeaveAsync(cancellationToken)`
+and proceed only on `true`. These guards apply to the actions you wire.
+Window closing keeps its existing behavior.
+
+### Navigation pane and breadcrumbs
 
 The navigation pane starts open with no toggle. Set `IsPaneToggleVisible="True"` to add a keyboard-accessible toggle and localize its tooltip and automation name with `PaneToggleText`. Bind `IsPaneOpen` to control the pane from the host. Closing the pane keeps the selected page visible. If focus is in the list, it moves to the visible pane toggle. Reopening it restores the current `IsCompact` layout.
 

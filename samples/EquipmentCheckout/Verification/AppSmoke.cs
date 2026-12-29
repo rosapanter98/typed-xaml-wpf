@@ -104,6 +104,9 @@ internal static class AppSmoke
 #if CHECKOUT_VERIFY_GRID37
         Grid37Probe.Verify(output);
 #endif
+#if CHECKOUT_VERIFY_GRID39
+        await Grid39Probe.VerifyAsync(output);
+#endif
 #if CHECKOUT_VERIFY_REACTIVE
         await ReactiveReturnProbe.VerifyAsync();
 #endif
@@ -195,13 +198,24 @@ internal static class AppSmoke
                 $"{variant}: the return persists and can be reloaded");
 
             Require(remove.Visibility == Visibility.Visible, $"{variant}: Remove reappears after saving");
+            var saved = model.Selection!;
+            var competing = saved with { Quantity = saved.Quantity + 1 };
+            await repository.SaveAsync(competing, saved);
+            SetText(equipment, "Local draft");
+            await InvokeAsync(remove);
+            Require((await repository.ListAsync()).SingleOrDefault(row => row.Id == saved.Id) == competing &&
+                model.Selection == saved && model.Draft.Equipment == "Local draft" && model.IsDirty,
+                $"{variant}: a stale Remove must keep the newer checkout and the open draft");
+
+            await model.LoadAsync(saved.Id);
+            HeadlessWindow.Pump();
             await InvokeAsync(remove);
             Require((await repository.ListAsync()).SequenceEqual(baseline), $"{variant}: removal restores the original dataset");
         }
         finally
         {
-            if (insertedId is { } id)
-                await repository.RemoveAsync(id);
+            if (insertedId is { } id && (await repository.ListAsync()).SingleOrDefault(row => row.Id == id) is { } leftover)
+                await repository.RemoveAsync(leftover);
         }
         Console.WriteLine($"{variant}: insert, update, reload, cancel and remove passed.");
         return bitmap;

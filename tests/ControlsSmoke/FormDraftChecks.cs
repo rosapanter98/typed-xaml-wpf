@@ -313,6 +313,8 @@ internal static partial class FormDraftChecks
             await PendingDuplicate(window, templated: false);
             await PendingDuplicate(window, templated: true);
             await RejectedTemplateInput(window);
+            await UncommittedTemplateInput(window);
+            await GroupedTemplateInput(window);
             await SaveAndSwitch(window);
             await CurrentPrompt(window);
         }
@@ -321,6 +323,124 @@ internal static partial class FormDraftChecks
             form.ConfirmDiscard = false;
             if (window.IsVisible) window.Close();
         }
+    }
+
+    private static async Task UncommittedTemplateInput(Window window)
+    {
+        var input = new FrameworkElementFactory(typeof(TextBox));
+        input.SetBinding(TextBox.TextProperty, new Binding(nameof(Loan.Borrower))
+        {
+            Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.Explicit
+        });
+        var field = new Field { Bind = nameof(Loan.Borrower), EditorTemplate = new DataTemplate { VisualTree = input } };
+        var draft = new Loan("Ada");
+        var writes = new List<string>();
+        var form = new Form
+        {
+            Edit = draft, ConfirmDiscard = true, Children = { field },
+            SelectionPrompt = () => FormSelectionChoice.KeepEditing,
+            SaveHandler = (_, _) => { writes.Add(draft.Borrower); return Task.FromResult(FormSaveResult.Saved()); }
+        };
+        var rows = new[] { draft, new Loan("Casey") };
+        var model = new Workspace(draft);
+        var grid = new DataGrid
+        {
+            ItemsSource = rows, DataContext = model, IsReadOnly = true, AutoGenerateColumns = false,
+            SelectionMode = DataGridSelectionMode.Single, IsSynchronizedWithCurrentItem = false,
+            Columns = { new DataGridTextColumn { Binding = new Binding(nameof(Loan.Borrower)) } }
+        };
+        grid.SetBinding(DataGrid.SelectedItemProperty, new Binding(nameof(Workspace.Selection))
+        {
+            Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.Explicit
+        });
+        Form.SetGuardSelection(grid, form);
+        window.Content = new StackPanel { Children = { form, grid } };
+        await Settle();
+        var editor = Children<TextBox>(field).Single();
+        editor.Text = "Sam";
+        Check(form.IsDirty && draft.Borrower == "Ada", "A pending explicit edit must mark the form dirty without writing.");
+        Check(!await form.TryLeaveAsync() && draft.Borrower == "Ada" && editor.Text == "Sam",
+            "A valid explicit template edit was lost or written while trying to leave.");
+        Check(!await form.TrySaveAsync() && writes.Count == 0 && draft.Borrower == "Ada",
+            "Save must wait for the template to commit its own explicit input.");
+        form.SelectionPrompt = () => { editor.Text = "Samira"; return FormSelectionChoice.Discard; };
+        Check(!await form.TryLeaveAsync() && editor.Text == "Samira",
+            "A decision about an earlier edit must not discard newer template input.");
+        form.SelectionPrompt = () => FormSelectionChoice.Discard;
+        Check(await form.TryLeaveAsync() && editor.Text == "Ada" && !form.IsDirty,
+            "Discard must reset the template even when the model value did not change.");
+        form.SelectionPrompt = () => FormSelectionChoice.KeepEditing;
+        editor.Text = "Jo";
+        grid.SelectedItem = rows[1];
+        await Settle();
+        Check(grid.SelectedItem == draft && model.Writes == 0 && editor.Text == "Jo",
+            "A guarded selection must preserve an uncommitted template edit.");
+        editor.GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+        Check(await form.TrySaveAsync() && writes is ["Jo"] && !form.IsDirty,
+            "The template's explicit write must allow saving the new value.");
+        var validation = new TaskCompletionSource<IEnumerable<FormError>>();
+        form.Validator = (_, _) => validation.Task;
+        var saving = form.TrySaveAsync();
+        editor.Text = "Lee";
+        validation.SetResult([]);
+        Check(!await saving && writes is ["Jo"] && editor.Text == "Lee" && form.IsDirty,
+            "A template edit during validation must supersede the pending save.");
+        editor.GetBindingExpression(TextBox.TextProperty)!.UpdateTarget();
+        await Settle();
+        Check(editor.Text == "Jo" && !form.IsDirty, "Reverting explicit input must clear the pending change.");
+        form.Validator = null;
+        grid.Focus();
+        editor.SetBinding(TextBox.TextProperty, new Binding(nameof(Loan.Borrower))
+        {
+            Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged, Delay = 60_000
+        });
+        editor.Text = "Taylor";
+        Check(!await form.TrySaveAsync() && writes is ["Jo"] && draft.Borrower == "Jo",
+            "An unfocused delayed binding must not save the old value.");
+        form.Cancel();
+        Check(editor.Text == "Jo" && !form.IsDirty, "Discard must retire delayed input.");
+        form.ConfirmDiscard = false;
+    }
+
+    private static async Task GroupedTemplateInput(Window window)
+    {
+        var group = new BindingGroup { Name = "Loan" };
+        Field Create(string path)
+        {
+            var input = new FrameworkElementFactory(typeof(TextBox));
+            input.SetBinding(TextBox.TextProperty, new Binding(path)
+            {
+                Mode = BindingMode.TwoWay, BindingGroupName = group.Name, UpdateSourceTrigger = UpdateSourceTrigger.Explicit
+            });
+            return new Field { Bind = path, EditorTemplate = new DataTemplate { VisualTree = input } };
+        }
+        var name = Create(nameof(Loan.Borrower));
+        var reference = Create(nameof(Loan.Reference));
+        var summary = new ChangeSummary { AllowRevert = true };
+        var draft = new Loan("Ada");
+        int writes = 0;
+        var form = new Form
+        {
+            Edit = draft, ConfirmDiscard = true, SelectionPrompt = () => FormSelectionChoice.KeepEditing,
+            Children = { new StackPanel { BindingGroup = group, Children = { name, reference } }, summary },
+            SaveHandler = (_, _) => { writes++; return Task.FromResult(FormSaveResult.Saved()); }
+        };
+        window.Content = form;
+        await Settle();
+        var editor = Children<TextBox>(name).Single();
+        var other = Children<TextBox>(reference).Single();
+        editor.Text = "Pat";
+        other.Text = "B";
+        await Settle();
+        Check(group.IsDirty && draft.Borrower == "Ada" && draft.Reference == "A", "Expected uncommitted group input.");
+        Check(!await form.TryLeaveAsync() && !await form.TrySaveAsync() && writes == 0,
+            "An uncommitted template binding group must not lose input or save the old value.");
+        await Revert(summary, "Borrower");
+        Check(editor.Text == "Ada" && other.Text == "B" && form.IsDirty,
+            "Reverting one field must preserve pending edits in the rest of the group.");
+        form.Cancel();
+        Check(other.Text == "A" && !form.IsDirty, "Discard must retire grouped template input.");
+        form.ConfirmDiscard = false;
     }
 
     private static async Task RejectedTemplateInput(Window window)

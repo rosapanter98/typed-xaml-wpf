@@ -415,9 +415,97 @@ jobs:
               $consumer.AddedRuntimeDlls -ne 0 -or ($singleFile -and $consumer.SingleFileSmoke -ne $true)) {
               throw "The SDK $sdk did not verify the candidate archive and required smoke checks."
           }
+          if ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.9.0') {
+              $major = ([version]$sdk).Major
+              $reuseRoot = Join-Path $env:RUNNER_TEMP "typed-xaml-sdk-reuse-$major-$env:GITHUB_RUN_ATTEMPT"
+              & ./eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $verified -OutputRoot $reuseRoot -SdkOnly -SdkMajor $major
+              $reuse = Get-Content -LiteralPath (Join-Path $reuseRoot 'result.json') -Raw | ConvertFrom-Json
+              if ($reuse.Passed -ne $true -or $reuse.SdkOnly -ne $true -or $reuse.SdkMajor -ne $major -or
+                  $reuse.WorkerPid -cnotmatch '^[1-9][0-9]*$' -or $reuse.PackageVersion -cne $candidate.PackageVersion) {
+                  throw "Incomplete .NET $major SDK compiler reuse checks."
+              }
+          }
 
-  native-migration-and-vsix:
-    name: WPF migration tool and Visual Studio Quick Action
+  # The CLI and VSIX consume the same verified package independently. A long
+  # migration run must not delay opening the editor on either version of VS.
+  native-migration:
+    name: WPF migration, ejection and installed watch
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full-matrix || inputs.live-editor != 'skip'))
+    needs: native-package
+    runs-on: windows-latest
+    steps:
+      - &tooling-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - &tooling-sdks
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.100
+            10.0.4xx
+
+      - &tooling-download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native-package.outputs.verified-artifact-id }}
+          path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
+
+      - &tooling-package
+        name: Check the candidate archive and relocate its receipt
+        shell: pwsh
+        env:
+          PACKAGE_HASH: ${{ needs.native-package.outputs.sha256 }}
+          PACKAGE_FILE: ${{ needs.native-package.outputs.archive }}
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $path = Join-Path $verified 'result.json'
+          $receipt = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          if ($receipt.Passed -ne $true -or $receipt.PackageId -cne 'TypedXaml.Wpf' -or
+              $receipt.PackageVersion -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
+              $env:PACKAGE_FILE -cne "TypedXaml.Wpf.$($receipt.PackageVersion).nupkg" -or
+              $receipt.PackageSHA256 -cne $env:PACKAGE_HASH) {
+              throw 'The tooling job did not receive the verified package receipt.'
+          }
+          $receipt.PackagePath = Join-Path $verified "feed/$env:PACKAGE_FILE"
+          if ((Get-FileHash -LiteralPath $receipt.PackagePath).Hash -cne $env:PACKAGE_HASH) {
+              throw 'The tooling job received different package bytes.'
+          }
+          $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path
+          "VERIFIED_ROOT=$verified" >> $env:GITHUB_ENV
+
+      - name: Test WPF migration, package-free ejection and installed watch
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-migration-$env:GITHUB_RUN_ATTEMPT"
+          $candidate = Get-Content -LiteralPath (Join-Path $env:VERIFIED_ROOT 'result.json') -Raw | ConvertFrom-Json
+          $buildSdk = (Get-Content -LiteralPath (Join-Path $env:VERIFIED_ROOT 'sdk.log') -Raw).Trim()
+          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk $buildSdk -LibraryPackage $candidate.PackagePath -PackageVersion $candidate.PackageVersion
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true -or $result.MigratedAppRan -ne $true -or $result.EjectedAppRan -ne $true -or
+              $result.BindingBaseline -ne $true -or
+              ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.5.0' -and $result.GridRulesExampleBuilt -ne $true) -or
+              $result.ConsumerSdk -cne $buildSdk -or $result.PackageVersion -cne $candidate.PackageVersion -or
+              $result.LibraryPackageSHA256 -cne $candidate.PackageSHA256 -or
+              [IO.Path]::GetFileName($result.ToolPackage) -cne "TypedXaml.Wpf.Tool.$($candidate.PackageVersion).nupkg" -or
+              (Get-FileHash -LiteralPath $result.ToolPackage).Hash -cne $result.PackageSHA256) {
+              throw 'The migration CLI and its grid example were not verified against the candidate package.'
+          }
+          if ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.9.0') {
+              $watchRoot = "$output-watch"
+              & ./eng/Test-WpfWatch.ps1 -OutputRoot $watchRoot -ConsumerSdk $buildSdk -LibraryPackage $candidate.PackagePath -ToolPackage $result.ToolPackage -PackageVersion $candidate.PackageVersion
+              $watch = Get-Content -LiteralPath (Join-Path $watchRoot 'result.json') -Raw | ConvertFrom-Json
+              if ($watch.Passed -ne $true -or $watch.PackageVersion -cne $candidate.PackageVersion -or
+                  $watch.ConsumerSdk -cne $buildSdk -or $watch.LibraryPackageSHA256 -cne $candidate.PackageSHA256 -or
+                  $watch.ToolPackageSHA256 -cne $result.PackageSHA256) {
+                  throw 'The installed watch command did not verify the candidate tool and WPF package.'
+              }
+          }
+
+  native-vsix:
+    name: Visual Studio Quick Action
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full-matrix || inputs.live-editor != 'skip'))
     needs: native-package
     runs-on: windows-latest
@@ -425,63 +513,23 @@ jobs:
       live-editor-artifact-id: ${{ steps.live-editor-artifact.outputs.artifact-id }}
       vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: |
-            8.0.100
-            10.0.4xx
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.native-package.outputs.verified-artifact-id }}
-          path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.native-package.outputs.cache-artifact-id }}
-          path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
-
-      - name: Normalize verified receipt path
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
-          $receiptPath = Join-Path $verified 'result.json'
-          $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-          $archiveName = Split-Path -Leaf $receipt.PackagePath
-          $localArchive = Join-Path $verified "feed/$archiveName"
-          $localPackages = Join-Path $verified 'packages'
-          $changed = $false
-          if ($receipt.PackagePath -cne $localArchive) { $receipt.PackagePath = $localArchive; $changed = $true }
-          if ($receipt.IsolatedPackages -cne $localPackages) { $receipt.IsolatedPackages = $localPackages; $changed = $true }
-          if ($changed) { $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receiptPath }
-
-      - name: Test WPF migration and package-free ejection
-        shell: pwsh
-        run: |
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-migration-$env:GITHUB_RUN_ATTEMPT"
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
-          $result = Get-Content -LiteralPath (Join-Path $verified "result.json") -Raw | ConvertFrom-Json
-          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim() -LibraryPackage $result.PackagePath
-          $migration = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($migration.Passed -ne $true -or $migration.LibraryPackageSHA256 -cne $result.PackageSHA256 -or
-              $migration.BindingBaseline -ne $true -or
-              ([version]($result.PackageVersion.Split('-')[0]) -ge [version]'3.5.0' -and $migration.GridRulesExampleBuilt -ne $true)) {
-              throw 'The migration CLI and its grid example were not verified against the candidate package.'
-          }
+      - *tooling-checkout
+      - *tooling-sdks
+      - *tooling-download
+      - *tooling-package
 
       - name: Test the Visual Studio XAML Quick Action
         id: quick-action
         shell: pwsh
         run: |
+          $candidate = Get-Content -LiteralPath (Join-Path $env:VERIFIED_ROOT 'result.json') -Raw | ConvertFrom-Json
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-visual-studio-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-VisualStudioQuickFix.ps1 -OutputRoot $output
+          & ./eng/Test-VisualStudioQuickFix.ps1 -OutputRoot $output -PackageVersion $candidate.PackageVersion
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($result.Passed -ne $true) { throw 'The Visual Studio Quick Actions archive was not verified.' }
+          if ($result.Passed -ne $true -or $result.PackageVersion -cne $candidate.PackageVersion -or
+              (Get-FileHash -LiteralPath $result.Vsix).Hash -cne $result.VsixSHA256) {
+              throw 'The Visual Studio Quick Actions archive failed verification for the candidate version.'
+          }
           "vsix-sha256=$($result.VsixSHA256)" >> $env:GITHUB_OUTPUT
 
       - name: Stage the verified package and VSIX for the selected editor
@@ -489,9 +537,8 @@ jobs:
         shell: pwsh
         run: |
           $bundle = Join-Path $env:RUNNER_TEMP 'typed-xaml-live-inputs'
-          $packageRun = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
           $vsixRun = Join-Path $env:RUNNER_TEMP "typed-xaml-visual-studio-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Export-TypedXamlLiveArtifacts.ps1 -PackageVerificationRoot $packageRun -VsixVerificationRoot $vsixRun -OutputRoot $bundle
+          & ./eng/Export-TypedXamlLiveArtifacts.ps1 -PackageVerificationRoot $env:VERIFIED_ROOT -VsixVerificationRoot $vsixRun -OutputRoot $bundle
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: live-editor-artifact
@@ -506,7 +553,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.live-editor != 'skip'
     needs:
       - native-package
-      - native-migration-and-vsix
+      - native-vsix
     # Both IDEs consume the same archives in one run. Separate dispatches on
     # the same ref would cancel one another and rebuild the package twice.
     strategy:
@@ -515,9 +562,9 @@ jobs:
         editor: ${{ fromJSON(inputs.live-editor == 'both' && '["2022","2026"]' || inputs.live-editor == '2026' && '["2026"]' || '["2022"]') }}
     uses: ./.github/workflows/verify-live-visual-studio.yml
     with:
-      artifact-id: ${{ needs.native-migration-and-vsix.outputs.live-editor-artifact-id }}
+      artifact-id: ${{ needs.native-vsix.outputs.live-editor-artifact-id }}
       package-sha256: ${{ needs.native-package.outputs.sha256 }}
-      vsix-sha256: ${{ needs.native-migration-and-vsix.outputs.vsix-sha256 }}
+      vsix-sha256: ${{ needs.native-vsix.outputs.vsix-sha256 }}
       visual-studio: ${{ matrix.editor }}
       require-visual-studio-floor: ${{ inputs.live-editor == '2022-17.8' }}
       verify-release-actions: ${{ matrix.editor == '2026' }}

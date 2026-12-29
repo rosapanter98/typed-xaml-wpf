@@ -1,8 +1,31 @@
 # Typed XAML for WPF roadmap
 
-Read the [3.8 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
+Read the [3.9 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
+
+## 3.9.0 · Working with large grids and edited records
+
+1. Reduce work when [switching loans, editing fields and renaming suppliers](BindingComparison.md#grids-and-forms-in-39).
+   Keep header delays and the shared dispatcher queue opt-in.
+2. [Find a matching row](GridEditing.md#find-a-row-without-hiding-the-others)
+   while keeping its neighbors and the current selection. Filter by a range
+   of dates or numbers. [Fill down](GridPaste.md) with one application
+   transaction and full-precision values.
+3. [Check validation and save methods at build time](Forms.md#bind-typed-validation-and-save-handlers).
+   Give a menu, button and keyboard shortcut the same draft guard.
+   Warn about pending text edits in conditional content.
+4. [Compare binding captures](BindingProfiler.md#compare-the-same-interaction),
+   including trigger transitions and dispatcher waits. Navigate from the
+   capture to the measured XAML in Visual Studio 2026. Verify compiler
+   decisions for template triggers with [the CLI](Migration.md#analyze-performance-and-allocations).
+5. Explain why a build reused or regenerated XAML. Reuse the compiler on
+   eligible SDK builds and [watch saved expression edits](ExpressionHotReload.md)
+   with the installed CLI. Run migration and extension checks in parallel.
+
+Before tagging, repeat the [release checks](NativeDevelopment.md#release-a-version)
+on the exact candidate commit. Include an in-place upgrade and rollback
+from 3.8.0, both live editor jobs and a dry run with publishing disabled.
 
 ## 3.8.0 · Migration, editing and runtime diagnostics
 
@@ -1433,8 +1456,8 @@ phases to the features and checks that replaced them.
 - **Build speed.** The [500-view comparison](BindingComparison.md#upgrading-from-150-to-18)
   measured 7.41 seconds for a one-view edit and 0.85 seconds with no changes
   at the median. The earlier targets were under 5.5 and 1.2 seconds respectively.
-  Automatic worker reuse is limited to eligible local builds without peer
-  generator candidates. Keep generators enabled when the app needs their output.
+  In 1.8, automatic worker reuse was limited to eligible local builds without peer
+  generator candidates. See the [current policy](NativeDevelopment.md#optional-compiler-process-reuse).
 - **Design data and Hot Reload.** A typed scope gives the editor a model type.
   Use `d:DataContext` for sample values. Edits to compiled bindings and
   expressions can still require a rebuild. See the [editor matrix](NativeDevelopment.md#editor-and-hot-reload-coverage).

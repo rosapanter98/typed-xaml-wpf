@@ -3,6 +3,7 @@ using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using EquipmentCheckout.Data;
+using Microsoft.EntityFrameworkCore;
 
 namespace EquipmentCheckout;
 
@@ -45,6 +46,7 @@ public sealed partial class CheckoutDraft : ObservableObject
 
 public sealed partial class CheckoutViewModel : ObservableObject
 {
+    private const string LoanConflict = "This loan changed since it was opened. Reload before saving.";
     private readonly CheckoutRepository repository;
     private Checkout? selection;
     private CheckoutDraft draft = new();
@@ -78,14 +80,14 @@ public sealed partial class CheckoutViewModel : ObservableObject
         finally { IsBusy = false; }
     }
 
-    internal async Task<IEnumerable<TypedXaml.Wpf.Controls.FormError>> ValidateLoanAsync(object draft, CancellationToken token)
+    internal async Task<IEnumerable<TypedXaml.Wpf.Controls.FormError>> ValidateLoanAsync(CheckoutDraft draft, CancellationToken token)
     {
         // Catch stale edits before dispatching Save. The database still owns write concurrency.
-        if (((draft as CheckoutDraft)?.PendingRefresh ?? Selection) is not { } original) return [];
+        if ((draft.PendingRefresh ?? Selection) is not { } original) return [];
         var current = await repository.FindAsync(original.Id, token);
         token.ThrowIfCancellationRequested();
         LoanChanged = current != original;
-        return !LoanChanged ? [] : [new("This loan changed since it was opened. Reload before saving.")];
+        return !LoanChanged ? [] : [new(LoanConflict)];
     }
 #endif
 #endif
@@ -244,12 +246,12 @@ public sealed partial class CheckoutViewModel : ObservableObject
     private async Task SaveAsync() => await SaveDraftAsync(Draft, default);
 
 #if CHECKOUT_CONTROLS_38
-    internal async Task<TypedXaml.Wpf.Controls.FormSaveResult> SaveLoanAsync(object draft, CancellationToken token)
+    internal async Task<TypedXaml.Wpf.Controls.FormSaveResult> SaveLoanAsync(CheckoutDraft draft, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (draft is not CheckoutDraft loan || !ReferenceEquals(loan, Draft) || !CanSave())
+        if (!ReferenceEquals(draft, Draft) || !CanSave())
             return TypedXaml.Wpf.Controls.FormSaveResult.Failed("This loan cannot be saved.");
-        var saved = await SaveDraftAsync(loan, token);
+        var saved = await SaveDraftAsync(draft, token);
         return saved == null ? TypedXaml.Wpf.Controls.FormSaveResult.Failed(Status)
             : TypedXaml.Wpf.Controls.FormSaveResult.Saved(saved);
     }
@@ -257,8 +259,8 @@ public sealed partial class CheckoutViewModel : ObservableObject
 
     private async Task<CheckoutDraft?> SaveDraftAsync(CheckoutDraft draft, CancellationToken token)
     {
-        var originalId = draft.PendingRefresh?.Id ?? Selection?.Id ?? 0;
-        Checkout ReadDraft() => new(originalId, draft.Equipment, draft.Borrower, draft.Quantity, draft.Returned);
+        var original = draft.PendingRefresh ?? Selection;
+        Checkout ReadDraft() => new(original?.Id ?? 0, draft.Equipment, draft.Borrower, draft.Quantity, draft.Returned);
         var input = ReadDraft();
         var checkout = input with { Equipment = input.Equipment.Trim(), Borrower = input.Borrower.Trim() };
         var committed = checkout == draft.PendingRefresh;
@@ -269,7 +271,7 @@ public sealed partial class CheckoutViewModel : ObservableObject
             token.ThrowIfCancellationRequested();
             if (!committed)
             {
-                int writtenId = await repository.SaveAsync(checkout);
+                int writtenId = await repository.SaveAsync(checkout, original);
                 checkout = checkout with { Id = writtenId };
                 draft.PendingRefresh = checkout;
                 committed = true;
@@ -289,6 +291,14 @@ public sealed partial class CheckoutViewModel : ObservableObject
             Status = "Checkout saved";
             return Draft;
         }
+        catch (DbUpdateConcurrencyException) when (!committed)
+        {
+#if CHECKOUT_FORMS_26
+            if (ReferenceEquals(draft, Draft)) LoanChanged = true;
+#endif
+            Status = LoanConflict;
+            return null;
+        }
         catch (Exception error)
         {
             Status = (committed ? "Checkout saved. Refresh failed. " : "Save failed. ") + error.GetBaseException().Message;
@@ -303,14 +313,22 @@ public sealed partial class CheckoutViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanUseSavedLoan))]
     private async Task RemoveAsync()
     {
-        int id = Selection!.Id;
+        if (IsBusy || Selection is not { } selected) return;
+        var original = Draft.PendingRefresh ?? selected;
         IsBusy = true;
         Status = "Removing checkout…";
         try
         {
-            await repository.RemoveAsync(id);
+            await repository.RemoveAsync(original);
             await LoadAsync();
             Status = "Checkout removed";
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+#if CHECKOUT_FORMS_26
+            if (ReferenceEquals(Selection, selected)) LoanChanged = true;
+#endif
+            Status = "This checkout changed or was already removed. Reload to see the latest loans.";
         }
         catch (Exception error)
         {

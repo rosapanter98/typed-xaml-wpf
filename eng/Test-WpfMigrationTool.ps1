@@ -316,6 +316,7 @@ public sealed class ViewModel : System.ComponentModel.INotifyPropertyChanged
 {
     public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged { add {} remove {} }
     public string Name { get; set; }
+    public bool IsActive { get; set; }
 #if FIRST
     public string Cast { get; set; }
 #else
@@ -420,6 +421,69 @@ public sealed class ViewModel : System.ComponentModel.INotifyPropertyChanged
             $fallback.endLine -ne 5 -or $fallback.endColumn -ne 37) {
             throw "Incorrect binding decision or authored span for $framework."
         }
+    }
+    # Let the CLI request the compiler report. Both TFMs and both configurations must
+    # agree on the exact trigger and condition locations, including XML escapes.
+    [IO.File]::WriteAllText($project, $originalProject.Replace('</PropertyGroup>',
+        '<TypedXamlDirectBindings>true</TypedXamlDirectBindings></PropertyGroup>'))
+    $triggerSource = @'
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Repairs" xmlns:tx="urn:typed-xaml"
+             x:Class="Repairs.Editor" x:DataType="local:ViewModel">
+    <ItemsControl>
+        <ItemsControl.ItemTemplate>
+            <DataTemplate DataType="{x:Type local:ViewModel}">
+                <StackPanel>
+                    <TextBlock x:Name="Status">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{tx:Bind Name}" Value="Ready">
+                                        <Setter Property="FontWeight" Value="Bold"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock>
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{tx:Bind Name, Mode=OneTime}" Value="Ready">
+                                        <Setter Property="FontWeight" Value="Bold"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+                <DataTemplate.Triggers>
+                    <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                            <Condition Binding="{tx:Bind Na&#109;e}" Value="Ready"/>
+                            <Condition Binding =
+                                      '{tx:Bind IsActive}' Value="True"/>
+                        </MultiDataTrigger.Conditions>
+                        <Setter TargetName="Status" Property="Foreground" Value="Green"/>
+                    </MultiDataTrigger>
+                </DataTemplate.Triggers>
+            </DataTemplate>
+        </ItemsControl.ItemTemplate>
+    </ItemsControl>
+</UserControl>
+'@
+    [IO.File]::WriteAllText($xaml, $triggerSource)
+    $json = Join-Path $OutputRoot 'verify-perf-triggers.json'
+    & $dotnet typed-xaml analyze $project --perf --verify --json --scratch $scratch > $json 2> (Join-Path $OutputRoot 'verify-perf-triggers.log')
+    if ($LASTEXITCODE) { throw "Trigger verification failed. See $json." }
+    $verified = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+    $triggers = @($verified.findings | Where-Object ruleId -eq PERF002)
+    if ($triggers.Count -ne 3 -or ($triggers.severity -join ',') -ne 'Info,High,Info' -or
+        $triggers[1].message -notmatch 'WPF' -or $verified.summary.bySeverity.Info -ne 2 -or
+        $verified.files[0].bySeverity.High -ne 1 -or [IO.File]::ReadAllText($xaml) -cne $triggerSource -or
+        (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
+        throw "Incorrect verified trigger decisions or leaked scratch files. See $json."
     }
     [IO.File]::WriteAllText($project, $originalProject)
 

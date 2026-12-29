@@ -5,7 +5,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf 3.8 reference
+        # TypedXaml.Wpf 3.9 reference
 
         This WPF project uses `TypedXaml.Wpf` for compile-time checked XAML. Declare `xmlns:tx="urn:typed-xaml"` on the root for the qualified forms below.
 
@@ -40,6 +40,8 @@ internal static class AiRules
         - `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*` + optional `Transition="150ms"` (compiles to native WPF `Style.Triggers` + `CubicEase` animations).
         - Use `Shortcut="Ctrl+S"` on `Button` or `MenuItem` and `Placeholder="..."` or `Submit="{Call ...}"` on `TextBox`.
         - Track unsaved input with `tx:Form.IsDirty="{Bind IsDirty}"` on a form container. Bind to a writable, non-nullable `bool` property on a notifying view model. Set it to `false` after saving to accept the current values.
+        - In 3.9, use `<ui:Form Edit="{Bind Draft}" Validator="{tx:Handler ValidateLoanAsync}" SaveHandler="{tx:Handler SaveLoanAsync}" />` with the Controls package. Put accessible public or internal instance methods on the outer view model. Each takes the exact draft type and a `CancellationToken`. Return `Task<IEnumerable<FormError>>` for validation and `Task<FormSaveResult>` for saving.
+        - To prompt before leaving a modified draft, set `ConfirmDiscard="True"` on the form and put `<ui:GuardedCommand Form="{Binding ElementName=LoanForm}" Command="{Bind NewCheckoutCommand}" />` inside `Button.Command`. Reuse the guarded command for shortcuts. For navigation in code, proceed only when `await LoanForm.TryLeaveAsync(token)` succeeds.
 
         ## DataGrid columns, editing, lookups and layout
         ```xml
@@ -67,11 +69,16 @@ internal static class AiRules
         - Use `Editable="True"` on writable values, including enums, dates, times and nested paths such as `Address.City`. On editable numbers, dates and times, `Format` controls display and copy. The editor starts with the unformatted value. Generated single-line text is vertically centered. Use `Editor="{StaticResource MyEditor}"` for a custom editing template.
         - `Summary="Count"` counts filtered rows and ignores `Format`. Use `Sum`, `Avg` or `Average` for numbers and `Min` or `Max` for comparable values. These summaries skip nulls and use the column format. Omit `HeaderTemplate` when using a summary.
         - `Filter="{Bind ...}"` uses a case-insensitive trimmed substring for string columns. Key-backed lookups, enums, Booleans and other scalars use exact matches. A `null` filter shows all rows.
+        - Use `FilterHeaders="True"` on a grid or `FilterHeader="True"` on individual text, enum or Boolean columns. In 3.9, set `FilterHeaderDelay="150"` on the grid to wait 150 milliseconds after typing in a generated text filter. The delay takes a non-negative integer and defaults to 0. It does not delay enum or Boolean choices, bound filters or search.
+        - In 3.9, add `SearchMode="Find"` (or `tx:DataGrid.SearchMode="Find"`) to a grid with `Search` and either `Searchable` columns or `SearchMembers`. Find scrolls to matches without changing selection or totals. F3 and Shift+F3 move between matches in the grid. The default mode is `Filter`.
+        - In 3.9, use `FilterMin="{Bind FromDate}"` and/or `FilterMax="{Bind ThroughDate}"` on numeric or `DateOnly` column paths. Bounds are inclusive and use the column's underlying type. A null bound leaves that end open. Omit `Lookup`, `Filter` and `FilterHeader="True"` on that column.
+        - With the optional 3.9 Controls package, add `ui:GridPaste.FillDown="True"` alongside `ui:GridPaste.Handler` for Ctrl+D. Select a rectangle of at least two rows. Validate the top row's typed values for all destination cells in one handler call before applying any changes.
         - Use `Lookup="{Bind Suppliers}"` or `Lookup="{StaticResource ...}"`. Omit `SelectedValuePath` to bind whole items.
         - A bound lookup such as `Lookup="{Bind Suppliers}"` copies its displayed label. A `Format` column copies its formatted text. Set `ClipboardContentBinding="{Bind SupplierId}"` on the lookup column to copy the key instead.
 
         ## Control flow
         - `<tx:If When="{Bind Flag}"><Main/><tx:Else><Fallback/></tx:Else></tx:If>` or `tx:Load="{= HasSelection &amp;&amp; !IsBusy}"` on a visual child. Both take a Boolean property or expression. The subtree is recreated on each load.
+        - `TX0246` warns when a conditional branch can remove a TextBox before its text reaches the model. Commit explicit updates first or use `Visibility` to preserve the editor. Choose `UpdateSourceTrigger=PropertyChanged` only when per-keystroke updates suit the form.
         - `<tx:Switch Value="{Bind EnumProp}"><tx:Case Is="Ready"><Main/></tx:Case><tx:Default><Fallback/></tx:Default></tx:Switch>` (enum `Is` values validated at compile time).
         - Use `<tx:Match Value="{Bind Page}">` with `<tx:When Type="local:OrdersVm"><TextBlock Text="{Bind OrderTitle}" /></tx:When>` to bind against a runtime subtype. Put derived types first and an optional `<tx:Default>` last. `TX0218` reports incompatible or unreachable branches.
         - `<tx:For Each="{Bind Items}"><Row/><tx:Empty><EmptyView/></tx:Empty></tx:For>`.

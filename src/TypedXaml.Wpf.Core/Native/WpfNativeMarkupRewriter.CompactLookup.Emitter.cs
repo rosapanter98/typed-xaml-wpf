@@ -17,10 +17,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                 .Select(c => "                case " + c.Id.ToString(CultureInfo.InvariantCulture) + ": { return " + c.ReadKey + "; }"));
             var labels = string.Join("\n", realLookups.Where(c => c.ReadLabel is not null).OrderBy(c => c.Id)
                 .Select(c => "                case " + c.Id.ToString(CultureInfo.InvariantCulture) + ": { return " + c.ReadLabel + "; }"));
+            var renameProperties = string.Join(" || ", realLookups.Where(c => c.RenameProperty is not null).OrderBy(c => c.Id)
+                .Select(c => "(LookupId == " + c.Id.ToString(CultureInfo.InvariantCulture) + " && property.PropertyName == \"" + c.RenameProperty + "\")"));
+            var canRename = renameProperties.Length != 0;
+            var searchCondition = lookupSearchIds is null ? "" : "owner != null && !readingSearch && (" +
+                string.Join(" || ", lookupSearchIds.Values.OrderBy(id => id).Select(id => "LookupId == " + id.ToString(CultureInfo.InvariantCulture))) + ")";
             var checkSearch = lookupSearchIds is null ? "" :
-                "var refreshSearch = changed && owner != null && !readingSearch && (" +
-                string.Join(" || ", lookupSearchIds.Values.OrderBy(id => id).Select(id => "LookupId == " + id.ToString(CultureInfo.InvariantCulture))) +
-                ") && SearchChanged(" + behaviorOwner + ".GetSearch(owner)?.Trim());";
+                "var refreshSearch = changed && " + searchCondition + " && SearchChanged(" + behaviorOwner + ".GetSearch(owner)?.Trim());";
+            var refreshSearch = lookupSearchIds is null ? "" : "if (refreshSearch && owner != null) " + behaviorOwner + ".LookupChanged(owner);";
             builder.Append($$"""
             public sealed class {{name}} : global::System.Windows.Controls.DataGridComboBoxColumn,
                 global::System.Windows.Data.IValueConverter
@@ -31,10 +35,11 @@ internal sealed partial class WpfNativeMarkupRewriter
                 private global::System.Windows.Data.Binding selection;
                 private global::System.Windows.Data.Binding selectionSource;
                 private global::System.Windows.Data.BindingBase clipboardBinding;
-                private global::System.Action refreshCallback;
-                private global::System.EventHandler abortCallback;
                 private global::System.ComponentModel.ICollectionView view;
-                private int refreshPending;
+                private readonly object refreshGate = new object();
+                private bool refreshPending;
+                private bool retryRefresh;
+                private long refreshVersion;
                 private readonly struct WatchKey : global::System.IEquatable<WatchKey>
                 {
                     internal readonly global::System.ComponentModel.INotifyPropertyChanged Source;
@@ -113,8 +118,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     if (clipboardBinding == null && ChoicesBinding != null)
                     {
                         Connect();
-                        if (global::System.Threading.Interlocked.CompareExchange(ref refreshPending, 0, 1) == 1)
-                            Rebuild();
+                        DrainChanges(apply: true);
                     }
                     return base.OnCopyingCellClipboardContent(item);
                 }
@@ -174,6 +178,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     base.OnPropertyChanged(args);
                     if (args.Property != ItemsSourceProperty) return;
+                    DrainChanges(apply: false);
                     if (view != null)
                         global::System.Collections.Specialized.CollectionChangedEventManager.RemoveHandler(view, ChoicesChanged);
                     view = ItemsSource == null ? null : global::System.Windows.Data.CollectionViewSource.GetDefaultView(ItemsSource);
@@ -182,36 +187,57 @@ internal sealed partial class WpfNativeMarkupRewriter
                     Rebuild();
                 }
 
-                // Rebuild once for a burst of additions, removals or key/display notifications.
-                // PropertyChanged may be raised on a worker thread.
+                // PropertyChanged may be raised on a worker thread. Read keys, labels and
+                // view membership only on the dispatcher, including a synchronous copy.
                 private void ChoicesChanged(object sender, global::System.EventArgs args)
                 {
-                    if (global::System.Threading.Interlocked.Exchange(ref refreshPending, 1) != 0) return;
-                    var callback = refreshCallback;
-                    if (callback == null)
-                        refreshCallback = callback = () =>
-                        {
-                            global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
-                            Rebuild();
-                        };
-                    var onAbort = abortCallback;
-                    if (onAbort == null)
-                        abortCallback = onAbort = (_, __) => global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
-                    global::System.Windows.Threading.DispatcherOperation op;
+                    long version;
+                    lock (refreshGate)
+                    {
+                        {{(canRename ? "TrackRenames(sender, args);" : "")}}
+                        if (refreshPending) return;
+                        refreshPending = true;
+                        version = unchecked(++refreshVersion);
+                    }
+                    ScheduleRefresh(version);
+                }
+
+                private void ScheduleRefresh(long version)
+                {
                     try
                     {
-                        op = Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind, callback);
+                        var op = Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
+                            (global::System.Action)(() => DrainChanges(apply: true, version)));
+                        op.Aborted += (_, __) => DrainChanges(apply: false, version);
+                        if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                            DrainChanges(apply: false, version);
                     }
                     catch
                     {
-                        global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
+                        DrainChanges(apply: false, version);
                         throw;
                     }
-                    op.Aborted += onAbort;
-                    if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                        global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
                 }
 
+                private void DrainChanges(bool apply, long? version = null)
+                {
+                    {{(canRename ? "global::System.Collections.Generic.HashSet<WatchKey> renames;" : "")}}
+                    lock (refreshGate)
+                    {
+                        // Copy can consume an operation before it runs. Its later callback
+                        // or abort must not consume the next batch.
+                        if (version.HasValue && (!refreshPending || version.Value != refreshVersion)) return;
+                        if (!refreshPending && !retryRefresh) return;
+                        refreshPending = false;
+                        {{(canRename ? "renames = retryRefresh ? null : pendingRenames; pendingRenames = null;" : "")}}
+                        retryRefresh = !apply && version.HasValue;
+                    }
+                    if (!apply) return;
+                    {{(canRename ? "if (renames != null && TryRename(renames)) return;" : "")}}
+                    Rebuild();
+                }
+
+            {{(canRename ? EmitLookupRename(renameProperties, searchCondition, refreshSearch) : "")}}
                 private T Watch<T>(T value, string property)
                 {
                     if (!typeof(T).IsValueType && value is global::System.ComponentModel.INotifyPropertyChanged source)
@@ -233,8 +259,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                     }
                 }
 
-                private object ReadLabel(object item)
+                private object ReadLabel(object item{{(canRename ? ", bool track = true" : "")}})
                 {
+                    {{(canRename ? "T Watch<T>(T source, string property) => track ? this.Watch(source, property) : source;" : "")}}
                     switch (LookupId)
                     {
             {{labels}}
@@ -260,6 +287,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 private void Rebuild()
                 {
                     // A lookup is shared by every row. The first match wins, as in a WPF Selector.
+                    {{(canRename ? "indexReady = false;" : "")}}
                     if (view == null && watches.Count == 0 && choices.Count == 0) return;
                     nextChoices.Clear();
                     nextWatches.Clear();
@@ -312,8 +340,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                     nextChoices = swapChoices;
                     // A detached column might never rebuild again. Release retired keys and labels now.
                     nextChoices.Clear();
+                    {{(canRename ? "indexReady = ItemsSource is global::System.Collections.Specialized.INotifyCollectionChanged;" : "")}}
                     if (changed) NotifyPropertyChanged("LookupIndex");
-                    {{(lookupSearchIds is null ? "" : "if (refreshSearch && owner != null) " + behaviorOwner + ".LookupChanged(owner);")}}
+                    {{refreshSearch}}
                 }
 
                 object global::System.Windows.Data.IValueConverter.Convert(object value, global::System.Type type,
@@ -510,7 +539,62 @@ internal sealed partial class WpfNativeMarkupRewriter
         return builder.ToString();
     }
 
-    private static string EmitLookupSearch(string name) => $$"""
+    private string EmitLookupRename(string properties, string searchCondition, string refreshSearch) => $$"""
+                private bool indexReady;
+                private global::System.Collections.Generic.HashSet<WatchKey> pendingRenames;
+
+                private void TrackRenames(object sender, global::System.EventArgs args)
+                {
+                    // Once a key, collection or wildcard notification requires a full rebuild,
+                    // no later rename in this batch can narrow it again. Bound bulk-edit scratch.
+                    if (refreshPending && pendingRenames == null) return;
+                    if (sender is global::System.ComponentModel.INotifyPropertyChanged source &&
+                        args is global::System.ComponentModel.PropertyChangedEventArgs property &&
+                        property.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs) &&
+                        ({{properties}}) &&
+                        (pendingRenames == null || pendingRenames.Count < 256))
+                    {
+                        pendingRenames ??= new global::System.Collections.Generic.HashSet<WatchKey>();
+                        pendingRenames.Add(new WatchKey(source, property.PropertyName));
+                    }
+                    else pendingRenames = null;
+                }
+
+                private bool TryRename(global::System.Collections.Generic.HashSet<WatchKey> renames)
+                {
+                    if (!indexReady) return false;
+                    // If a getter throws, the next batch must recheck every choice.
+                    indexReady = false;
+                    var index = choices;
+                    {{(searchCondition.Length == 0 ? "" : "var term = " + searchCondition + " ? " + behaviorOwner + ".GetSearch(owner)?.Trim() : null;")}}
+                    {{(searchCondition.Length == 0 ? "" : "var refreshSearch = false;")}}
+                    // Validate the entire batch before mutating the index. Getters can throw,
+                    // and a key can move to another item even while its old owner is queued.
+                    var updates = new (object Key, Choice Choice)[renames.Count];
+                    var count = 0;
+                    foreach (var change in renames)
+                    {
+                        if (!watches.Contains(change)) return false;
+                        var key = ReadKey(change.Source, track: false);
+                        if (key == null || !index.TryGetValue(key, out var previous) ||
+                            !global::System.Object.ReferenceEquals(previous.Item, change.Source)) return false;
+                        var label = ReadLabel(change.Source, track: false);
+                        if (SameLabel(previous.Label, label)) continue;
+                        {{(searchCondition.Length == 0 ? "" : "if (!string.IsNullOrEmpty(term) && MatchesLabel(previous.Label, term) != MatchesLabel(label, term)) refreshSearch = true;")}}
+                        updates[count++] = (key, new Choice(change.Source, label));
+                    }
+                    if (!global::System.Object.ReferenceEquals(index, choices)) return false;
+                    indexReady = true;
+                    if (count == 0) return true;
+                    for (var i = 0; i < count; i++) index[updates[i].Key] = updates[i].Choice;
+                    NotifyPropertyChanged("LookupIndex");
+                    {{refreshSearch}}
+                    return true;
+                }
+
+        """;
+
+    private string EmitLookupSearch(string name) => $$"""
                 private bool readingSearch;
 
                 private static bool MatchesLabel(object value, string term) =>
@@ -531,26 +615,51 @@ internal sealed partial class WpfNativeMarkupRewriter
                     return false;
                 }
 
-                // Resolve labels once per term using the same first-match index as display and copy.
-                internal static global::System.Collections.Generic.HashSet<T> MatchingKeys<T>(
-                    global::System.Windows.Controls.ItemsControl list, int id, string term)
+                private static {{name}} SearchLookup(global::System.Windows.Controls.ItemsControl list, int id, bool drain)
                 {
-                    if (string.IsNullOrEmpty(term)) return null;
                     foreach (var column in ((global::System.Windows.Controls.DataGrid)list).Columns)
                     {
                         if (!(column is {{name}} lookup) || lookup.LookupId != id) continue;
                         lookup.readingSearch = true;
-                        try { lookup.Connect(); }
+                        try
+                        {
+                            lookup.Connect();
+                            if (drain) lookup.DrainChanges(apply: true);
+                        }
                         finally { lookup.readingSearch = false; }
-                        var matches = new global::System.Collections.Generic.HashSet<T>();
-                        foreach (var pair in lookup.choices)
-                            if (MatchesLabel(pair.Value.Label, term) && pair.Key is T key)
-                                matches.Add(key);
-                        return matches;
+                        return lookup;
                     }
                     return null;
                 }
-        """;
+
+        """ + (collectionPlans?.Any(p => !p.Find && p.SearchMembers.Any(m => m.LookupId >= 0)) == true ? """
+                // Only the matching keys can be retained by a view that outlives its grid.
+                internal static global::System.Collections.Generic.HashSet<T> MatchingKeys<T>(
+                    global::System.Windows.Controls.ItemsControl list, int id, string term)
+                {
+                    if (string.IsNullOrEmpty(term)) return null;
+                    var lookup = SearchLookup(list, id, drain: false);
+                    if (lookup == null) return null;
+                    var matches = new global::System.Collections.Generic.HashSet<T>();
+                    foreach (var pair in lookup.choices)
+                        if (MatchesLabel(pair.Value.Label, term) && pair.Key is T key)
+                            matches.Add(key);
+                    return matches;
+                }
+
+        """ : "") + (collectionPlans?.Any(p => p.Find && p.SearchMembers.Any(m => m.LookupId >= 0)) == true ? """
+                // Find probes rows on demand, so use the live index instead of scanning every choice.
+                internal static global::System.Predicate<T> FindLabel<T>(
+                    global::System.Windows.Controls.ItemsControl list, int id, string term)
+                {
+                    if (string.IsNullOrEmpty(term)) return _ => false;
+                    var lookup = SearchLookup(list, id, drain: true);
+                    if (lookup == null) return _ => false;
+                    return key => key is object value && lookup.choices.TryGetValue(value, out var choice) &&
+                        MatchesLabel(choice.Label, term);
+                }
+
+        """ : "");
 
     private static string EmitFormatConverter(string name) => $$"""
             [global::System.CodeDom.Compiler.GeneratedCodeAttribute("TypedXaml.Wpf.ColumnFormat", "{{typeof(WpfNativeMarkupRewriter).Assembly.GetName().Version}}")]

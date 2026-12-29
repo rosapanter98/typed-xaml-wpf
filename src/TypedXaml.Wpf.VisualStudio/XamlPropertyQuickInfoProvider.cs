@@ -40,6 +40,10 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
         miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes |
             SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
+    private static readonly SymbolDisplayFormat HandlerSignature = Signature
+        .WithMemberOptions(Signature.MemberOptions | SymbolDisplayMemberOptions.IncludeParameters)
+        .WithParameterOptions(SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeName);
+
     internal static async Task<(TextSpan Span, string Content)?> FindAsync(Project[] contexts,
         IReadOnlyCollection<string> owners, string path, string text, int position, CancellationToken token)
     {
@@ -57,7 +61,8 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 detail ??= XamlFormProperties.Hover(project, page.Input, page.Compilation, page.Options, position, token);
             if (position >= 0 && XamlBindingQuickFixProvider.SupportsEditor36(project))
                 detail ??= WpfTypedXamlSyntaxCompletion.TryHover(page.Input, page.Compilation,
-                    page.Options, position, token, XamlBindingQuickFixProvider.SupportsEditor38(project));
+                    page.Options, position, token, XamlBindingQuickFixProvider.SupportsEditor38(project),
+                    XamlBindingQuickFixProvider.SupportsEditor39(project));
             if (detail is { } info)
             {
                 if (common is { } prior && prior != info) return null;
@@ -102,6 +107,13 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 content += Environment.NewLine +
                     $"Compile-time localization via {loc.SourceType.Name}.ResourceManager (follows FrameworkElement.Language).";
                 current = (span, content);
+            }
+            else if (hits.Length == 0 && bindingPage.Handlers.FirstOrDefault(h => h.ValueSpan.Contains(position)) is { Method: { } method } handler)
+            {
+                var content = method.ToDisplayString(HandlerSignature);
+                var summary = Summary(method.GetDocumentationCommentXml(cancellationToken: token));
+                if (summary.Length > 0) content += Environment.NewLine + summary;
+                current = (handler.MethodSpan.Contains(position) ? handler.MethodSpan : handler.ValueSpan, content);
             }
             else if (hits.Length == 0 && XamlTemplateEditor.Hover(project, page.Input, page.Compilation,
                 page.Options, position, token) is { } template)

@@ -471,7 +471,7 @@ internal static class Program
             ? manifest.Analyzers : ImmutableArray<ManifestItem>.Empty;
         using var loader = new PeerAnalyzerAssemblyLoader(manifest.PeerHashes, collectible: worker is not null);
         var generators = ImmutableArray.CreateBuilder<ISourceGenerator>();
-        var reusePolicy = new ToolkitWorkerPolicy();
+        var reusePolicy = new GeneratorWorkerPolicy(AppContext.BaseDirectory);
 
         (XamlFrameworkParserSettings Settings, SimpleXamlDocumentParser Parser,
             ImmutableArray<XamlDocumentModel> Documents, Compilation Compilation) PrepareContext()
@@ -703,7 +703,7 @@ internal static class Program
             {
                 var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
                 LinePositionSpan? range = null;
-                if ((error || diagnostic.Id == "TX0241") && result.DiagnosticSpans.TryGetValue(diagnostic, out var span))
+                if ((error || diagnostic.Id is "TX0241" or "TX0246") && result.DiagnosticSpans.TryGetValue(diagnostic, out var span))
                 {
                     authoredText ??= SourceText.From(input.Input.Text);
                     range = authoredText.Lines.GetLinePositionSpan(span);
@@ -770,7 +770,8 @@ internal static class Program
         var outputManifestPath = Confined(outputRoot, "outputs.xml");
         var output = new XElement("NativeOutputs");
         if (peerCandidates.IsEmpty) output.SetAttributeValue("PeerFree", "true");
-        else if (reusePolicy.Eligible) output.SetAttributeValue("ToolkitReuse", "true");
+        else if (reusePolicy.ToolkitEligible) output.SetAttributeValue("ToolkitReuse", "true");
+        else if (reusePolicy.SdkEligible && manifest.PeerHashes.Count != 0) output.SetAttributeValue("SdkReuse", "true");
         else output.SetAttributeValue("ReuseBlockedBy", reusePolicy.RejectedGenerator);
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var bindingSupport = WpfNativeBindingSupport.None;

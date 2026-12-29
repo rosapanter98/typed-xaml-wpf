@@ -60,6 +60,26 @@ hiding. Restore keyboard focus separately.
   [the explicit deferred template](SimpleXaml.md#load-a-view-section-when-it-is-needed).
   Its `tx:ContentControl.Load` directive still requires an inline template.
 
+### Keep pending text when a branch closes
+
+By default, a two-way `TextBox.Text` binding updates its source when the
+editor loses focus. If the condition changes while someone is typing,
+the template can disappear before that update. In 3.9,
+[TX0246](Diagnostics.md#tx0246) points to the affected text binding.
+
+If the model accepts partial input, update it as the user types.
+
+```xml
+<tx:If When="{tx:Bind HasSelection}">
+    <TextBox Text="{tx:Bind Notes, UpdateSourceTrigger=PropertyChanged}" />
+</tx:If>
+```
+
+For text that needs validation as a whole, such as an unfinished amount,
+commit the edit before changing the condition or use `Visibility` to keep
+the editor and its text. With `UpdateSourceTrigger=Explicit`, the app owns
+the commit. The compiler leaves the binding's update timing unchanged.
+
 ## Repeat a visual for each item
 
 ```xml

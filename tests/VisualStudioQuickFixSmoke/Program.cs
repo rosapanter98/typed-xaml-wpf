@@ -184,6 +184,8 @@ internal static partial class Program
             VerifyProjectChangeFilter();
             await VerifyBindingHoverAsync(Path.GetDirectoryName(args.Single())!).ConfigureAwait(false);
             await VerifyEditor36Async().ConfigureAwait(false);
+            await VerifyEditor39Async(reference).ConfigureAwait(false);
+            VerifyProfileNavigation();
             await VerifyProjectFixAsync(reference).ConfigureAwait(false);
             await VerifyTypeViewAsync().ConfigureAwait(false);
             await VerifyEnumCasesAsync(reference).ConfigureAwait(false);
@@ -1119,6 +1121,28 @@ internal static partial class Program
                 XamlFormProperties.ColumnDescriptions(new[] { grid38, grid37 })("FilterHeader") == null,
                 "A linked 3.7 consumer must suppress the 3.8 header filter description.");
 
+            var grid39 = current.Solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+                CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, implicitExtensions: true,
+                    grid35: true, grid37: true, grid38: true, grid39: true))).GetProject(projectId)!;
+            var delay = headers.Replace("<DataGrid ", "<DataGrid FilterHeaderD| ");
+            await CheckAttribute(grid39, delay, "FilterHeaderDelay");
+            await CheckAttribute(grid38, delay);
+            await CheckAttribute(grid39, delay.Replace("FilterHeaders=", "tx:DataGrid.FilterHeaders="), "FilterHeaderDelay");
+            await CheckAttribute(grid39, delay.Replace("FilterHeaders=\"True\"", "").Replace("/>", " FilterHeader='True'/>"), "FilterHeaderDelay");
+            await CheckAttribute(grid39, delay.Replace("LabelText", "CanReturn"));
+            await CheckAttribute(grid39, delay.Replace("/>", " Filter='{Bind Name}'/><Column Bind='CanReturn'/>"));
+            await CheckAttribute(grid39, delay.Replace("FilterHeaders=\"True\"", ""));
+            await CheckAttribute(grid39, delay.Replace("{Bind Rows}", "{Binding Rows}"));
+            await CheckAttribute(grid39, delay.Replace("FilterHeaderD|", "FilterHeaderDelay='150' FilterHeaderD|"));
+            await CheckAttribute(grid39, delay.Replace("FilterHeaderD|", "tx:DataGrid.FilterHeaderDelay='150' FilterHeaderD|"));
+            await CheckAttribute(grid39, "<StackPanel>" + headers + delay.Replace("LabelText", "CanReturn") + "</StackPanel>");
+            var delayed = delay.Replace("FilterHeaderD|", "FilterHeaderDelay='150'");
+            await CheckFormHover(grid39, delayed, "FilterHeaderDelay", "milliseconds");
+            await CheckFormHover(grid39, delayed.Replace("FilterHeaderDelay", "tx:DataGrid.FilterHeaderDelay"),
+                "tx:DataGrid.FilterHeaderDelay", "milliseconds");
+            await CheckFormHover(grid38, delayed, "FilterHeaderDelay", null);
+            await CheckGrid39Async(grid39, grid38, model);
+
             // A 3.5 filter in a shared view must not suppress a later 3.4 completion.
             await CheckAttribute(previous, """
                 <DataGrid ItemsSource="{Bind Rows}">
@@ -1170,6 +1194,118 @@ internal static partial class Program
                 !XamlBindingMemberCompletionProvider.InTypedAttribute("Column local:Sort=\"", true),
                 "Column value lists must appear on opening quotes without taking over unrelated attributes.");
         }
+
+        async Task CheckGrid39Async(Project grid39, Project grid38, string model)
+        {
+            Require(XamlBindingMemberCompletionProvider.InTypedAttribute("DataGrid SearchMode='", true) &&
+                XamlBindingMemberCompletionProvider.InTypedAttribute("DataGrid tx:DataGrid.SearchMode='", true) &&
+                !XamlBindingMemberCompletionProvider.InTypedAttribute("ListBox SearchMode='", true) &&
+                XamlBindingMemberCompletionProvider.TryGetTrigger("DataGrid ui:GridPaste.", true, out var attached) && attached,
+                "Grid completion should trigger when the user starts a search mode or a GridPaste member.");
+            const string search = """<DataGrid ItemsSource="{Bind Rows}" Search="{Bind Name}" SearchMembers="LabelText" SearchMo| />""";
+            await CheckAttribute(grid39, search, "SearchMode");
+            await CheckAttribute(grid38, search);
+            await CheckAttribute(grid39, search.Replace("Search=", "tx:Items.Search="), "SearchMode");
+            await CheckAttribute(grid39, search.Replace("Search=\"{Bind Name}\"", ""));
+            await CheckAttribute(grid39, search.Replace("{Bind Rows}", "{Binding Rows}"));
+            await CheckAttribute(grid39, search.Replace("{Bind Name}", "{Binding Name}"));
+            await CheckAttribute(grid39, search.Replace("Search=", "tx:Items.Search=").Replace("{Bind Name}", "{Binding Name}"));
+            await CheckAttribute(grid39, search.Replace("DataGrid", "ListBox"));
+            await CheckAttribute(grid39, search.Replace("SearchMo|", "tx:DataGrid.SearchMode='Find' SearchMo|"));
+            var mode = search.Replace("SearchMo|", "SearchMode='|'");
+            await CheckAttribute(grid39, mode, "Filter", "Find");
+            await CheckAttribute(grid39, mode.Replace("|", "fin|"), "Find");
+            await CheckAttribute(grid39, mode.Replace("SearchMode=", "tx:DataGrid.SearchMode="), "Filter", "Find");
+            await CheckAttribute(grid39, mode.Replace("SearchMode=", "local:DataGrid.SearchMode="));
+            await CheckAttribute(grid39, mode.Replace("Search=\"{Bind Name}\"", ""));
+            await CheckAttribute(grid38, mode);
+            var find = mode.Replace("|", "Find");
+            await CheckFormHover(grid39, find, "SearchMode", "Shift+F3");
+            await CheckFormHover(grid39, find.Replace("Search=", "tx:Items.Search="), "tx:Items.Search", "without hiding");
+            await CheckFormHover(grid39, find.Replace("SearchMode=", "tx:DataGrid.SearchMode="), "tx:DataGrid.SearchMode", "Filter (default)");
+            await CheckFormHover(grid38, find, "SearchMode", null);
+            var explicitGrid = grid39.Solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+                CreateConfig(path, itemGroup: "WxsgNativePage", grid35: true, grid37: true, grid38: true, grid39: true))).GetProject(projectId)!;
+            var qualifiedMode = mode.Replace("{Bind ", "{tx:Bind ").Replace("Search=", "tx:Items.Search=")
+                .Replace("SearchMode=", "tx:DataGrid.SearchMode=").Replace("SearchMembers=", "tx:Items.SearchMembers=");
+            await CheckAttribute(explicitGrid, qualifiedMode, "Filter", "Find");
+            await CheckAttribute(explicitGrid, mode);
+            await CheckAttribute(grid39, find.Replace("/>", "LiveF| />"));
+            await CheckAttribute(grid39, find.Replace("/>", "Def| />"));
+            await CheckAttribute(grid39, find.Replace("/>", "Filter='CanReturn' LiveF| />"), "LiveFiltering");
+            await CheckAttribute(grid39, find.Replace("Find", "Filter").Replace("/>", "Def| />"), "DeferFilterRefresh");
+
+            const string range = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Draft.Count" Fil| /></DataGrid>""";
+            await CheckAttribute(grid39, range, "Filter", "FilterMax", "FilterMin");
+            await CheckAttribute(grid38, range, "Filter");
+            await CheckAttribute(grid39, range.Replace("Draft.Count", "Quantity"), "Filter", "FilterMax", "FilterMin");
+            await CheckAttribute(grid39, range.Replace("Draft.Count", "Total"), "Filter", "FilterMax", "FilterMin");
+            // A source-defined lookalike has no DateOnly comparison contract.
+            var dateModel = model.Replace("public bool CanReturn", "public System.DateOnly? Date { get; set; } public bool CanReturn") +
+                " namespace System { public struct DateOnly { } }";
+            var lookalike = grid39.Solution.WithDocumentText(sourceId, SourceText.From(dateModel)).GetProject(projectId)!;
+            await CheckAttribute(lookalike, range.Replace("Draft.Count", "Date").Replace("Fil|", "FilterM|"));
+            foreach (var pathName in new[] { "LabelText", "Due", "RowStatus", "CanReturn", "Detail", "{= Total * 2}" })
+                await CheckAttribute(grid39, range.Replace("Draft.Count", pathName).Replace("Fil|", "FilterM|"));
+            await CheckAttribute(grid39, range.Replace("Fil|", "Lookup='{Bind Rows}' FilterM|"));
+            await CheckAttribute(grid39, range.Replace("Fil|", "Filter='{Bind Count}' FilterM|"));
+            await CheckAttribute(grid39, range.Replace("Fil|", "FilterHeader='True' FilterM|"));
+            var minimum = range.Replace("Fil|", "FilterMin='{Bind Count}'");
+            await CheckAttribute(grid39, minimum.Replace("/>", "Fil| />"), "FilterMax");
+            await CheckAttribute(grid39, minimum.Replace("/>", "Loo| />"));
+            await CheckAttribute(grid39, minimum.Replace("Count}'", "Cou|}'"), "Count");
+            await CheckAttribute(grid38, minimum.Replace("Count}'", "Cou|}'"));
+            var qualifiedMaximum = minimum.Replace("FilterMin", "FilterMax").Replace("{Bind ", "{tx:Bind ")
+                .Replace("<Column ", "<tx:Column ").Replace("Count}'", "Cou|}'");
+            await CheckAttribute(explicitGrid, qualifiedMaximum, "Count");
+            await CheckAttribute(grid38, qualifiedMaximum);
+            await CheckAttribute(grid39, minimum.Replace("<DataGrid ", "<DataGrid Def| "), "DeferFilterRefresh");
+            await CheckAttribute(grid39, minimum.Replace("Min=", "Max=").Replace("<DataGrid ", "<DataGrid LiveF| "), "LiveFiltering");
+            await CheckFormHover(grid39, minimum, "FilterMin", "inclusive minimum");
+            await CheckFormHover(grid39, minimum.Replace("Min=", "Max="), "FilterMax", "inclusive maximum");
+            await CheckFormHover(grid38, minimum, "FilterMin", null);
+            var rangePage = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", minimum);
+            var rangeValue = rangePage.LastIndexOf("Count", StringComparison.Ordinal);
+            Require(await XamlBindingNavigation.FindDefinitionAsync(new[] { grid39 }, new[] { projectPath }, path,
+                    rangePage, new TextSpan(rangeValue, 0), token) is { } bound && bound.Text.ToString(bound.Span) == "Count" &&
+                await XamlBindingNavigation.FindDefinitionAsync(new[] { grid38 }, new[] { projectPath }, path,
+                    rangePage, new TextSpan(rangeValue, 0), token) is null,
+                "Range navigation must honor the project's grid version.");
+            Require(XamlFormProperties.ColumnDescriptions(new[] { grid39 })("FilterMin")?.Contains("DateOnly") == true &&
+                XamlFormProperties.ColumnDescriptions(new[] { grid39, grid38 })("FilterMax") == null,
+                "Range help must be available in every linked project.");
+
+            var paste = "<DataGrid " + importControls + " ui:GridPaste.Handler='{Binding Paste}' ui:GridPaste.Fi| />";
+            var fill = paste.Replace("Fi|", "FillDown='True'");
+            var pasteAssembly = controlsAssembly.AddSyntaxTrees(CSharpSyntaxTree.ParseText("""
+                namespace TypedXaml.Wpf.Controls
+                {
+                    public static class GridPaste
+                    {
+                        public static void SetFillDown(System.Windows.Controls.DataGrid grid, bool value) { }
+                    }
+                }
+                """));
+            using var pasteImage = new MemoryStream();
+            var emitted = pasteAssembly.Emit(pasteImage, cancellationToken: token);
+            Require(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+            var controls39 = MetadataReference.CreateFromImage(pasteImage.ToArray());
+            var paste39 = grid39.AddMetadataReference(controls39);
+            var olderControls = grid39.AddMetadataReference(MetadataReference.CreateFromImage(controlsImage.ToArray()));
+            await CheckAttribute(paste39, paste, "FillDown");
+            await CheckAttribute(paste39, paste.Replace("ui:GridPaste.Fi|", "ui:GridPaste.|"), "FillDown");
+            await CheckAttribute(paste39, paste.Replace("ui:GridPaste.Fi|", "ui:GridPaste.Fi|llDown='True'"), "FillDown");
+            await CheckAttribute(paste39, paste.Replace("DataGrid", "ListBox"));
+            await CheckAttribute(paste39, paste.Replace("ui:GridPaste.Handler='{Binding Paste}'", ""));
+            await CheckAttribute(paste39, paste.Replace("ui:GridPaste.Fi|", "local:GridPaste.Fi|"));
+            await CheckAttribute(paste39, fill.Replace("/>", "ui:GridPaste.Fi| />"));
+            await CheckAttribute(olderControls, paste);
+            await CheckAttribute(grid38.AddMetadataReference(controls39), paste);
+            await CheckFormHover(paste39, fill, "ui:GridPaste.FillDown", "Ctrl+D");
+            await CheckFormHover(olderControls, fill, "ui:GridPaste.FillDown", null);
+            await CheckFormHover(grid38.AddMetadataReference(controls39), fill, "ui:GridPaste.FillDown", null);
+        }
+
         const string dueFormatted = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Format="yyyy-MM-dd" Edi| /></DataGrid>""";
         const string dueEditable = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Editable="True" For| /></DataGrid>""";
         const string dueBoth = """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Due" Format="yyyy-MM-dd" Editable="True"/></DataGrid>""";
@@ -2199,7 +2335,7 @@ internal static partial class Program
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
         string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false,
         bool selectionShorthand = true, bool forms = true, bool advancedForms = true, bool collections = true,
-        bool grid35 = false, bool grid37 = false, bool grid38 = false) =>
+        bool grid35 = false, bool grid37 = false, bool grid38 = false, bool grid39 = false) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
@@ -2215,6 +2351,8 @@ internal static partial class Program
         {(grid35 ? "build_property._TypedXamlSupportsGrid34 = true\nbuild_property._TypedXamlSupportsGrid35 = true" : "")}
         {(grid37 ? "build_property._TypedXamlSupportsGrid37 = true" : "")}
         {(grid38 ? "build_property._TypedXamlSupportsGrid38 = true" : "")}
+        {(grid38 ? "build_property._TypedXamlSupportsEditor36 = true" : "")}
+        {(grid39 ? "build_property._TypedXamlSupportsGrid39 = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

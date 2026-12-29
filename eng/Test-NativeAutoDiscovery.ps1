@@ -654,9 +654,11 @@ internal static class Program
 }
 '@ | Set-Content -LiteralPath (Join-Path $source 'Program.cs')
 
+# Shared by dotnet build, restore and msbuild. SDK 8 msbuild requires the
+# verbosity value on the same switch.
 $restoreOptions = @("-p:RestorePackagesPath=$packages", '-p:RestoreFallbackFolders=',
     '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false',
-    '--verbosity', 'quiet')
+    '-v:quiet')
 $common = @("-p:RestoreSources=$feed", "-p:RestoreConfigFile=$config") + $restoreOptions
 $hostOptions = @()
 function Run-DotNet([string]$Step, [string[]]$Arguments) {

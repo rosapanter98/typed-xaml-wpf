@@ -19,13 +19,22 @@ public sealed partial class Form
 
     private void InitializeNavigation()
     {
-        Loaded += (_, _) => SetOwner(Window.GetWindow(this));
+        Loaded += (_, _) =>
+        {
+            SetOwner(Window.GetWindow(this));
+            RefreshActions();
+        };
+        IsEnabledChanged += (_, _) => RefreshActions();
+        DataContextChanged += (_, _) => ((FormCommand)SubmitCommand).Refresh();
         // An unselected tab unloads its form but keeps the draft in the window.
         Unloaded += (_, _) =>
         {
-            if (ownerWindow != null && Window.GetWindow(this) == ownerWindow) return;
-            saving?.Cancel();
-            SetOwner(null);
+            if (ownerWindow == null || Window.GetWindow(this) != ownerWindow)
+            {
+                saving?.Cancel();
+                SetOwner(null);
+            }
+            RefreshActions();
         };
     }
 
@@ -45,6 +54,7 @@ public sealed partial class Form
     {
         if (e.Cancel || Window.GetWindow(this) != ownerWindow || !ConfirmDiscard) return;
         if (IsSaving) { e.Cancel = true; return; }
+        CheckPendingTemplates();
         var revisions = closingForms.GetOrCreateValue(e);
         revisions[this] = editRevision;
         if (IsDirty && (!ConfirmDiscardChanges(revisions) || revisions.Any(previous =>
@@ -62,6 +72,7 @@ public sealed partial class Form
     {
         if (prompting) return FormSelectionChoice.KeepEditing;
         var draft = Edit;
+        var values = CapturePlainValues();
         revisions ??= new() { [this] = editRevision };
         var owner = Window.GetWindow(this);
         // A modal dialog blurs the focused editor, which can commit or reject its current text.
@@ -77,7 +88,11 @@ public sealed partial class Form
 
         void OnBlur(object sender, KeyboardFocusChangedEventArgs args)
         {
-            if (settling && args.OldFocus == focused && args.NewFocus == null) revisions[active] = active.editRevision;
+            if (settling && args.OldFocus == focused && args.NewFocus == null)
+            {
+                revisions[active] = active.editRevision;
+                if (active == this) values = CapturePlainValues();
+            }
             settling = false;
         }
 
@@ -104,7 +119,7 @@ public sealed partial class Form
         try
         {
             var choice = ask();
-            return ConfirmDiscard && ReferenceEquals(draft, Edit) && !IsSaving &&
+            return ConfirmDiscard && ReferenceEquals(draft, Edit) && !IsSaving && Unchanged(values) &&
                 editRevision == revisions[this] && Window.GetWindow(this) == owner
                 ? choice : FormSelectionChoice.KeepEditing;
         }

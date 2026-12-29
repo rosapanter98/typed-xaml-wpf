@@ -92,7 +92,10 @@ internal sealed class WpfNativeDirectDataTriggers
 
     private sealed record Test(TriggerCondition Condition, XAttribute BindingAttribute, IPropertySymbol Property);
 
-    private sealed record TriggerSpec(XElement Element, ImmutableArray<Test> Conditions);
+    private sealed record TriggerSpec(XElement Element, ImmutableArray<Test> Conditions, ImmutableArray<string> Targets)
+    {
+        internal string? ProfileSite { get; set; }
+    }
 
     private sealed record Target(XElement Element, INamedTypeSymbol Type, INamedTypeSymbol RowType);
 
@@ -110,6 +113,18 @@ internal sealed class WpfNativeDirectDataTriggers
 
     internal IEnumerable<(XAttribute BindingAttribute, IPropertySymbol Property, ImmutableArray<string> TargetProperties)> DirectTriggers =>
         directBindings;
+
+    internal void DescribeProfiles(WpfBindingProfileEmitter profile)
+    {
+        foreach (var entry in entries)
+        foreach (var trigger in entry.Triggers)
+        {
+            var (line, column) = WpfBindingMigrationEdits.Position(trigger.Element);
+            var members = trigger.Conditions.Select(test => test.Condition.PropertyName ?? "expression");
+            trigger.ProfileSite = profile.Add(line, column, string.Join(", ", members.Distinct(StringComparer.Ordinal)),
+                trigger.Element.Name.LocalName + "." + string.Join(",", trigger.Targets), "direct-trigger");
+        }
+    }
 
     internal static string ClassName(string identity) => "__WXSG_DirectTriggers_" + identity;
 
@@ -303,8 +318,8 @@ internal sealed class WpfNativeDirectDataTriggers
                 if (!names.Contains(member))
                     names.Add(member);
             }
-            triggers.Add(new TriggerSpec(trigger, conditions));
             var properties = names.ToImmutable();
+            triggers.Add(new TriggerSpec(trigger, conditions, properties));
             foreach (var test in conditions)
                 bindings.Add((test.BindingAttribute, test.Property, properties));
         }
@@ -375,7 +390,7 @@ internal sealed class WpfNativeDirectDataTriggers
         }
     }
 
-    internal string Emit(XamlDocumentModel document, string identity)
+    internal string Emit(XamlDocumentModel document, string identity, string? targetQueue)
     {
         if (entries.Count == 0 || string.IsNullOrWhiteSpace(document.ClassName))
             return string.Empty;
@@ -411,7 +426,8 @@ internal sealed class WpfNativeDirectDataTriggers
         // The trigger helper can also be compiled independently under C# 7.3.
         EmitRuntimeClasses(sb, indent, scopes.Length == 1
             ? scopes[0].Key + "StateProperty"
-            : "named ? StateProperty : StyleStateProperty", hasAnyHops, hasNestedHops);
+            : "named ? StateProperty : StyleStateProperty", hasAnyHops, hasNestedHops, targetQueue,
+            plans[0].Profiling);
 
         sb.Append(indent).AppendLine("}");
         if (hasNamespace)
@@ -529,6 +545,8 @@ internal sealed class WpfNativeDirectDataTriggers
     // one-property slot has no partial updates, so its results can live in locals.
     private sealed class ConditionPlan
     {
+        internal ImmutableArray<TriggerSpec> Triggers { get; }
+        internal bool Profiling => Triggers[0].ProfileSite is not null;
         internal SignalKey[] Signals { get; }
         internal HopSpec[] Hops { get; }
         internal TriggerCondition[] Conditions { get; }
@@ -539,6 +557,7 @@ internal sealed class WpfNativeDirectDataTriggers
 
         internal ConditionPlan(Entry entry)
         {
+            Triggers = entry.Triggers;
             Conditions = entry.Triggers.SelectMany(trigger => trigger.Conditions)
                 .Select(test => test.Condition).Distinct().ToArray();
 
@@ -604,6 +623,10 @@ internal sealed class WpfNativeDirectDataTriggers
             for (var i = 0; i < Conditions.Length; i++)
                 Results.Add(Conditions[i], (Incremental ? "values.C" : "m") + i.ToString(CultureInfo.InvariantCulture));
         }
+
+        internal string Affects(TriggerSpec trigger) =>
+            "dirty.All" + string.Concat(trigger.Conditions.SelectMany(test => ConditionSignals[test.Condition])
+                .Distinct().Select(signal => " || dirty.P" + signal.ToString(CultureInfo.InvariantCulture)));
     }
 
     private static void EmitChangeTracking(StringBuilder sb, string indent, ConditionPlan[] plans, bool hasAnyHops)
@@ -644,11 +667,13 @@ internal sealed class WpfNativeDirectDataTriggers
             sb.AppendLine();
         }
 
+        // While profiling, continue matching the sender and name after a queued
+        // wildcard. Unrelated worker events must not count as dispatcher arrivals.
         if (!hasAnyHops)
         {
             sb.Append(indent).AppendLine("    private static bool RecordChange(int slot, string name, ref Changes changes)");
             sb.Append(indent).AppendLine("    {");
-            sb.Append(indent).AppendLine("        if (changes.All) return true;");
+            if (!plans[0].Profiling) sb.Append(indent).AppendLine("        if (changes.All) return true;");
             sb.Append(indent).AppendLine("        if (string.IsNullOrEmpty(name)) { changes.All = true; return true; }");
             sb.Append(indent).AppendLine("        switch (slot)");
             sb.Append(indent).AppendLine("        {");
@@ -679,7 +704,7 @@ internal sealed class WpfNativeDirectDataTriggers
 
         sb.Append(indent).AppendLine("    private static bool RecordChange(int slot, object source, object[] hopOwners, object sender, string name, ref Changes changes)");
         sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        if (changes.All) return true;");
+        if (!plans[0].Profiling) sb.Append(indent).AppendLine("        if (changes.All) return true;");
         sb.Append(indent).AppendLine("        switch (slot)");
         sb.Append(indent).AppendLine("        {");
         for (var i = 0; i < plans.Length; i++)
@@ -757,10 +782,55 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.AppendLine();
     }
 
+    // Conditions and reads are shared across rules. Sample the evaluation once
+    // per affected rule, including the time spent on the shared work.
+    private static void EmitBeginSamples(StringBuilder sb, string indent, ConditionPlan plan, string rowType)
+    {
+        sb.Append(indent).Append("var typedRow = rowObj is ").Append(rowType).AppendLine(";");
+        for (var t = 0; t < plan.Triggers.Length; t++)
+        {
+            var index = t.ToString(CultureInfo.InvariantCulture);
+            var trigger = plan.Triggers[t];
+            sb.Append(indent).Append("var evaluating").Append(index).Append(" = typedRow");
+            if (plan.Incremental)
+                sb.Append(" && (").Append(plan.Affects(trigger)).Append(")");
+            sb.AppendLine(";");
+            // Binding a row establishes its baseline. Subsequent refreshes deliver
+            // one source notification per affected rule after worker coalescing.
+            sb.Append(indent).Append("if (compareMatch && evaluating").Append(index).Append(") ")
+                .Append(trigger.ProfileSite).AppendLine(".Notify();");
+            sb.Append(indent).Append("var sample").Append(index).Append(" = evaluating").Append(index)
+                .Append(" ? ").Append(trigger.ProfileSite).AppendLine(".Begin() : default;");
+        }
+        sb.Append(indent).AppendLine("try");
+        sb.Append(indent).AppendLine("{");
+    }
+
+    private static void EmitEndSamples(StringBuilder sb, string indent, ConditionPlan plan)
+    {
+        sb.Append(indent).AppendLine("}");
+        sb.Append(indent).AppendLine("finally");
+        sb.Append(indent).AppendLine("{");
+        for (var t = 0; t < plan.Triggers.Length; t++)
+        {
+            var index = t.ToString(CultureInfo.InvariantCulture);
+            sb.Append(indent).Append("    if (evaluating").Append(index).Append(") sample").Append(index).AppendLine(".End();");
+        }
+        sb.Append(indent).AppendLine("}");
+    }
+
+    private static void EmitSampleFailures(StringBuilder sb, ConditionPlan plan, Func<TriggerCondition, bool> affected)
+    {
+        for (var t = 0; t < plan.Triggers.Length; t++)
+            if (plan.Triggers[t].Conditions.Any(test => affected(test.Condition)))
+                sb.Append(" sample").Append(t.ToString(CultureInfo.InvariantCulture)).Append(".Failed = true;");
+    }
+
     private void EmitApplySlot(StringBuilder sb, string indent, ConditionPlan[] plans, bool hasAnyHops)
     {
         sb.Append(indent).Append("    private static void ApplySlot(int slot, ")
             .Append(hasAnyHops ? "TriggerState state, " : "")
+            .Append(plans[0].Profiling ? "bool compareMatch, " : "")
             .AppendLine("global::System.Windows.FrameworkElement element, object rowObj, Changes dirty, ref ConditionValues values, ref int lastMask, ref bool invalidated)");
         sb.Append(indent).AppendLine("    {");
         sb.Append(indent).AppendLine("        switch (slot)");
@@ -772,6 +842,12 @@ internal sealed class WpfNativeDirectDataTriggers
             var plan = plans[i];
             sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
             sb.Append(indent).AppendLine("            {");
+            var outer = indent;
+            if (plan.Profiling)
+            {
+                EmitBeginSamples(sb, indent + "                ", plan, rowTypeName);
+                indent += "    ";
+            }
             if (!plan.Incremental)
                 for (var m = 0; m < plan.Results.Count; m++)
                     sb.Append(indent).Append("                bool m").Append(m.ToString(CultureInfo.InvariantCulture)).AppendLine(" = false;");
@@ -815,11 +891,23 @@ internal sealed class WpfNativeDirectDataTriggers
                 sb.Append(indent).Append("                if ((changes & ").Append(bit).AppendLine(") != 0)");
                 sb.Append(indent).AppendLine("                {");
                 sb.Append(indent).Append("                    lastMask ^= ").Append(bit).AppendLine(";");
-                sb.Append(indent).Append("                    element.SetValue(").Append(entry.Scope).Append("Match").Append(index)
+                sb.Append(indent).Append("                    ").Append(plan.Profiling ? "try { " : "")
+                    .Append("element.SetValue(").Append(entry.Scope).Append("Match").Append(index)
                     .Append("Property, (mask & ").Append(bit).AppendLine(") != 0 ? BoxedTrue : BoxedFalse);");
+                if (plan.Profiling)
+                {
+                    sb.Append(indent).Append("                    } catch { sample").Append(index).AppendLine(".Failed = true; throw; }");
+                    sb.Append(indent).Append("                    sample").Append(index).AppendLine(".Wrote = true;");
+                    sb.Append(indent).Append("                    sample").Append(index).AppendLine(".Transitioned = compareMatch;");
+                }
                 if (t + 1 < entry.Triggers.Length)
                     sb.Append(indent).AppendLine("                    if (invalidated) return;");
                 sb.Append(indent).AppendLine("                }");
+            }
+            if (plan.Profiling)
+            {
+                indent = outer;
+                EmitEndSamples(sb, indent + "                ", plan);
             }
             sb.Append(indent).AppendLine("                break;");
             sb.Append(indent).AppendLine("            }");
@@ -853,7 +941,7 @@ internal sealed class WpfNativeDirectDataTriggers
                     .Append(EmitHopAccess("row", hop.Steps)).AppendLine(";");
                 sb.Append(indent).Append("        hop").Append(idx).AppendLine("Ok = true;");
                 sb.Append(indent).AppendLine("    }");
-                sb.Append(indent).AppendLine("    catch (global::System.Exception error) when (CanRecover(error)) { }");
+                EmitHopFailure(sb, indent + "    ", plan, hop);
             }
             else
             {
@@ -870,7 +958,7 @@ internal sealed class WpfNativeDirectDataTriggers
                     .Append(EmitHopAccess(parentVar, hop.Steps)).AppendLine(";");
                 sb.Append(indent).Append("            hop").Append(idx).AppendLine("Ok = true;");
                 sb.Append(indent).AppendLine("        }");
-                sb.Append(indent).AppendLine("        catch (global::System.Exception error) when (CanRecover(error)) { }");
+                EmitHopFailure(sb, indent + "        ", plan, hop);
                 sb.Append(indent).AppendLine("    }");
             }
             sb.Append(indent).Append("    if (hop").Append(idx).Append("Ok) state.ObserveHop(")
@@ -879,6 +967,15 @@ internal sealed class WpfNativeDirectDataTriggers
             sb.Append(indent).AppendLine("    if (invalidated) return;");
             sb.Append(indent).AppendLine("}");
         }
+    }
+
+    private static void EmitHopFailure(StringBuilder sb, string indent, ConditionPlan plan, HopSpec hop)
+    {
+        sb.Append(indent).Append("catch (global::System.Exception error) when (CanRecover(error)) {");
+        if (plan.Profiling)
+            EmitSampleFailures(sb, plan, condition =>
+                plan.ConditionSignals[condition].Any(signal => plan.Signals[signal].OwnerHop == hop.Index));
+        sb.AppendLine(" }");
     }
 
     private static string EmitHopAccess(string parentVar, ImmutableArray<IPropertySymbol> steps)
@@ -930,6 +1027,8 @@ internal sealed class WpfNativeDirectDataTriggers
                 sb.Append(pad).AppendLine("}");
                 // A failed getter unsets only its own comparisons. New locals start false.
                 sb.Append(pad).Append("catch (global::System.Exception error) when (CanRecover(error)) {");
+                if (plan.Profiling)
+                    EmitSampleFailures(sb, plan, group.Contains);
                 if (plan.Incremental)
                     foreach (var test in group)
                         sb.Append(" ").Append(plan.Results[test]).Append(" = false;");
@@ -962,6 +1061,8 @@ internal sealed class WpfNativeDirectDataTriggers
                 sb.Append(pad).Append("    ").Append(plan.Results[test]).Append(" = ").Append(EmitCondition(test)).AppendLine(";");
             sb.Append(pad).AppendLine("}");
             sb.Append(pad).Append("catch (global::System.Exception error) when (CanRecover(error)) {");
+            if (plan.Profiling)
+                EmitSampleFailures(sb, plan, group.Contains);
             if (plan.Incremental)
                 foreach (var test in group)
                     sb.Append(" ").Append(plan.Results[test]).Append(" = false;");
@@ -971,7 +1072,8 @@ internal sealed class WpfNativeDirectDataTriggers
         }
     }
 
-    private static void EmitRuntimeClasses(StringBuilder sb, string indent, string stateProperty, bool hasAnyHops, bool hasNestedHops)
+    private static void EmitRuntimeClasses(StringBuilder sb, string indent, string stateProperty, bool hasAnyHops,
+        bool hasNestedHops, string? targetQueue, bool profiling)
     {
         sb.Append(indent).AppendLine("    private static readonly object BoxedTrue = true;");
         sb.Append(indent).AppendLine("    private static readonly object BoxedFalse = false;");
@@ -1004,15 +1106,85 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("        private PropertyLink listener;");
         sb.Append(indent).AppendLine("        private object currentRow;");
         sb.Append(indent).AppendLine("        private int lastMask;");
+        if (profiling)
+            sb.Append(indent).AppendLine("        private bool profiledRow;");
         sb.Append(indent).AppendLine("        private bool refreshing;");
         sb.Append(indent).AppendLine("        private bool invalidated;");
         sb.Append(indent).AppendLine("        private ConditionValues values;");
         sb.Append(indent).AppendLine("        private volatile int rowGeneration;");
         sb.Append(indent).AppendLine("        private int queuedGeneration;");
+        sb.Append(indent).AppendLine("        private int reservation;");
         sb.Append(indent).AppendLine("        private Changes queued;");
         sb.Append(indent).AppendLine("        private bool pending;");
-        sb.Append(indent).AppendLine("        private global::System.Action flushCallback;");
-        sb.Append(indent).AppendLine("        private global::System.EventHandler abortCallback;");
+        const string dispatchProfile = WpfNativeDirectBindingEmitter.DispatchProfiler;
+        var arrival = profiling ? ", arrival" : "";
+        var stamp = profiling ? ", long arrival" : "";
+        var merge = profiling ? "{ " + dispatchProfile + ".Merge(arrival); return; }" : "return;";
+        var cancel = profiling ? "{ " + dispatchProfile + ".Finish(arrival, false); return; }" : "return;";
+        const string queueGuard = "#if " + WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol + " && !" + WpfNativeDirectBindingEmitter.TemporarySymbol;
+        const string localGuard = "#if !" + WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol + " || " + WpfNativeDirectBindingEmitter.TemporarySymbol;
+        var pad = indent + "        ";
+        if (targetQueue != null)
+        {
+            sb.AppendLine($$"""
+                {{queueGuard}}
+                {{pad}}private TriggerDispatch dispatch;
+                {{pad}}private sealed class TriggerDispatch : {{targetQueue}}.QueueTarget
+                {{pad}}{
+                {{pad}}    private readonly global::System.WeakReference<TriggerState> weak;
+
+                {{pad}}    internal TriggerDispatch(TriggerState state) : base(state.element.Dispatcher) =>
+                {{pad}}        weak = new global::System.WeakReference<TriggerState>(state);
+
+                {{pad}}    internal override void Complete(int token, bool deliver{{stamp}})
+                {{pad}}    {
+                {{pad}}        if (weak.TryGetTarget(out var state)) state.Complete(token, deliver{{arrival}});
+                {{pad}}        {{(profiling ? "else " + dispatchProfile + ".Finish(arrival, false);" : "")}}
+                {{pad}}    }
+                {{pad}}}
+                #else
+                """);
+        }
+        if (!profiling)
+        {
+            // Cache a pair of callbacks only once BeginInvoke returned successfully.
+            // A row swap or a hook throwing mid-post must leave the old callbacks
+            // bound to their original reservation, even if WPF delivers them later.
+            sb.AppendLine($$"""
+                {{pad}}private TriggerPost post;
+                {{pad}}private sealed class TriggerPost
+                {{pad}}{
+                {{pad}}    private readonly TriggerState owner;
+                {{pad}}    private readonly int token;
+                {{pad}}    private readonly global::System.Action flush;
+                {{pad}}    private readonly global::System.EventHandler abort;
+                {{pad}}    internal volatile bool Registered;
+                {{pad}}    internal TriggerPost(TriggerState owner, int token)
+                {{pad}}    {
+                {{pad}}        this.owner = owner;
+                {{pad}}        this.token = token;
+                {{pad}}        flush = OnFlush;
+                {{pad}}        abort = OnAbort;
+                {{pad}}    }
+                {{pad}}    private void OnFlush() => owner.Complete(token, true);
+                {{pad}}    private void OnAbort(object sender, global::System.EventArgs e) => owner.Complete(token, false);
+                {{pad}}    internal void Schedule()
+                {{pad}}    {
+                {{pad}}        global::System.Windows.Threading.DispatcherOperation op;
+                {{pad}}        try
+                {{pad}}        {
+                {{pad}}            op = owner.element.Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, flush);
+                {{pad}}        }
+                {{pad}}        catch { owner.Complete(token, false); throw; }
+                {{pad}}        op.Aborted += abort;
+                {{pad}}        if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                {{pad}}            owner.Complete(token, false);
+                {{pad}}        else Registered = true;
+                {{pad}}    }
+                {{pad}}}
+                """);
+        }
+        if (targetQueue != null) sb.AppendLine("#endif");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        internal TriggerState(global::System.Windows.FrameworkElement element, int slot, bool named)");
         sb.Append(indent).AppendLine("        {");
@@ -1066,6 +1238,8 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("                return;");
         sb.Append(indent).AppendLine("            }");
         sb.Append(indent).AppendLine("            currentRow = row;");
+        if (profiling)
+            sb.Append(indent).AppendLine("            profiledRow = false;");
         sb.Append(indent).AppendLine("            Refresh(new Changes { All = true });");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
@@ -1200,8 +1374,23 @@ internal sealed class WpfNativeDirectDataTriggers
             : "                if (RecordChange(slot, name, ref changes)) Refresh(changes);");
         sb.Append(indent).AppendLine("                return;");
         sb.Append(indent).AppendLine("            }");
-        // Queue only properties that changed in this row's current subscription. A single
-        // dispatch can service a newly attached row but may never replay the old flags.
+        // A recycled presenter must not consume a previous row's flags or worker context.
+        if (profiling)
+        {
+            sb.Append(indent).AppendLine("            long arrival;");
+            sb.Append(indent).AppendLine("            int token;");
+        }
+        else
+        {
+            if (targetQueue != null)
+            {
+                sb.AppendLine(queueGuard);
+                sb.Append(indent).AppendLine("            int token;");
+                sb.AppendLine("#else");
+            }
+            sb.Append(indent).AppendLine("            TriggerPost request;");
+            if (targetQueue != null) sb.AppendLine("#endif");
+        }
         sb.Append(indent).AppendLine("            lock (this)");
         sb.Append(indent).AppendLine("            {");
         sb.Append(indent).AppendLine("                if (generation != rowGeneration) return;");
@@ -1209,53 +1398,70 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine(hasAnyHops
             ? "                if (!RecordChange(slot, source, hopOwners, sender, name, ref queued)) return;"
             : "                if (!RecordChange(slot, name, ref queued)) return;");
+        if (profiling) sb.Append(indent).Append("                arrival = ").Append(dispatchProfile).AppendLine(".Arrive();");
+        sb.Append(indent).Append("                if (pending && generation == queuedGeneration) ").AppendLine(merge);
+        if (profiling) sb.Append(indent).AppendLine("                token = unchecked(++reservation);");
+        if (targetQueue != null)
+        {
+            sb.AppendLine(queueGuard);
+            sb.Append(indent).AppendLine("                if (dispatch == null) dispatch = new TriggerDispatch(this);");
+            if (!profiling)
+            {
+                sb.Append(indent).AppendLine("                token = unchecked(++reservation);");
+                sb.AppendLine("#else");
+            }
+        }
+        if (!profiling)
+        {
+            sb.Append(indent).AppendLine("                if (pending || post == null || !post.Registered)");
+            sb.Append(indent).AppendLine("                    post = new TriggerPost(this, unchecked(++reservation));");
+            sb.Append(indent).AppendLine("                request = post;");
+            sb.Append(indent).AppendLine("                request.Registered = false;");
+        }
+        if (targetQueue != null) sb.AppendLine("#endif");
         sb.Append(indent).AppendLine("                queuedGeneration = generation;");
-        sb.Append(indent).AppendLine("                if (pending) return;");
         sb.Append(indent).AppendLine("                pending = true;");
         sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            var cb = flushCallback;");
-        sb.Append(indent).AppendLine("            if (cb == null)");
-        sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                cb = OnFlush;");
-        sb.Append(indent).AppendLine("                flushCallback = cb;");
-        sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            var ab = abortCallback;");
-        sb.Append(indent).AppendLine("            if (ab == null)");
-        sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                ab = OnAborted;");
-        sb.Append(indent).AppendLine("                abortCallback = ab;");
-        sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            global::System.Windows.Threading.DispatcherOperation op;");
-        sb.Append(indent).AppendLine("            try");
-        sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                op = element.Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Normal, cb);");
-        sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            catch");
-        sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                OnAborted(null, null);");
-        sb.Append(indent).AppendLine("                throw;");
-        sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            op.Aborted += ab;");
-        sb.Append(indent).AppendLine("            if (op.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)");
-        sb.Append(indent).AppendLine("                OnAborted(null, null);");
+        if (targetQueue != null)
+        {
+            sb.AppendLine(queueGuard);
+            sb.Append(indent).Append("            try { dispatch.Post(element.Dispatcher, token").Append(arrival).AppendLine("); }");
+            // SharedQueue owns the timestamp once posted, including terminal aborts.
+            sb.Append(indent).Append("            catch { Complete(token, false").Append(profiling ? ", 0" : "").AppendLine("); throw; }");
+            sb.AppendLine("#else");
+        }
+        if (profiling) sb.Append(indent).AppendLine("            PostProfiled(token, arrival);");
+        else sb.Append(indent).AppendLine("            request.Schedule();");
+        if (targetQueue != null) sb.AppendLine("#endif");
         sb.Append(indent).AppendLine("        }");
+        if (profiling)
+        {
+            if (targetQueue != null) sb.AppendLine(localGuard);
+            sb.AppendLine();
+            sb.Append(indent).AppendLine("        private void PostProfiled(int token, long arrival) =>");
+            sb.Append(indent).Append("            ").Append(dispatchProfile).AppendLine(".Schedule(element.Dispatcher, deliver => Complete(token, deliver, arrival));");
+            if (targetQueue != null) sb.AppendLine("#endif");
+        }
         sb.AppendLine();
-        sb.Append(indent).AppendLine("        private void OnFlush()");
+        sb.Append(indent).Append("        private void Complete(int token, bool deliver").Append(stamp).AppendLine(")");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            Changes changes;");
         sb.Append(indent).AppendLine("            lock (this)");
         sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).Append("                if (!pending || token != reservation) ").AppendLine(cancel);
+        if (!profiling)
+        {
+            if (targetQueue != null) sb.AppendLine(localGuard);
+            sb.Append(indent).AppendLine("                if (!deliver) post = null;");
+            if (targetQueue != null) sb.AppendLine("#endif");
+        }
         sb.Append(indent).AppendLine("                pending = false;");
         sb.Append(indent).AppendLine("                changes = queued;");
         sb.Append(indent).AppendLine("                queued = default;");
-        sb.Append(indent).AppendLine("                if (rowGeneration != queuedGeneration) return;");
+        sb.Append(indent).Append("                if (!deliver || rowGeneration != queuedGeneration) ").AppendLine(cancel);
         sb.Append(indent).AppendLine("            }");
+        if (profiling) sb.Append(indent).Append("            ").Append(dispatchProfile).AppendLine(".Finish(arrival, connected);");
         sb.Append(indent).AppendLine("            Refresh(changes);");
-        sb.Append(indent).AppendLine("        }");
-        sb.AppendLine();
-        sb.Append(indent).AppendLine("        private void OnAborted(object sender, global::System.EventArgs e)");
-        sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            lock (this) { pending = false; queued = default; }");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
         // An event accessor, getter or setter can change the row. Finish the current
@@ -1276,9 +1482,11 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("                        SyncSource();");
         sb.Append(indent).AppendLine("                        if (invalidated) continue;");
         sb.Append(indent).AppendLine("                    }");
-        sb.Append(indent).AppendLine(hasAnyHops
-            ? "                    ApplySlot(slot, this, element, currentRow, changes, ref values, ref lastMask, ref invalidated);"
-            : "                    ApplySlot(slot, element, currentRow, changes, ref values, ref lastMask, ref invalidated);");
+        sb.Append(indent).Append("                    ApplySlot(slot, ").Append(hasAnyHops ? "this, " : "")
+            .Append(profiling ? "profiledRow, " : "")
+            .AppendLine("element, currentRow, changes, ref values, ref lastMask, ref invalidated);");
+        if (profiling)
+            sb.Append(indent).AppendLine("                    if (!invalidated) profiledRow = true;");
         sb.Append(indent).AppendLine("                    changes.All = true;");
         sb.Append(indent).AppendLine("                } while (invalidated && connected);");
         sb.Append(indent).AppendLine("            }");

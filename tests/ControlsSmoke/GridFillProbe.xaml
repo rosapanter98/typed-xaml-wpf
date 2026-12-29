@@ -1,0 +1,12 @@
+<UserControl x:Class="ControlsSmoke.GridFillProbe" DataType="FillModel"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls">
+    <DataGrid x:Name="Loans" ItemsSource="{Bind Rows, Mode=OneTime}" SelectionUnit="Cell"
+              ui:GridPaste.FillDown="True" ui:GridPaste.Handler="{Bind Handler, Mode=OneTime}"
+              EnableRowVirtualization="True" CanUserAddRows="False" ColumnWidth="*">
+        <Column Bind="Cost" Editable="True" Format="N2" />
+        <Column Bind="SupplierId" Lookup="{Bind Suppliers}" DisplayMemberPath="Name" SelectedValuePath="Id" />
+        <Column Bind="Status" Editable="True" />
+        <Column Bind="Ready" Editable="True" />
+        <Column Bind="Due" Editable="True" Format="yyyy-MM-dd" />
+    </DataGrid>
+</UserControl>

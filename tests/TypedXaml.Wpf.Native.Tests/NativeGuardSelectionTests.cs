@@ -1,9 +1,78 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Runtime.Loader;
+using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
 
 public sealed class NativeGuardSelectionTests
 {
+    [Fact]
+    public void Known_key_uses_typed_equality_only_for_the_original_row_contract()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+                      wx:DataGrid.RowType="local:Loan" ui:Form.GuardSelection="{Binding ElementName=LoanForm}"
+                      ui:Form.SelectionKeyPath="Id" />
+            """, extraSource: """
+                namespace NativePrepareFixture;
+                public class Loan { public int Id => 42; }
+                public sealed class OtherLoan : Loan { public new int Id => 7; }
+                """, reference: NativeTestSchema.ControlReference("TypedXaml.Wpf.Controls", """
+                namespace TypedXaml.Wpf.Controls;
+                public sealed class Form { public static readonly object SelectionKeyMatcherProperty = new(); }
+                """));
+        Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
+        Assert.Contains("Form.SelectionKeyMatcher=", fixture.Result.PreparedXaml);
+        var compilation = fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource));
+        using var image = new MemoryStream();
+        var emitted = compilation.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+        image.Position = 0;
+        var assembly = AssemblyLoadContext.Default.LoadFromStream(image);
+        var owner = assembly.GetTypes().Single(t => t.GetProperty("Match") != null);
+        var compare = Assert.IsType<Func<string, object, object, bool?>>(owner.GetProperty("Match")!.GetValue(null));
+        var row = assembly.CreateInstance("NativePrepareFixture.Loan")!;
+        Assert.True(compare("Id", row, 42));
+        Assert.False(compare("Id", row, 7));
+        Assert.Null(compare("Other", row, 42));
+        Assert.Null(compare("Id", row, "42"));
+        Assert.Null(compare("Id", assembly.CreateInstance("NativePrepareFixture.OtherLoan")!, 42));
+    }
+
+    [Fact]
+    public void Older_controls_still_get_the_literal_key_only()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+                      wx:DataGrid.RowType="local:Model" ui:Form.GuardSelection="{Binding ElementName=LoanForm}"
+                      ui:Form.SelectionKeyPath="Count" />
+            """, reference: NativeTestSchema.ControlReference("TypedXaml.Wpf.Controls",
+                "namespace TypedXaml.Wpf.Controls; public sealed class Form {}"));
+        fixture.AssertSuccess(0);
+        Assert.Contains("Form.SelectionKeyPath=\"Count\"", fixture.Result.PreparedXaml);
+    }
+
+    [Theory]
+    [InlineData("[System.Obsolete(\"legacy\", true)] public int Id => 42;")]
+    [InlineData("public int Id { [System.Obsolete] get => 42; }")]
+    [InlineData("public int? Id => 42;")]
+    public void Late_bound_keys_do_not_introduce_generated_CSharp_errors(string property)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+                      wx:DataGrid.RowType="local:Loan" ui:Form.GuardSelection="{Binding ElementName=LoanForm}"
+                      ui:Form.SelectionKeyPath="Id" />
+            """, extraSource: $"namespace NativePrepareFixture; public class Loan {{ {property} }}",
+            reference: NativeTestSchema.ControlReference("TypedXaml.Wpf.Controls", """
+                namespace TypedXaml.Wpf.Controls;
+                public sealed class Form { public static readonly object SelectionKeyMatcherProperty = new(); }
+                """));
+        fixture.AssertSuccess(0);
+    }
+
     [Theory]
     [InlineData("Count")]
     [InlineData("Child.Name")]

@@ -15,6 +15,29 @@ namespace TypedXaml.Wpf.Native.Tests;
 
 public sealed partial class DirectBindingTests
 {
+    internal static NativeFixture PrepareQueuedTargets(NativeFixture fixture, bool shared, params string[] symbols)
+    {
+        Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
+        if (symbols.Length == 0) symbols = [WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol];
+        var parseOptions = CSharpParseOptions.Default.WithPreprocessorSymbols(symbols);
+        var comp = fixture.Compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(
+            fixture.Compilation.SyntaxTrees.Select(tree => CSharpSyntaxTree.ParseText(tree.GetText(), parseOptions)));
+        var compiler = shared ? SharedCompiler() :
+            new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: true, implicitExtensions: true)
+            { DirectBindings = true, DirectTwoWayBindings = true };
+        var result = compiler.Prepare(fixture.Input, comp, fixture.Options, TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var support = WpfNativeBindingCompiler.EmitSharedBindingSupport(SharedOwner, result.BindingSupport);
+        var temporary = parseOptions.WithPreprocessorSymbols(symbols.Append(WpfNativeDirectBindingEmitter.TemporarySymbol));
+        NativeFixture.AssertCompiles(comp.AddSyntaxTrees(CSharpSyntaxTree.ParseText(result.GeneratedSource, temporary),
+            CSharpSyntaxTree.ParseText(support, temporary)));
+        var combined = comp.AddSyntaxTrees(CSharpSyntaxTree.ParseText(support, parseOptions));
+        NativeFixture.AssertCompiles(combined.AddSyntaxTrees(CSharpSyntaxTree.ParseText(result.GeneratedSource, parseOptions))
+            .WithOptions(comp.Options.WithGeneralDiagnosticOption(ReportDiagnostic.Error)));
+        return fixture with { Compilation = combined,
+            Result = result with { GeneratedSource = string.Concat(symbols.Select(s => "#define " + s + "\n")) + result.GeneratedSource } };
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -34,31 +57,14 @@ public sealed partial class DirectBindingTests
             </StackPanel>
             """, dataType: label ? "local:ExprOrderRow" : null, extraSource: ExpressionColumnModel,
             implicitProperties: true, implicitExtensions: true, directBindings: true);
-        Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
         Assert.DoesNotContain("class CellDispatch", fixture.Result.GeneratedSource);
-        const string symbol = WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol;
-        var parseOptions = CSharpParseOptions.Default.WithPreprocessorSymbols(symbol);
-        var comp = fixture.Compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(
-            fixture.Compilation.SyntaxTrees.Select(tree => CSharpSyntaxTree.ParseText(tree.GetText(), parseOptions)));
-        var compiler = shared ? SharedCompiler() :
-            new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: true, implicitExtensions: true)
-            { DirectBindings = true, DirectTwoWayBindings = true };
-        var result = compiler.Prepare(fixture.Input, comp, fixture.Options, TestContext.Current.CancellationToken);
-        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("class CellDispatch", result.GeneratedSource);
-        var support = WpfNativeBindingCompiler.EmitSharedBindingSupport(SharedOwner, result.BindingSupport);
-        var temporary = CSharpParseOptions.Default.WithPreprocessorSymbols(symbol, WpfNativeDirectBindingEmitter.TemporarySymbol);
-        NativeFixture.AssertCompiles(comp.AddSyntaxTrees(CSharpSyntaxTree.ParseText(result.GeneratedSource, temporary),
-            CSharpSyntaxTree.ParseText(support, temporary)));
-        var combined = comp.AddSyntaxTrees(CSharpSyntaxTree.ParseText(support, parseOptions));
-        NativeFixture.AssertCompiles(combined.AddSyntaxTrees(CSharpSyntaxTree.ParseText(result.GeneratedSource, parseOptions))
-            .WithOptions(comp.Options.WithGeneralDiagnosticOption(ReportDiagnostic.Error)));
-        var (asm, _) = EmitAssembly(fixture with { Compilation = combined,
-            Result = result with { GeneratedSource = "#define " + symbol + "\n" + result.GeneratedSource } });
+        fixture = PrepareQueuedTargets(fixture, shared);
+        Assert.Contains("class CellDispatch", fixture.Result.GeneratedSource);
+        var (asm, _) = EmitAssembly(fixture);
         Assert.Single(asm.GetTypes(), t => t.Name == "SharedQueue");
         RunOnSta(() =>
         {
-            var view = ParseLiveView(asm, result.PreparedXaml);
+            var view = ParseLiveView(asm, fixture.Result.PreparedXaml);
             var grid = (DataGrid)view.FindName("Grid");
             var dispatcher = view.Dispatcher;
             dynamic model = Activator.CreateInstance(asm.GetType("NativePrepareFixture.ExprOrderVm", true)!)!;

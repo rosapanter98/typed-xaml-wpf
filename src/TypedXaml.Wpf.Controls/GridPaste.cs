@@ -39,6 +39,13 @@ public static partial class GridPaste
     public static void SetHandler(DataGrid grid, GridPasteHandler? value) => grid.SetValue(HandlerProperty, value);
     public static GridPasteHandler? GetHandler(DataGrid grid) => (GridPasteHandler?)grid.GetValue(HandlerProperty);
 
+    /// <summary>Enable Ctrl+D to fill a selected rectangle through the paste handler.</summary>
+    public static readonly DependencyProperty FillDownProperty = DependencyProperty.RegisterAttached(
+        "FillDown", typeof(bool), typeof(GridPaste), new PropertyMetadata(false, (sender, _) => UpdateFillCommand((DataGrid)sender)));
+
+    public static void SetFillDown(DataGrid grid, bool value) => grid.SetValue(FillDownProperty, value);
+    public static bool GetFillDown(DataGrid grid) => (bool)grid.GetValue(FillDownProperty);
+
     private static readonly DependencyPropertyKey ErrorKey = DependencyProperty.RegisterAttachedReadOnly(
         "Error", typeof(GridPasteError), typeof(GridPaste), new PropertyMetadata(null));
     public static readonly DependencyProperty ErrorProperty = ErrorKey.DependencyProperty;
@@ -53,6 +60,7 @@ public static partial class GridPaste
         var grid = (DataGrid)sender;
         if (args.OldValue is null) grid.CommandBindings.Add(PasteCommand);
         if (args.NewValue is null) grid.CommandBindings.Remove(PasteCommand);
+        UpdateFillCommand(grid);
         grid.ClearValue(ErrorKey);
     }
 
@@ -116,6 +124,18 @@ public static partial class GridPaste
     {
         ArgumentNullException.ThrowIfNull(grid);
         ArgumentNullException.ThrowIfNull(text);
+        return TryApply(grid, text);
+    }
+
+    /// <summary>Propose the top selected row's values for the rows below, without accessing the clipboard.</summary>
+    public static bool TryFillDown(DataGrid grid)
+    {
+        ArgumentNullException.ThrowIfNull(grid);
+        return TryApply(grid, null);
+    }
+
+    private static bool TryApply(DataGrid grid, string? text)
+    {
         if (GetHandler(grid) is not { } handler || (bool)grid.GetValue(BusyProperty)) return false;
         grid.SetValue(BusyProperty, true);
         try
@@ -126,9 +146,13 @@ public static partial class GridPaste
             items.CollectionChanged += Changed;
             GridPasteError? error;
             List<GridPasteCell> cells;
-            try { error = Prepare(grid, text, handler, out cells); }
+            try
+            {
+                error = text is null ? PrepareFill(grid, handler, out cells) : Prepare(grid, text, handler, out cells);
+            }
             finally { items.CollectionChanged -= Changed; }
-            if (changed) error = new GridPasteError("The rows changed. Select the starting cell again.");
+            if (changed) error = new GridPasteError(text is null
+                ? "The rows changed. Select the block again." : "The rows changed. Select the starting cell again.");
             if (error is null) error = handler(cells.AsReadOnly());
             Report(grid, handler, error);
             return error is null;

@@ -6,7 +6,8 @@ namespace TypedXaml.Wpf.Tool;
 
 internal static partial class Program
 {
-    private sealed class ProjectHookChecks(string entryPoint)
+    private sealed class ProjectHookChecks(string entryPoint, string? performanceConfiguration = null,
+        string[]? verificationConfigurations = null)
     {
         private readonly Dictionary<string, HashSet<string>> checkedFrameworks = new(StringComparer.OrdinalIgnoreCase);
 
@@ -14,6 +15,9 @@ internal static partial class Program
         private readonly HashSet<string> crossTargetingProjects = new(StringComparer.OrdinalIgnoreCase);
 
         public IReadOnlyList<ProjectFile> KnownSources => knownSources;
+
+        public string? PerformanceConfiguration => performanceConfiguration;
+        public string? VerificationFailure { get; private set; }
 
         public IEnumerable<string> EvaluatedFrameworks(string project) =>
             checkedFrameworks[project].Where(framework => framework.Length != 0);
@@ -91,6 +95,65 @@ internal static partial class Program
             XDocument.Load(solution).Descendants("Project").Attributes("Path")
                 .Select(path => Path.GetFullPath(path.Value, Path.GetDirectoryName(solution)!)).ToArray();
 
+        public async Task<string[]> ReadPerformanceConfigurationsAsync(string input, CancellationToken token)
+        {
+            var output = await QuerySdkAsync($"Could not read the configurations for {entryPoint}.",
+                ["msbuild", entryPoint, "-nologo", "-nr:false", "-getProperty:Configuration,Configurations"], token);
+            using var result = JsonDocument.Parse(output);
+            var properties = result.RootElement.GetProperty("Properties");
+            var configurations = ReadProperty(properties, "Configurations")
+                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Append(ReadProperty(properties, "Configuration")).Concat(["Debug", "Release"])
+                .Concat(SolutionConfigurations(input))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (configurations.Any(value => value.Length == 0 ||
+                value.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not (' ' or '.' or '_' or '-'))))
+                throw new InvalidDataException($"Unsupported performance verification configuration in {entryPoint}.");
+            return configurations;
+        }
+
+        private static bool AnyCpu(string value) =>
+            value.Equals("AnyCPU", StringComparison.OrdinalIgnoreCase) || value.Equals("Any CPU", StringComparison.OrdinalIgnoreCase);
+
+        // A solution can introduce build types not listed by the project. Check
+        // the union, including project mappings. Never infer other platforms.
+        private static IEnumerable<string> SolutionConfigurations(string input)
+        {
+            const string unsupported = "Solution configuration or platform coverage could not be verified.";
+            var extension = Path.GetExtension(input).ToLowerInvariant();
+            if (extension == ".slnx")
+            {
+                foreach (var item in XDocument.Load(input).Descendants()
+                    .Where(e => e.Name.LocalName is "BuildType" or "Platform"))
+                {
+                    var name = ((string?)item.Attribute("Name") ?? (string?)item.Attribute("Project"))?.Trim();
+                    if (name is null || item.Name.LocalName == "Platform" && !AnyCpu(name))
+                        throw new InvalidDataException(unsupported);
+                    if (item.Name.LocalName == "BuildType") yield return name;
+                }
+            }
+            else if (extension == ".sln")
+            {
+                var inConfigurations = false;
+                foreach (var raw in File.ReadLines(input))
+                {
+                    var line = raw.Trim();
+                    if (line.StartsWith("GlobalSection(", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inConfigurations = line.StartsWith("GlobalSection(SolutionConfigurationPlatforms)", StringComparison.OrdinalIgnoreCase) ||
+                            line.StartsWith("GlobalSection(ProjectConfigurationPlatforms)", StringComparison.OrdinalIgnoreCase);
+                        continue;
+                    }
+                    if (line.Equals("EndGlobalSection", StringComparison.OrdinalIgnoreCase)) inConfigurations = false;
+                    if (!inConfigurations || line.Length == 0) continue;
+                    var pair = line.Split('=', 2, StringSplitOptions.TrimEntries);
+                    if (pair.Length != 2 || pair[1].Split('|', StringSplitOptions.TrimEntries) is not [var name, var platform] ||
+                        !AnyCpu(platform)) throw new InvalidDataException(unsupported);
+                    yield return name;
+                }
+            }
+        }
+
         public async Task<string[]> ReadEjectionConfigurationsAsync(string artifacts, CancellationToken token)
         {
             var configuration = (await QuerySdkAsync($"Could not read the default stock configuration for {entryPoint}.",
@@ -167,12 +230,16 @@ internal static partial class Program
                     checkedFrameworks.Add(evaluation.Project, frameworks = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
                 if (!frameworks.Add(evaluation.Framework)) continue;
 
+                var checkDirect = performanceConfiguration is not null &&
+                    string.Equals(entryPoint, evaluation.Project, StringComparison.OrdinalIgnoreCase);
                 var options = new List<string>
                 {
                     "msbuild", evaluation.Project, "-nologo", "-nr:false",
-                    "-getProperty:CustomAfterMicrosoftCommonTargets,MSBuildExtensionsPath,MSBuildToolsVersion,TargetFramework,TargetFrameworks,UseWPF,IsCrossTargetingBuild",
+                    "-getProperty:CustomAfterMicrosoftCommonTargets,MSBuildExtensionsPath,MSBuildToolsVersion,TargetFramework,TargetFrameworks,UseWPF,IsCrossTargetingBuild" +
+                        (checkDirect ? ",Configuration,Configurations,Platform,Platforms,TypedXamlEnabled,TypedXamlDirectBindings" : ""),
                     "-getItem:ProjectReference,Page,ApplicationDefinition"
                 };
+                if (performanceConfiguration is not null) options.Add($"-p:Configuration={performanceConfiguration}");
                 AddFrameworkOption(options, evaluation);
 
                 var output = await QuerySdkAsync($"Could not preflight the MSBuild hooks for {evaluation}.", options, token);
@@ -191,7 +258,28 @@ internal static partial class Program
                         pending.Enqueue(new Evaluation(evaluation.Project, target));
 
                     var items = result.RootElement.GetProperty("Items");
-                    if (!isCrossTargeting && ReadProperty(properties, "UseWPF").Equals("true", StringComparison.OrdinalIgnoreCase))
+                    if (checkDirect && !isCrossTargeting && evaluation.Framework.Length != 0)
+                    {
+                        var variant = $"{performanceConfiguration}, {evaluation.Framework}";
+                        if (!string.Equals(ReadProperty(properties, "Configuration"), performanceConfiguration, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(framework, evaluation.Framework, StringComparison.OrdinalIgnoreCase))
+                            VerificationFailure ??= $"Could not confirm the evaluated target [{variant}].";
+                        else if ((ReadProperty(properties, "Platform") + ";" + ReadProperty(properties, "Platforms"))
+                            .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Any(p => !AnyCpu(p)))
+                            VerificationFailure ??= $"Cannot verify additional platform configurations [{variant}].";
+                        else if (ReadProperty(properties, "Configurations")
+                            .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                            .FirstOrDefault(c => verificationConfigurations?.Contains(c, StringComparer.OrdinalIgnoreCase) != true)
+                            is { } additional)
+                            VerificationFailure ??= $"Additional target configuration '{additional}' is unverified [{variant}].";
+                        else if (ReadProperty(properties, "TypedXamlEnabled").Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                            !ReadProperty(properties, "TypedXamlDirectBindings").Equals("true", StringComparison.OrdinalIgnoreCase))
+                            VerificationFailure ??= $"Direct bindings are disabled [{variant}].";
+                    }
+                    // Single-target projects are evaluated twice. Only the explicit framework
+                    // pass counts towards unique page ownership during performance verification.
+                    if (!isCrossTargeting && (performanceConfiguration is null || evaluation.Framework.Length != 0) &&
+                        ReadProperty(properties, "UseWPF").Equals("true", StringComparison.OrdinalIgnoreCase))
                     {
                         foreach (var file in ReadPagePaths(items))
                             knownSources.Add(new ProjectFile(evaluation.Project, framework, file));

@@ -60,6 +60,45 @@ Removing a Field from the form also stops tracking it. Its earlier edits no long
 
 `ConfirmDiscard` guards the owner window's close and the form's discard action. Supply `DiscardPrompt` for a custom decision or a headless host.
 
+## Bind typed validation and save handlers
+
+In 3.9 the compiler can check both callbacks against the type of `Edit`.
+Put the methods on the view model that owns `Draft`. The fields inside
+the form still bind to the draft itself.
+
+```xml
+<ui:Form x:Name="LoanForm" Edit="{Bind Draft}" SaveCommand="{Bind SaveCommand}"
+         Validator="{tx:Handler ValidateLoanAsync}" SaveHandler="{tx:Handler SaveLoanAsync}"
+         ConfirmDiscard="True">
+    <ui:Field Bind="Borrower"/>
+    <ui:ValidationSummary/>
+    <ui:FormActions/>
+</ui:Form>
+```
+
+```csharp
+public async Task<IEnumerable<FormError>> ValidateLoanAsync(CheckoutDraft draft, CancellationToken token)
+{
+    if (await IsBlockedAsync(draft.Borrower, token))
+        return new[] { new FormError("Choose another borrower.", nameof(draft.Borrower)) };
+    return Array.Empty<FormError>();
+}
+
+public async Task<FormSaveResult> SaveLoanAsync(CheckoutDraft draft, CancellationToken token)
+{
+    if (!await repository.TrySaveAsync(draft, token))
+        return FormSaveResult.Failed("This loan was changed by another user.");
+    return FormSaveResult.Saved();
+}
+```
+
+Use accessible instance methods with the declared draft type and a
+`CancellationToken`. The form awaits validation before writing. With both
+`SaveCommand` and `SaveHandler`, only the handler writes. If the write
+reloads the record, return `FormSaveResult.Saved(newDraft)` with the exact
+replacement. [Checkout's view model](../samples/EquipmentCheckout/CheckoutViewModel.cs)
+shows this case. Existing delegate assignments in code still work.
+
 ## Protect a draft when switching rows
 
 Use `ui:Form.GuardSelection` when a read-only grid selects a record for a separate editor. The view model creates the next draft when its `Selection` setter runs.
@@ -120,6 +159,13 @@ Return `Saved()` only after persistence succeeds. The form accepts the current v
 
 If the save reloads the rows, add `ui:Form.SelectionKeyPath="Id"` to the guarded grid. Use a readable property path with a stable, unique string or value-type key. Without a key, the destination must still be the same row object. A missing or ambiguous destination after a successful save leaves the refreshed selection in place. If the write also replaces `Edit`, return `FormSaveResult.Saved(newDraft)` with that exact clean draft. See [Checkout's save handler](../samples/EquipmentCheckout/CheckoutViewModel.cs).
 
+In 3.9 the compiler can generate a typed comparison for a literal single-property
+key such as an integer `Id`. Both uniqueness checks still run against the grid's
+current view. A dotted path, a different runtime row type or a key assigned in
+code can use the original runtime lookup. Raise `PropertyChanged` for every
+changed property on a notifying draft. The form now reuses comparisons for
+unchanged fields on those models.
+
 For a custom decision, set `LoanForm.SelectionPrompt` to a function that returns `FormSelectionChoice.Save`, `Discard` or `KeepEditing`. An existing `DiscardPrompt` keeps the original two choices unless you supply `SelectionPrompt` too. Closing the window and the Cancel button still use the discard prompt.
 
 ### Review changed fields
@@ -149,9 +195,46 @@ LoanForm.Validator = async (value, token) =>
 };
 ```
 
-Editing or replacing a draft supersedes the pending check. The form exposes `IsValidating`, `Errors` and `HasErrors`. It includes editor errors and reported `INotifyDataErrorInfo` errors. The summary reads errors from each Field editor. The summary also checks WPF validation errors in the visual tree of a custom Field editor template. Set `NotifyOnValidationError=True` on nested bindings for live summary updates and `UpdateSourceTrigger=PropertyChanged` to validate as you type. Templates own the timing of writes. Report errors in separate popup windows through the draft or validator. Use the awaited validator for checks that must finish before a save. Only the application knows when background model checks finish.
+Editing or replacing a draft supersedes the pending check. The form exposes `IsValidating`, `Errors` and `HasErrors`. It includes editor errors and reported `INotifyDataErrorInfo` errors. The summary reads errors from each Field editor. The summary also checks WPF validation errors in the visual tree of a custom Field editor template. Set `NotifyOnValidationError=True` on nested bindings for live summary updates and `UpdateSourceTrigger=PropertyChanged` to validate as you type.
 
-[Checkout](../samples/EquipmentCheckout/CheckoutViewModel.cs) checks for a changed loan before saving. A second writer can still race that check. Enforce concurrency at the database when lost updates matter.
+If an editor in a tracked `Field.EditorTemplate` uses `UpdateSourceTrigger=Explicit`, the template must call `UpdateSource()` before saving. Until then, even valid text counts as pending input. **Keep editing** preserves it and **Discard** restores the original value. The form blocks a save that would write the old value.
+
+Report errors in separate popup windows through the draft or validator. Use the awaited validator for checks that must finish before a save. Only the application knows when background model checks finish.
+
+[Checkout](../samples/EquipmentCheckout/CheckoutViewModel.cs) checks for a changed loan before saving. The [SQLite update](../samples/EquipmentCheckout/Data/CheckoutRepository.cs) also compares the original values at write time. A conflicting edit keeps the draft open.
+
+## Share one draft guard across commands
+
+A new checkout can start from a button, the command palette or a shortcut.
+Give them the same `GuardedCommand` so each route checks the draft before
+executing the view model command.
+
+```xml
+<Button x:Name="NewCheckout" Content="New checkout">
+    <Button.Command>
+        <ui:GuardedCommand Form="{Binding ElementName=LoanForm}" Command="{Bind NewCheckoutCommand}"/>
+    </Button.Command>
+</Button>
+```
+
+Inside a [command palette](Controls.md#navigation-and-commands) with a
+gesture scope, reference the button's command.
+
+```xml
+<ui:PaletteCommand Title="New checkout" Gesture="Ctrl+N"
+                   Command="{Binding Command, ElementName=NewCheckout}"/>
+```
+
+Set `ConfirmDiscard="True"` on the form. If it has unsaved changes and an
+awaited save handler, the user can **Save**, **Discard** or **Keep editing**.
+A rejected validation or failed save keeps the draft open. A dirty form
+with confirmation disabled blocks the guard. Code that owns navigation
+can call `if (await LoanForm.TryLeaveAsync(token)) Navigate();` instead.
+The window close and discard actions keep their existing prompts.
+
+See the [Checkout workspace](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml)
+for a working example. Calling the underlying view model command directly
+bypasses the guard.
 
 ## Confirm a command
 

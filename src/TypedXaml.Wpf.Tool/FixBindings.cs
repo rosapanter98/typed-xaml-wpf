@@ -148,11 +148,12 @@ internal static partial class Program
         return frameworks.SequenceEqual(pages.Select(item => item.Framework)) ? pages : [];
     }
 
-    private static async Task<RepairScan> ScanRepairsAsync(string project, string scratch, bool json, CancellationToken token)
+    private static async Task<RepairScan> ScanRepairsAsync(string project, string scratch, bool json, CancellationToken token,
+        ProjectHookChecks? performanceGraph = null)
     {
         using var run = new ToolRun(scratch);
-        var graph = new ProjectHookChecks(project);
-        await graph.CheckGraphAsync(token);
+        var graph = performanceGraph ?? new ProjectHookChecks(project);
+        if (performanceGraph is null) await graph.CheckGraphAsync(token);
         var reports = Directory.CreateDirectory(Path.Combine(run.Workspace, "reports")).FullName;
         var events = Path.Combine(run.Workspace, "events.json");
         var logger = typeof(Program).Assembly.Location;
@@ -164,6 +165,11 @@ internal static partial class Program
             $"-p:CustomAfterMicrosoftCommonTargets={targets}", "-p:_TypedXamlRequestRepairs=true",
             $"-logger:TypedXaml.Wpf.Tool.BuildDiagnosticLogger,{logger};{events}"
         ]);
+        if (graph.PerformanceConfiguration is { } configuration)
+        {
+            start.ArgumentList.Add($"-p:Configuration={configuration}");
+            start.ArgumentList.Add("-p:TypedXamlDirectBindingsReport=true");
+        }
         start.Environment["TYPEDXAML_REPAIR_REPORTS"] = reports;
         start.RedirectStandardOutput = json;
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
@@ -175,7 +181,8 @@ internal static partial class Program
         var diagnostics = JsonSerializer.Deserialize<BuildDiagnostic[]>(File.ReadAllBytes(events))
             ?? throw new InvalidDataException("Missing MSBuild diagnostic events.");
         var proof = Directory.GetFiles(reports, "*.json").Select(path =>
-            JsonSerializer.Deserialize<BindingRepairReport>(File.ReadAllBytes(path)) is { Version: 1 } report
+            JsonSerializer.Deserialize<BindingRepairReport>(File.ReadAllBytes(path)) is { Version: 1, Pages: not null } report &&
+            !report.Pages.Any(p => p is null || p.Decisions?.Any(d => d is null) == true)
                 ? report : throw new InvalidDataException("Invalid binding repair report."))
             .OrderBy(report => report.Project, StringComparer.OrdinalIgnoreCase)
             .ThenBy(report => report.Framework, StringComparer.Ordinal).ToArray();

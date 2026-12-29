@@ -93,6 +93,18 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
+## What's new in 3.9.0
+
+- [Compare two Debug captures](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md)
+  to see which bindings changed, how often compiled triggers switched state
+  and how long updates waited for the dispatcher.
+- [Find a record without filtering the grid](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md#find-a-row-without-hiding-the-others), bind number or date limits and delay text header refreshes while typing.
+- Use [typed form handlers and guarded commands](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md) or [fill a selection down](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridPaste.md) with the optional Controls package.
+- [Watch saved expressions](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/ExpressionHotReload.md)
+  with the CLI on .NET 10. Add `-p:TypedXamlBuildProfile=true` to a build
+  to see how many pages the compiler reused and why it ran.
+- See [measurements for switching records, renaming lookup labels and editing large forms](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingComparison.md#grids-and-forms-in-39).
+
 ## What's new in 3.8.0
 
 - [Filter grid headers](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md#filter-from-the-column-headers) and update summaries when individual rows change.

@@ -155,10 +155,12 @@ public static class Program
     private static void VerifyWorker(string host, string worker, string root)
     {
         var project = Directory.CreateDirectory(Path.Combine(root, "first project")).FullName;
-        string Request(string name, int expected = 0, int seconds = 10, string? automaticScope = null)
+        string Request(string name, int expected = 0, int seconds = 10, string? automaticScope = null,
+            string? expectedProfile = null)
         {
             var candidate = Path.Combine(project, name);
             var lines = new List<(string Text, bool Error)>();
+            string? profile = null;
             using var cancel = new CancellationTokenSource();
             var code = Resolve(host, worker).RunReusablePreparation(project, seconds, () =>
             {
@@ -167,7 +169,10 @@ public static class Program
             }, (line, error) =>
             {
                 if (line.Length != 0) lines.Add((line, error));
-            }, Path.Combine(project, "cømpile request.xml"), candidate, _ => { }, automaticScope);
+            }, Path.Combine(project, "cømpile request.xml"), candidate, _ => { }, automaticScope,
+                description => profile = description);
+            if (expectedProfile != null)
+                Require(profile == expectedProfile, $"Expected '{expectedProfile}' for {name}, got '{profile}'.");
             Require(code == expected && lines.Count == 3 &&
                     lines.Contains(("TXEND 00000000000000000000000000000000 42", false)) &&
                     lines.Contains(("out " + name, false)) && lines.Contains(("err " + name, true)),
@@ -178,14 +183,14 @@ public static class Program
         static void Retired(string identity) =>
             Require(SpinWait.SpinUntil(() => !IsAlive(identity), 3_000), "Worker survived retirement: " + identity);
 
-        var first = Request("first request");
-        var second = Request("second request");
+        var first = Request("first request", expectedProfile: "worker started (first request)");
+        var second = Request("second request", expectedProfile: "worker reused");
         Require(File.ReadAllText(first) == File.ReadAllText(second) && IsAlive(second),
             "Consecutive Native preparation requests did not share a worker.");
 
-        var cold = Request("automatic first", automaticScope: "peer-free");
+        var cold = Request("automatic first", automaticScope: "peer-free", expectedProfile: "worker restarted (identity changed)");
         Retired(first);
-        var warm = Request("automatic second", automaticScope: "peer-free");
+        var warm = Request("automatic second", automaticScope: "peer-free", expectedProfile: "worker reused");
         Require(File.ReadAllText(cold) == File.ReadAllText(warm), "Automatic worker was not reused.");
         var toolkit = Request("toolkit", automaticScope: "project-context-1");
         Retired(warm);
@@ -195,13 +200,13 @@ public static class Program
         Retired(changed);
 
         project = Directory.CreateDirectory(Path.Combine(root, "second project")).FullName;
-        var next = Request("different project");
+        var next = Request("different project", expectedProfile: "worker restarted (identity changed)");
         Retired(first);
         var failure = Request("failure", 17);
         Require(File.ReadAllText(next) == File.ReadAllText(failure), "Failure was not reported by the warm worker.");
         Retired(failure);
 
-        var recovered = Request("recovered");
+        var recovered = Request("recovered", expectedProfile: "worker restarted (previous request failed)");
         try
         {
             Request("timeout", seconds: 2);
@@ -219,7 +224,10 @@ public static class Program
         catch (OperationCanceledException) { }
         Retired(Path.Combine(project, "cancel.pid"));
         Require(File.Exists(Path.Combine(project, "cancel.cancelled")), "Cancellation did not signal the worker.");
-        var restarted = Request("after cancellation");
+        var restarted = Request("after cancellation", expectedProfile: "worker restarted (previous request failed)");
+        for (int i = 2; i <= 32; ++i) Request("warm " + i, expectedProfile: "worker reused");
+        Retired(restarted);
+        restarted = Request("after limit", expectedProfile: "worker restarted (request limit)");
         Retired(Request("failure after cancellation", 17));
         Retired(restarted);
     }

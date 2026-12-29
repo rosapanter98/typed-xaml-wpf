@@ -20,12 +20,61 @@
            Text="Expression Hot Reload requires isolated build outputs. '%(_TypedXamlOutput.FullPath)' is outside '$(_TypedXamlAllowed)'." />
   </Target>
 
+  <!-- The SDK file list and the Hot Reload workspace are separate. Restrict
+       the file list and compile the live workspace from frozen C# inputs. -->
+  <Target Name="_TypedXamlLimitExpressionWatch" BeforeTargets="_CollectWatchItems"
+          Condition="'$(TypedXamlWatchAck)' == 'true' and '$(TypedXamlWatchLive)' == 'true'">
+    <ItemGroup>
+      <Watch Remove="@(Watch)" />
+      <Watch Include="$(TypedXamlWatchRoot)\managed\Expressions.cs" Condition="'$(_TypedXamlWatching)' == 'true'" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_TypedXamlCaptureAuthoredInputs" BeforeTargets="_WxsgSelectNativeXaml"
+          Condition="'$(TypedXamlWatchAck)' == 'true' and '$(_TypedXamlWatching)' == 'true' and
+                     '$(TypedXamlWatchLive)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
+    <ItemGroup>
+      <_TypedXamlAuthored Include="$(MSBuildProjectFullPath);@(Page);@(ApplicationDefinition);@(Compile);@(ProjectReference);
+                                  @(Resource->WithMetadataValue('Extension', '.xaml'));
+                                  @(Content->WithMetadataValue('Extension', '.xaml'))" />
+      <_TypedXamlBuildInput Include="$(DirectoryBuildPropsPath);$(DirectoryBuildTargetsPath);$(DirectoryPackagesPropsPath);
+                                    @(None->WithMetadataValue('Extension', '.props'));
+                                    @(None->WithMetadataValue('Extension', '.targets'))" />
+      <_TypedXamlAuthored Include="@(_TypedXamlBuildInput)" Condition="Exists('%(_TypedXamlBuildInput.FullPath)')" />
+    </ItemGroup>
+    <GetFileHash Files="@(_TypedXamlAuthored)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_TypedXamlFingerprint" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(TypedXamlWatchRoot)\authored.txt" Overwrite="true"
+                      Lines="@(_TypedXamlFingerprint->'%(FileHash)|%(FullPath)')" />
+  </Target>
+
   <!-- Imported only in an opt-in session, scoped to the requested executable. -->
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(MSBuildProjectFullPath)' == '$(TypedXamlWatchProject)'">
     <_TypedXamlWatching>true</_TypedXamlWatching>
     <DefineConstants>$(DefineConstants);TYPED_XAML_EXPRESSION_HOT_RELOAD</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlWatchLive)' == 'true'">$(DefineConstants);TYPED_XAML_EXTERNAL_EXPRESSIONS</DefineConstants>
   </PropertyGroup>
+
+  <!-- Roslyn's Hot Reload mode observes Compile even when Watch=false. Only
+       the managed evaluator below should have a mutable source in that workspace. -->
+  <ItemGroup Condition="'$(TypedXamlWatchAck)' == 'true' and '$(TypedXamlWatchLive)' == 'true'
+                        and '$(_TargetAssemblyProjectName)' == ''">
+    <_TypedXamlShadowSource Include="@(Compile)">
+      <Stable>$(TypedXamlWatchRoot)\sources\$([System.String]::Copy('%(FullPath)').Replace(':',''))</Stable>
+    </_TypedXamlShadowSource>
+    <Compile Remove="@(_TypedXamlShadowSource)" />
+    <!-- The SDK reevaluates globs independently when a source is added. After
+         startup, admit only files that already have a frozen session copy. -->
+    <Compile Include="@(_TypedXamlShadowSource->'%(Stable)')" Condition="!Exists('$(TypedXamlWatchRoot)\ready.txt')" />
+    <Compile Include="@(_TypedXamlShadowSource->'%(Stable)'->Exists())" Condition="Exists('$(TypedXamlWatchRoot)\ready.txt')" />
+  </ItemGroup>
+  <Target Name="_TypedXamlShadowCode" BeforeTargets="PrepareForBuild;CoreCompile"
+          Condition="'$(TypedXamlWatchAck)' == 'true' and '$(TypedXamlWatchLive)' == 'true' and
+                     '$(_TargetAssemblyProjectName)' == '' and !Exists('$(TypedXamlWatchRoot)\ready.txt')">
+    <Copy SourceFiles="%(_TypedXamlShadowSource.FullPath)" DestinationFiles="%(_TypedXamlShadowSource.Stable)"
+          Condition="!Exists('%(_TypedXamlShadowSource.Stable)')" />
+  </Target>
 
   <!-- Both WPF passes compile the bindings and need the same external sources. -->
   <ItemGroup Condition="'$(TypedXamlWatchLive)' == 'true' and '$(_TypedXamlWatching)' == 'true'">

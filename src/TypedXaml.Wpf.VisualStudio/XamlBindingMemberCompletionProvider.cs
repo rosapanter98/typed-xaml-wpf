@@ -111,7 +111,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                             return (null, false);
                     }
                     // Let the compiler resolve the column in each project before intersecting candidates.
-                    if (column && attr is "Summary" or "Sort" or "ClipboardContentBinding" &&
+                    if (column && attr is "Summary" or "Sort" or "ClipboardContentBinding" or "FilterMin" or "FilterMax" &&
                         !XamlFormProperties.Supports(project, "Column." + attr))
                         return (null, false);
                     if (column && !XamlFormProperties.Supports(project, "Column.Sort"))
@@ -131,7 +131,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 caret >= 0 && caret <= s.Input.Text.Length &&
                 s.Input.SourceItemGroup is "Page" or "ApplicationDefinition"
                 ? WpfTypedXamlSyntaxCompletion.TryComplete(s.Input, s.Compilation, s.Options, s.Dictionary, caret, token,
-                    XamlBindingQuickFixProvider.SupportsEditor38(project))
+                    XamlBindingQuickFixProvider.SupportsEditor38(project), XamlFormProperties.SupportsGrid39(project),
+                    XamlBindingQuickFixProvider.SupportsEditor39(project))
                 : null;
             var isSyntax = syntaxCompletion is not null;
             var current = syntaxCompletion ?? (attributeName || caret < 0 ? null :
@@ -144,6 +145,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 supportsGrid35: XamlFormProperties.SupportsGrid35(project), supportsEditor36: editor36,
                 supportsGrid37: XamlFormProperties.SupportsGrid37(project),
                 supportsGrid38: XamlFormProperties.SupportsGrid38(project),
+                supportsGrid39: XamlFormProperties.SupportsGrid39(project),
+                supportsEditor39: XamlBindingQuickFixProvider.SupportsEditor39(project),
                 supportsEditor38: XamlBindingQuickFixProvider.SupportsEditor38(project),
                 supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project));
             // The VSIX can be newer than the project's compiler. Keep older
@@ -263,6 +266,12 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 arg = arg.Substring(0, arg.Length - 1).TrimEnd();
             return arg.Length == 0 || arg.EndsWith("=", StringComparison.Ordinal) &&
                 arg.Substring(0, arg.Length - 1).TrimEnd() == "Key";
+        }
+        if (kind == "Handler")
+        {
+            if (attribute is null || TagName(attribute, 0, attribute.Length) != "Form" ||
+                AttributeName(attribute) is not ("Validator" or "SaveHandler")) return false;
+            return !typedCharacter || System.Net.WebUtility.HtmlDecode(head.Substring(end)).Trim() is "" or "'" or "\"";
         }
         if (kind is "Expression" or "Visible" or "Not" or "Error" or "Async" or "TemplateBind" or "=")
         {
@@ -452,7 +461,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             }
             if (IsPrefixedSyntaxToken(tag, out var endsWithColon))
             {
-                attributeName = !typedCharacter || endsWithColon;
+                attributeName = !typedCharacter || endsWithColon || tag.EndsWith(":GridPaste.", StringComparison.Ordinal);
                 return attributeName;
             }
             // Only explicit List Members or continued filtering may request property names.
@@ -473,6 +482,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 name.Length > 10 && char.IsWhiteSpace(name[name.Length - 11]) && TagName(name, 0, name.Length) == "Set")
                 return !typedCharacter || start == tag.Length - 1;
             if (TagName(name, 0, name.Length) == "Column" && AttributeName(attribute) is "Summary" or "Sort")
+                return !typedCharacter || start == tag.Length - 1;
+            if (TagName(name, 0, name.Length) == "DataGrid" &&
+                (name.EndsWith(":DataGrid.SearchMode", StringComparison.Ordinal) || AttributeName(attribute) == "SearchMode"))
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith("Is", StringComparison.Ordinal) &&
                 name.Length > 2 && char.IsWhiteSpace(name[name.Length - 3]) && TagName(name, 0, name.Length) == "Case")

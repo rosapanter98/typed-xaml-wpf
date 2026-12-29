@@ -119,7 +119,13 @@ internal static partial class FormDraftChecks
 
             var pending = new TaskCompletionSource<FormSaveResult>();
             form.SaveHandler = (_, _) => { calls++; return pending.Task; };
+            var next = new GuardWorkspace.ActionCommand();
+            var guarded = new GuardedCommand { Form = form, Command = next };
+            var guardButton = new Button { Command = guarded };
             grid.SelectedIndex = 1;
+            guarded.Execute("New");
+            Check(!guardButton.IsEnabled && !guarded.CanExecute(null) && !await form.TryLeaveAsync() && next.Calls.Count == 0,
+                "The grid owns the leave decision even before its deferred write starts.");
             await Settle();
             grid.SelectedIndex = 2;
             window.Close();
@@ -142,6 +148,8 @@ internal static partial class FormDraftChecks
             await Settle();
             Check(model.Writes == 2 && model.Selection == rows[1] && grid.SelectedIndex == 1 &&
                 !form.IsDirty && !form.IsSaving && text.IsEnabled, "Save must accept and publish the first request exactly once.");
+            Check(guardButton.IsEnabled && guarded.CanExecute(null) && next.Calls.Count == 0,
+                "The command must become available again after the grid finishes switching.");
             text.Text = "New draft";
             form.Cancel();
             Check(text.Text == "A changed loan", "Successful persistence must establish the new baseline.");
@@ -192,6 +200,13 @@ internal static partial class FormDraftChecks
             }
 
             var attempts = calls;
+            var compared = 0;
+            Form.SetSelectionKeyMatcher(grid, (path, row, key) =>
+            {
+                if (path != nameof(Loan.Id)) return null;
+                compared++;
+                return ((Loan)row).Id == (int)key;
+            });
             Form.SetSelectionKeyPath(grid, nameof(Loan.Quantity));
             grid.SelectedIndex = 1;
             await Settle();
@@ -209,7 +224,8 @@ internal static partial class FormDraftChecks
             };
             grid.SelectedIndex = 1;
             await Settle();
-            Check(model.Selection == fresh[0] && model.Writes == 3 && grid.SelectedIndex == 0,
+            Check(model.Selection == fresh[0] && model.Writes == 3 && grid.SelectedIndex == 0 &&
+                compared == rows.Length + fresh.Length,
                 "The selected key must survive replacing the draft and reordering every row.");
 
             ((TextBox)name.Editor!).Text = "No destination";

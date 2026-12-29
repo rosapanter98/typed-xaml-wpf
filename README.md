@@ -65,7 +65,18 @@ dotnet add package TypedXaml.Wpf
 
 Add `DataType="local:MyViewModel"` on a `Window` or `UserControl` — no extra `xmlns` required in compact mode (explicit `tx:` prefix still works everywhere). See the [Quickstart](docs/Quickstart.md) or [Annotated Checkout Window](docs/CheckoutView.md).
 
-**[New in 3.8.0](CHANGELOG.md#380)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+**[New in 3.9.0](CHANGELOG.md#390)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+
+In 3.9, [find a loan without losing the current selection](docs/GridEditing.md#find-a-row-without-hiding-the-others),
+[filter dates or numbers by range](docs/GridEditing.md#filter-a-range-of-numbers-or-dates)
+and [fill a block of cells down](docs/GridPaste.md). Use
+[typed save handlers](docs/Forms.md#bind-typed-validation-and-save-handlers)
+and protect a draft from any command that leaves the record.
+Use the [binding profiler](docs/BindingProfiler.md#compare-the-same-interaction)
+to compare trigger activity and dispatcher delays across two runs.
+Run [`dotnet typed-xaml watch`](docs/ExpressionHotReload.md) to try a saved
+expression change in a running .NET 10 WPF app.
+[See the performance measurements](docs/BindingComparison.md#grids-and-forms-in-39).
 
 In 3.8, [filter a grid from its headers](docs/GridEditing.md#filter-from-the-column-headers),
 [paste a block of cells](docs/GridPaste.md) or [save a draft before changing rows](docs/Forms.md#save-before-switching).

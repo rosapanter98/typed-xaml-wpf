@@ -1,5 +1,47 @@
 # Changelog
 
+## [3.9.0]
+
+### Find and edit rows
+
+- Set `SearchMode="Find"` to reveal a match while keeping the current row,
+  surrounding records and totals. Move between matches with F3 and Shift+F3.
+- Bind inclusive `FilterMin` and `FilterMax` values on numeric and date
+  columns. Set `FilterHeaderDelay` to wait for a pause in typing.
+- Use `GridPaste.TryFillDown` or enable Ctrl+D in Controls to propose raw
+  values from the top row of a selection in a single application transaction.
+
+### Protect a draft
+
+- Bind typed form validators and save handlers with `{tx:Handler MethodName}`.
+  Use `GuardedCommand` to share the same Save, Discard and Keep editing
+  decision across buttons, menus and shortcuts.
+- Check conditional content for pending text edits with `TX0246`.
+- Reduce allocations when switching records by key, editing large forms,
+  renaming lookup labels and receiving direct-cell notifications. Compiled
+  template triggers can now use the optional shared dispatcher queue.
+
+### Investigate a slow interaction
+
+- Compare two Debug captures with `dotnet typed-xaml profile after.json --compare before.json`.
+  Inspect compiled trigger transitions, dispatcher posts, merged updates
+  and wait times. Version 1 captures remain readable.
+- Open a version 2 capture in Visual Studio 2026 and press F12 on a binding
+  to find its source. The extension checks the open editor text before jumping.
+- Add `--verify` to `analyze --perf` on a trusted project to check which
+  template triggers the compiler can handle. The default scan stays static.
+
+### Build and try an edit
+
+- Run `dotnet typed-xaml watch Loans.csproj` to try a saved expression change
+  in a running .NET 10 WPF app. The installed tool watches for subsequent
+  saves and reports whether the app applied the change or needs a rebuild.
+- Set `TypedXamlBuildProfile=true` to see which pages changed, how many
+  were reused and how the compiler ran.
+- Reuse the compiler across eligible SDK 10 and 11 builds in the same
+  MSBuild process. Generators run again on each request. Unknown generators
+  continue to get fresh processes by default.
+
 ## [3.8.0]
 
 ### Migrate existing views

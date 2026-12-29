@@ -15,6 +15,7 @@ public static partial class GridPaste
     private readonly record struct Column(DataGridColumn Source, int DisplayIndex, bool ReadOnly, Binding? Binding)
     {
         private bool ThreeState { get; } = Source is DataGridCheckBoxColumn { IsThreeState: true };
+        private string? ValuePath { get; } = (Source as DataGridComboBoxColumn)?.SelectedValuePath;
         // PropertyPath remains mutable even on a binding already in use.
         private string? Path { get; } = Binding?.Path?.Path;
         private object? Parameter { get; } = Binding?.Path is { PathParameters.Count: 1 } path ? path.PathParameters[0] : null;
@@ -28,7 +29,14 @@ public static partial class GridPaste
         {
             var column = grid.ColumnFromDisplayIndex(i);
             if (column.Visibility == Visibility.Visible)
-                yield return new Column(column, i, column.IsReadOnly, (column as DataGridBoundColumn)?.Binding as Binding);
+                yield return new Column(column, i, column.IsReadOnly, column switch
+                {
+                    DataGridBoundColumn bound => bound.Binding as Binding,
+                    DataGridComboBoxColumn { SelectedValueBinding: Binding value, SelectedValuePath.Length: > 0,
+                        SelectedItemBinding: null, TextBinding: null } => value,
+                    DataGridComboBoxColumn { SelectedItemBinding: Binding item, SelectedValueBinding: null, TextBinding: null } => item,
+                    _ => null
+                });
         }
     }
 
@@ -99,7 +107,7 @@ public static partial class GridPaste
         CultureInfo culture;
         try { culture = language.GetSpecificCulture(); }
         catch (InvalidOperationException) { return new("The grid language does not specify a supported culture."); }
-        var targets = new Dictionary<(int, Type), (string Member, Type Type)>();
+        var targets = new Dictionary<(int, Type), Target>();
         var rows = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var members = new HashSet<string>(StringComparer.Ordinal);
         var position = 0;
@@ -169,22 +177,37 @@ public static partial class GridPaste
     // evaluate a binding just to discover its source.
     private static bool TargetsRow(Column column, DataGridRow row, object item)
     {
-        var expression = column.Source.GetCellContent(row) switch
+        var content = column.Source.GetCellContent(row);
+        if (content is not null && !ReferenceEquals(content.DataContext, item)) return false;
+        var property = content switch
         {
-            TextBlock text => text.GetBindingExpression(TextBlock.TextProperty),
-            CheckBox check => check.GetBindingExpression(CheckBox.IsCheckedProperty),
+            TextBlock => TextBlock.TextProperty,
+            CheckBox => CheckBox.IsCheckedProperty,
+            ComboBox => column.Source is DataGridComboBoxColumn { SelectedValueBinding: not null }
+                ? ComboBox.SelectedValueProperty : ComboBox.SelectedItemProperty,
             _ => null
         };
-        return expression is null or { Status: BindingStatus.Unattached } || !ReferenceEquals(expression.ParentBinding, column.Binding) ||
-            ReferenceEquals(expression.DataItem, item);
+        if (property is null || BindingOperations.GetBindingExpressionBase(content!, property) is not { } expression) return true;
+        // Generated lookup and enum cells clone the path into a one-way
+        // display binding. The clone must still read this row.
+        return expression is BindingExpression binding && ReferenceEquals(binding.ParentBinding.Path, column.Binding?.Path) &&
+            (binding.Status == BindingStatus.Unattached || ReferenceEquals(binding.DataItem, item));
+    }
+
+    private readonly record struct Target(PropertyInfo Property, PropertyDescriptor? Descriptor)
+    {
+        public string Member => Property.Name;
+        public Type Type => Property.PropertyType;
+        public object? Read(object row) => Descriptor is null ? Property.GetValue(row) : Descriptor.GetValue(row);
     }
 
     // Read the binding, never the header, clipboard display binding or sort path.
     // A compiled single-property path carries one writable PropertyDescriptor.
-    private static bool TryGetTarget(Column column, Type row, out (string Member, Type Type) target)
+    private static bool TryGetTarget(Column column, Type row, out Target target, bool fill = false)
     {
         target = default;
-        if (column.Source is not (DataGridTextColumn or DataGridCheckBoxColumn) ||
+        if (column.Source is not (DataGridTextColumn or DataGridCheckBoxColumn) &&
+            !(fill && column.Source is DataGridComboBoxColumn) ||
             column.Binding is not { Mode: BindingMode.Default or BindingMode.TwoWay, Path: { } path,
                 ElementName: null, Source: null, RelativeSource: null, XPath: null, IsAsync: false } binding)
             return false;
@@ -216,10 +239,13 @@ public static partial class GridPaste
         var type = Nullable.GetUnderlyingType(member.PropertyType) ?? member.PropertyType;
         if (column.Source is DataGridCheckBoxColumn check &&
             (type != typeof(bool) || !check.IsThreeState && type != member.PropertyType)) return false;
-        if (type.IsEnum || type != typeof(string) && type != typeof(bool) &&
-            Type.GetTypeCode(type) is not (>= TypeCode.SByte and <= TypeCode.Decimal))
+        if (column.Source is DataGridComboBoxColumn { SelectedItemBinding: not null } && !type.IsEnum) return false;
+        var scalar = !type.IsEnum && (type == typeof(string) || type == typeof(bool) ||
+            Type.GetTypeCode(type) is >= TypeCode.SByte and <= TypeCode.Decimal);
+        if (!scalar && !(fill && (type.IsEnum || type == typeof(Guid) || type == typeof(DateTime) ||
+            type == typeof(DateTimeOffset) || type == typeof(TimeSpan) || type == typeof(DateOnly) || type == typeof(TimeOnly))))
             return false;
-        target = (name, member.PropertyType);
+        target = new Target(member, descriptor);
         return true;
     }
 

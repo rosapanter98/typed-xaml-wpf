@@ -2,7 +2,7 @@
 
 Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
-The [3.8 upgrade guide](Upgrade3.md#whats-new-in-38) covers migration previews, save and switch, grid filters and paste, Debug profiling and experimental expression Hot Reload. It also explains [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
+The [3.9 upgrade guide](Upgrade3.md#whats-new-in-39) covers finding rows, range filters, fill down, typed form handlers, profiling and saved expression updates. It also explains [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
 
 ## Compact syntax
 
@@ -11,7 +11,7 @@ forms below still work.
 
 | Task | Guide |
 | --- | --- |
-| Upgrade an existing app | [Check 3.8 features, defaults and rollback](Upgrade3.md) · [Preview a whole view](Migration.md#type-this-view-in-visual-studio-37) · [Visual Studio settings](EditorCompatibility.md) |
+| Upgrade an existing app | [Check 3.9 features, defaults and rollback](Upgrade3.md) · [Preview a whole view](Migration.md#type-this-view-in-visual-studio-37) · [Visual Studio settings](EditorCompatibility.md) |
 | Work with many rows | [Filter from column headers](GridEditing.md#filter-from-the-column-headers) · [Validate a paste](GridPaste.md) |
 | Investigate a view | [Compare against a CI baseline](Migration.md#fail-ci-only-for-new-broken-bindings-38) · [Profile runtime updates](BindingProfiler.md) · [Try expression Hot Reload](ExpressionHotReload.md) |
 | Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
@@ -98,8 +98,15 @@ forms below still work.
 | Inline state setters (2.10) | `Hover.Background="..."`, `Focus.BorderBrush="..."`, `Pressed.Opacity="..."`, `Disabled.Opacity="..."`, `Checked.*`, `Selected.*` — compiled into native WPF `Style` triggers (moves matching base attributes into base `Setter`s and preserves `Style="..."` via `BasedOn`) |
 | [Show an empty list template](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | `tx:Items.EmptyTemplate="{StaticResource Empty}"` |
 | [Generate read-only columns](SimpleXaml.md#infer-a-row-type-from-itemssource) | `<DataGrid ItemsSource="{tx:Bind Loans}" IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower" />` |
+| [Wait for a pause in filter typing](GridEditing.md#filter-from-the-column-headers) (3.9) | `<DataGrid ItemsSource="{Bind Loans}" FilterHeaders="True" FilterHeaderDelay="150"><Column Bind="Equipment" /></DataGrid>` waits 150 ms for text filters. The default is 0. |
+| [Find rows without hiding their neighbors](GridEditing.md#find-a-row-without-hiding-the-others) (3.9) | Add `SearchMode="Find"` to a grid with `Search` and `Searchable` columns or `SearchMembers`. Use F3 or Shift+F3 in the grid. |
+| [Filter an inclusive range](GridEditing.md#filter-a-range-of-numbers-or-dates) (3.9) | `<Column Bind="Due" FilterMin="{Bind FromDate}" FilterMax="{Bind ThroughDate}" />` accepts either or both bounds on numeric and `DateOnly` paths. |
+| [Fill down with Ctrl+D](GridPaste.md) (3.9) | Add `ui:GridPaste.FillDown="True"` alongside `ui:GridPaste.Handler` and select a rectangle at least two rows tall. |
 | [Edit and summarize a grid](GridEditing.md) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `<Column Bind="{= Rate * Hours}" Summary="Sum"/>`, lookup search, nested filters and [direct display cells](GridEditing.md#direct-display-cells) |
 | [Protect an unsaved draft](Forms.md#protect-a-draft-when-switching-rows) | `ui:Form.GuardSelection="{Binding ElementName=LoanForm}"` on a read-only, single-select grid and `<ui:ChangeSummary/>` inside the form |
+| [Check form callbacks](Forms.md#bind-typed-validation-and-save-handlers) (3.9) | `<ui:Form Edit="{Bind Draft}" Validator="{tx:Handler ValidateLoanAsync}" SaveHandler="{tx:Handler SaveLoanAsync}" />` checks both methods on the outer view model. |
+| [Ask before leaving a draft](Forms.md#share-one-draft-guard-across-commands) (3.9) | Put `<ui:GuardedCommand Form="{Binding ElementName=LoanForm}" Command="{Bind NewCheckoutCommand}" />` in `Button.Command`. Use `ConfirmDiscard="True"` on the form to prompt. |
+| [Keep conditional edits](ControlFlow.md#create-a-subtree-only-when-needed) (3.9) | `TX0246` warns when `tx:If` or `tx:Load` could remove a text editor before it commits. |
 | [Track unsaved input](Forms.md#track-unsaved-input) (3.5) | `<StackPanel tx:Form.IsDirty="{Bind IsDirty}">` |
 | [Type explicit DataGrid columns](SimpleXaml.md#type-templates-styles-and-grid-columns) | `tx:DataGrid.RowType="vm:Loan"` |
 | [Defer a section](SimpleXaml.md#load-a-view-section-when-it-is-needed) | `tx:ContentControl.Load="{tx:Bind ShowDetails}"` |

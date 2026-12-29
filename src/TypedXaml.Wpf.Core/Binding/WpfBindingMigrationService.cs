@@ -27,11 +27,11 @@ public static class WpfBindingMigrationService
         FindNamespaceImport(input, compilation, selection, options, supportsEditor36: true);
 
     internal static WpfBindingMigrationQuickFix? FindNamespaceImport(XamlFileInput input, Compilation compilation,
-        TextSpan selection, GeneratorOptions options, bool supportsEditor36, bool supportsEditor37 = true) =>
+        TextSpan selection, GeneratorOptions options, bool supportsEditor36, bool supportsEditor37 = true, bool supportsEditor39 = true) =>
         CanFindFix(input, compilation, selection) && input.Text.IndexOf("tx:", StringComparison.Ordinal) >= 0
             ? WpfBindingMigrationEdits.TypedImport(input.Text, selection,
                 WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes,
-                supportsEditor36, supportsEditor37)
+                supportsEditor36, supportsEditor37, supportsEditor39)
             : null;
 
     /// <summary>Finds one eligible binding whose authored attribute contains the caret or selection.</summary>

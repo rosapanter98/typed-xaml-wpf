@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Immutable;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
@@ -29,14 +30,18 @@ internal sealed class WpfNativePathQuery
     internal bool SupportsEditor36 { get; init; } = true;
     internal bool SupportsGrid37 { get; init; } = true;
     internal bool SupportsGrid38 { get; init; } = true;
+    internal bool SupportsGrid39 { get; init; } = true;
+    internal XElement? FilterHeaderDelayGrid { get; set; }
     internal bool SupportsEditor37 { get; init; } = true;
     internal bool SupportsEditor38 { get; init; } = true;
+    internal bool SupportsEditor39 { get; init; } = true;
     internal string? ProbeMember { get; init; }
     internal string Prefix { get; init; } = "";
     internal ImmutableSortedSet<string>.Builder? Members { get; init; }
     internal Action<XamlPropertyAssignment, int, int, IPropertySymbol>? RecordPathProperty { get; init; }
     internal Action<XamlPropertyAssignment, IPropertySymbol>? RecordImageProperty { get; init; }
     internal Action<XamlPropertyAssignment, TextSpan, IPropertySymbol>? RecordExpressionProperty { get; init; }
+    internal Action<XamlPropertyAssignment, string, IMethodSymbol>? RecordHandler { get; init; }
     internal Action<XamlPropertyAssignment, string, INamedTypeSymbol, IPropertySymbol>? RecordLocalization { get; init; }
     internal Action<int, int, INamedTypeSymbol, ImmutableArray<IFieldSymbol>>? RecordMissingCases { get; init; }
 }

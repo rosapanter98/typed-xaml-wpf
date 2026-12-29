@@ -40,13 +40,16 @@ the only compiler. No backend or language setting is needed.
 | `TypedXamlEmitGeneratedFiles`, `TypedXamlMapDiagnostics` | Inspect generated output or control source mapping. |
 | `TypedXamlCompilerTimeoutSeconds`, `TypedXamlMappingTimeoutSeconds` | Set positive timeouts for preparation and generated C# mapping. |
 | `TypedXamlSkipGenerators` | Skip selected peer generators during XAML preparation. The regular C# build still runs them. |
+| `TypedXamlBuildProfile` | [Show page reuse, worker decisions and preparation times](NativeDevelopment.md#see-why-a-build-regenerated-pages) in the build log. Off by default. |
+| `TypedXamlBindingProfiler` | [Measure binding updates](BindingProfiler.md) in an opted-in Debug build. Off by default. |
 | `TypedXamlReadyToRun` | Allow the precompiled tool where available. Set to `false` to use the portable compiler. |
 
 See [upgrading project settings](Migration.md#upgrading-project-settings) for
 older names. [Compiler process reuse](NativeDevelopment.md#optional-compiler-process-reuse)
-is automatic for eligible local Windows edits without peer generators
-and for supported CommunityToolkit.Mvvm 8.4.2 configurations in 3.0.
-Forcing reuse with other generators remains experimental.
+is automatic for eligible local Windows edits without peer generators,
+supported CommunityToolkit.Mvvm 8.4.2 configurations and, since 3.9,
+supported generators in SDK 10 or 11 builds. Forcing reuse with
+unrecognized generators remains experimental.
 
 ### Implementation details
 

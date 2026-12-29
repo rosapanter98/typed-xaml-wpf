@@ -146,11 +146,22 @@ function Invoke-CheckoutRuntime([string]$Directory, [bool]$ExpectExtendedProbes)
         if ($lines -cnotcontains 'PASS  Save before switching and retry after an interrupted insert.') {
             throw "Missing the 3.8 save and record navigation checks. See $log."
         }
+        if ($releaseVersion -ge [version]'3.9.0' -and
+            $lines -cnotcontains 'PASS  Typed handlers and a shared guarded command preserved the draft and awaited the SQLite write.') {
+            throw "Missing the typed handler and command checks. See $log."
+        }
         foreach ($grid in 'StockAllocationGrid', 'CompiledAllocationGrid') {
             if ($lines -cnotcontains "$grid rejected a two-row paste without writes, then committed the corrected sheet once.") {
                 throw "Missing the 3.8 paste checks on $grid. See $log."
             }
+            if ($releaseVersion -ge [version]'3.9.0' -and
+                $lines -cnotcontains "$grid rejected an invalid fill, then filled both columns in one transaction.") {
+                throw "Missing the 3.9 fill checks on $grid. See $log."
+            }
         }
+    }
+    if ($releaseVersion -ge [version]'3.9.0' -and $lines -cnotcontains 'PASS  Find preserves selection and totals, typed bounds filter the view.') {
+        throw "Missing the 3.9 find and range filter checks. See $log."
     }
     if ($releaseVersion -ge [version]'3.7.0' -and $lines -cnotcontains 'PASS  Nested filters, lookup search and calculated totals.') {
         throw "Missing the 3.7 grid checks. See $log."

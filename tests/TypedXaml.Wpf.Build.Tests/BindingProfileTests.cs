@@ -6,7 +6,7 @@ using static TypedXaml.Wpf.Build.Tests.ToolProcess;
 
 namespace TypedXaml.Wpf.Build.Tests;
 
-public sealed class BindingProfileTests
+public sealed partial class BindingProfileTests
 {
     private const string Capture = """
         {
@@ -98,6 +98,8 @@ public sealed class BindingProfileTests
         Assert.Equal(2, (await RunToolAsync("profile", "missing.json", "--top", "0")).ExitCode);
         Assert.Equal(2, (await RunToolAsync("profile", "missing.json", "--sort", "name")).ExitCode);
         Assert.Equal(2, (await RunToolAsync("profile", "missing.json", "--json", "--json")).ExitCode);
+        Assert.Equal(2, (await RunToolAsync("profile", "missing.json", "--compare", "--json")).ExitCode);
+        Assert.Equal(2, (await RunToolAsync("profile", "missing.json", "--compare", "a", "--compare", "b")).ExitCode);
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> Report(string input, params string[] options)

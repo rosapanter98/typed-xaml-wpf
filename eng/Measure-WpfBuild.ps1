@@ -7,17 +7,23 @@ param(
     [ValidateRange(1, 2147483647)][int]$Repetitions = 3,
     [switch]$CompilerReuse,
     [switch]$AutomaticCompilerReuse,
+    [switch]$AutomaticSdkCompilerReuse,
     [switch]$SharedCSharp,
     [switch]$CheckBindingReports,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
     [ValidateRange(0, 2147483647)][int]$ExtraSourceFiles = 0
 )
 $ErrorActionPreference = 'Stop'
-if ($AutomaticCompilerReuse) {
-    if ($CompilerReuse) { throw 'Choose explicit or automatic compiler reuse.' }
+if ($AutomaticCompilerReuse -or $AutomaticSdkCompilerReuse) {
+    if ($CompilerReuse -or ($AutomaticCompilerReuse -and $AutomaticSdkCompilerReuse)) {
+        throw 'Choose one of CompilerReuse, AutomaticCompilerReuse and AutomaticSdkCompilerReuse.'
+    }
+    if ($env:CI -eq 'true' -or $env:ContinuousIntegrationBuild -eq 'true') {
+        throw 'Run an automatic compiler reuse comparison outside CI. CI disables automatic reuse.'
+    }
     $CompilerReuse = $true
 }
-if ($SharedCSharp -and !$CompilerReuse) { throw 'SharedCSharp requires CompilerReuse or AutomaticCompilerReuse.' }
+if ($SharedCSharp -and !$CompilerReuse) { throw 'SharedCSharp requires a compiler reuse benchmark.' }
 if ($CompilerReuse -and $Repetitions -gt 31) { throw 'Use at most 31 warm pairs per compiler process.' }
 if (-not $IsWindows) { throw 'WPF builds require Windows.' }
 . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
@@ -40,6 +46,11 @@ $archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne $receipt.PackageSHA256) { throw 'The verified package archive hash changed.' }
 $viewCounts = @($ViewCounts | Sort-Object -Unique)
+$defaultSdk = Join-Path $PSScriptRoot '../global.json'
+$frameworkSdk = if ($SdkVersion) { $SdkVersion } else { (Get-Content -LiteralPath $defaultSdk -Raw | ConvertFrom-Json).sdk.version }
+if ($AutomaticSdkCompilerReuse -and ([version]$frameworkSdk).Major -notin 10,11) {
+    throw 'The automatic SDK generator benchmark requires a .NET 10 or 11 SDK.'
+}
 
 $source = Join-Path $OutputRoot 'source'
 $feed = Join-Path $OutputRoot 'feed'
@@ -60,10 +71,9 @@ if ($SdkVersion) {
     @{ sdk = @{ version = $SdkVersion; rollForward = 'disable' } } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $source 'global.json')
 } else {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../global.json') -Destination $source
+    Copy-Item -LiteralPath $defaultSdk -Destination $source
 }
 
-$frameworkSdk = if ($SdkVersion) { $SdkVersion } else { (Get-Content -LiteralPath (Join-Path $source 'global.json') -Raw | ConvertFrom-Json).sdk.version }
 $targetFramework = "net$(([version]$frameworkSdk).Major).0-windows"
 $legacyPackage = $receipt.ProjectSettingsContract -cne 'TypedXaml' -and
     [version]($packageVersion.Split('-')[0]) -lt [version]'0.2.0'
@@ -105,7 +115,7 @@ using System.Windows.Controls;
 
 namespace BuildBenchmark;
 
-public sealed class Model : INotifyPropertyChanged
+public sealed partial class Model : INotifyPropertyChanged
 {
     public string Name => "Example";
     public int Count => 2;
@@ -115,6 +125,20 @@ public sealed class Model : INotifyPropertyChanged
 // A reference from each view ensures both projects exercise WPF's local-type pass.
 public sealed class Caption : TextBlock { }
 '@ | Set-Content -LiteralPath (Join-Path $directory 'Model.cs')
+    if ($AutomaticSdkCompilerReuse) {
+        # Both the typed view and final C# compilation need generated members.
+        @'
+using System.Text.Json.Serialization;
+namespace BuildBenchmark;
+public sealed record Loan(string Code);
+[JsonSerializable(typeof(Loan))]
+public partial class LoanContext : JsonSerializerContext { }
+public sealed partial class Model
+{
+    public LoanContext Contract => LoanContext.Default;
+}
+'@ | Set-Content -LiteralPath (Join-Path $directory 'LoanContext.cs')
+    }
     if ($ExtraSourceFiles) {
         $models = [IO.Directory]::CreateDirectory((Join-Path $directory 'Models')).FullName
         for ($number = 1; $number -le $ExtraSourceFiles; $number++) {
@@ -133,6 +157,7 @@ function Write-View($Fixture, [int]$Number, [string]$Tag) {
     $name = 'View{0:D4}' -f $Number
     $declaration = ''
     $binding = 'Binding'
+    $value = if ($AutomaticSdkCompilerReuse) { 'Contract.Loan.Type.FullName, Mode=OneTime' } else { 'Count, Mode=OneWay' }
     if ($Fixture.Mode -eq 'Native') {
         $uri = if ($legacyPackage) { 'urn:wxsg' } else { 'urn:typed-xaml' }
         $declaration = 'xmlns:tx="' + $uri + '" x:DataType="local:Model"'
@@ -146,7 +171,7 @@ function Write-View($Fixture, [int]$Number, [string]$Tag) {
     $declaration Tag="$Tag">
   <StackPanel>
     <local:Caption Text="{$binding Name, Mode=OneWay}" />
-    <TextBlock Text="{$binding Count, Mode=OneWay}" />
+    <TextBlock Text="{$binding $value}" />
   </StackPanel>
 </UserControl>
 "@ | Set-Content -LiteralPath (Join-Path $Fixture.Directory "$name.xaml")
@@ -158,6 +183,11 @@ $common = @("-p:ArtifactsPath=$artifacts", '-p:UseArtifactsOutput=true', "-p:Res
 if ($AutomaticCompilerReuse) {
     # This synthetic project needs no generated members. Keep both legs peer-free.
     $common += @('-p:BenchAutomatic=true', '-p:TypedXamlSkipGenerators=*')
+} elseif ($AutomaticSdkCompilerReuse) {
+    $common += '-p:BenchAutomatic=true'
+}
+if ($AutomaticSdkCompilerReuse -or $AutomaticCompilerReuse) {
+    $common += @('-p:ImportDirectoryBuildProps=false', '-p:ImportDirectoryBuildTargets=false')
 }
 $measurements = [Collections.Generic.List[object]]::new()
 $nativePublications = [Collections.Generic.List[object]]::new()
@@ -230,6 +260,13 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
     Write-View $Fixture $ChangedView 'initial'
     Invoke-DotNet "$Count-initial" (@('build', $Fixture.Project, '-c', 'Release', '--no-restore',
         '--disable-build-servers', '-v:quiet') + $common) $null
+    if ($AutomaticSdkCompilerReuse) {
+        $proof = (Read-WxsgPublication $intermediate).Document.DocumentElement
+        if ($proof.GetAttribute('SdkReuse') -cne 'true' -or $proof.GetAttribute('PeerFree') -ceq 'true' -or
+            $proof.GetAttribute('ToolkitReuse') -ceq 'true') {
+            throw 'The initial build did not qualify for automatic SDK generator reuse.'
+        }
+    }
     $name = "$Count-reuse"
     Invoke-DotNet $name (@('msbuild', 'BuildEdit.csproj', '-restore', '-t:Measure', '-m:1', '-nr:false',
         '-v:minimal', '-p:Configuration=Release', "-p:UseSharedCompilation=$($SharedCSharp.IsPresent)",
@@ -278,10 +315,16 @@ function Get-NativePublicationStamp([string]$Directory) {
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH',
     'NUGET_SCRATCH','DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE',
     'DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_NOLOGO')
+$reuseSettings = @('TypedXamlReuseCompilerProcess', 'TypedXamlNativeReuseCompilerProcess',
+    'TypedXamlSkipGenerators', 'TypedXamlNativeSkipPeerAssemblies', '_TypedXamlAutomaticWorker', 'BenchContinuous')
+if ($AutomaticCompilerReuse -or $AutomaticSdkCompilerReuse) { $environmentNames += $reuseSettings }
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $source
 try {
+    if ($AutomaticCompilerReuse -or $AutomaticSdkCompilerReuse) {
+        foreach ($name in $reuseSettings) { [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process') }
+    }
     $env:TEMP = $temp
     $env:TMP = $temp
     $env:NUGET_PACKAGES = $packages
@@ -436,7 +479,8 @@ public partial class $name : System.Windows.Controls.UserControl
         throw 'The benchmark feed archive changed.'
     }
     if ($CompilerReuse) {
-        $result.CompilerReuse = if ($AutomaticCompilerReuse) { 'AutomaticPeerFree' } else { 'Explicit' }
+        $result.CompilerReuse = if ($AutomaticSdkCompilerReuse) { 'AutomaticSdk' }
+            elseif ($AutomaticCompilerReuse) { 'AutomaticPeerFree' } else { 'Explicit' }
         $result.SharedCSharp = $SharedCSharp.IsPresent
         $result.TimerScope = "Alternating same-node MSBuild builds. First pair excluded. Shared C# compilation requested: $($SharedCSharp.IsPresent)."
         $result.Summary = @(foreach ($count in $viewCounts) {
@@ -482,5 +526,9 @@ public partial class $name : System.Windows.Controls.UserControl
         $measurements | Export-Csv -LiteralPath (Join-Path $OutputRoot 'measurements.csv')
     }
     Pop-Location
-    foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+    foreach ($name in $environmentNames) {
+        $value = $previous[$name]
+        if ($null -eq $value) { $value = [NullString]::Value }
+        [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    }
 }

@@ -27,8 +27,10 @@ internal sealed class CheckoutDb(DbContextOptions<CheckoutDb> options) : DbConte
     {
         var checkout = model.Entity<CheckoutEntity>();
         checkout.ToTable("equipment_checkouts");
-        checkout.Property(row => row.Equipment).HasMaxLength(100).IsRequired();
-        checkout.Property(row => row.Borrower).HasMaxLength(100).IsRequired();
+        checkout.Property(row => row.Equipment).HasMaxLength(100).IsRequired().IsConcurrencyToken();
+        checkout.Property(row => row.Borrower).HasMaxLength(100).IsRequired().IsConcurrencyToken();
+        checkout.Property(row => row.Quantity).IsConcurrencyToken();
+        checkout.Property(row => row.Returned).IsConcurrencyToken();
     }
 }
 
@@ -77,11 +79,11 @@ internal sealed class CheckoutRepository(DbContextOptions<CheckoutDb> options)
     }
 #endif
 
-    internal async Task<int> SaveAsync(Checkout draft)
+    internal async Task<int> SaveAsync(Checkout draft, Checkout? original = null)
     {
         await using var db = Connect();
-        var row = draft.Id == 0
-            ? new CheckoutEntity()
+        var row = draft.Id == 0 || original != null
+            ? new CheckoutEntity { Id = draft.Id }
             : await db.Checkouts.FindAsync(draft.Id).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("This checkout was removed. Reload the list.");
         row.Equipment = draft.Equipment;
@@ -90,18 +92,23 @@ internal sealed class CheckoutRepository(DbContextOptions<CheckoutDb> options)
         row.Returned = draft.Returned;
         if (draft.Id == 0)
             db.Checkouts.Add(row);
+        else if (original != null)
+        {
+            // Compare the row the user edited in the UPDATE itself, including a
+            // normalized edit that would otherwise issue no SQL.
+            db.Checkouts.Update(row).OriginalValues.SetValues(original);
+        }
         await db.SaveChangesAsync().ConfigureAwait(false);
         return row.Id;
     }
 
-    internal async Task RemoveAsync(int id)
+    internal async Task RemoveAsync(Checkout original)
     {
         await using var db = Connect();
-        var row = await db.Checkouts.FindAsync(id).ConfigureAwait(false);
-        if (row is null)
-            return;
-
-        db.Checkouts.Remove(row);
+        // Use the snapshot the user saw. A fresh read here would accept a
+        // competing edit made since the list was loaded.
+        var row = new CheckoutEntity { Id = original.Id };
+        db.Checkouts.Remove(row).OriginalValues.SetValues(original);
         await db.SaveChangesAsync().ConfigureAwait(false);
     }
 

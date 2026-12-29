@@ -43,6 +43,7 @@ public sealed class NativeImplicitExtensionTests
     [Theory]
     [InlineData("{Bind Name}")]
     [InlineData("{Call Save()}")]
+    [InlineData("{Handler Save}")]
     [InlineData("{Visible Flag}")]
     public void Property_opt_in_alone_does_not_reinterpret_extension_names(string value)
     {
@@ -58,6 +59,7 @@ public sealed class NativeImplicitExtensionTests
     [Theory]
     [InlineData("Bind")]
     [InlineData("Call")]
+    [InlineData("Handler")]
     [InlineData("Visible")]
     public void Custom_extensions_in_the_presentation_namespace_win(string name)
     {

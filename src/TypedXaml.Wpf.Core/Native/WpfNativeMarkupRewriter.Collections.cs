@@ -17,7 +17,9 @@ internal enum WpfNativeColumnFilterKind
 {
     StringContains,
     StringExact,
-    ValueExact
+    ValueExact,
+    ValueMinimum,
+    ValueMaximum
 }
 
 internal sealed record WpfNativeColumnFilter(string Member, string Read, WpfNativeColumnFilterKind Kind,
@@ -29,7 +31,8 @@ internal sealed record WpfNativeSearchMember(string Member, string Read, int Loo
 internal sealed record WpfNativeCollectionPlan(int Id, string RowType, IReadOnlyList<WpfNativeSearchMember> SearchMembers,
     IReadOnlyList<WpfNativeColumnFilter> ColumnFilters,
     string? Filter, IReadOnlyList<(string Name, bool Descending)> SortBy, IReadOnlyList<string> GroupBy,
-    bool LiveSorting, bool LiveGrouping, bool LiveFiltering, bool DeferFilterRefresh);
+    bool LiveSorting, bool LiveGrouping, bool LiveFiltering, bool DeferFilterRefresh, int FilterHeaderDelay,
+    bool Find = false);
 
 internal sealed partial class WpfNativeMarkupRewriter
 {
@@ -38,7 +41,8 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal static bool IsCollectionQuery(string name) =>
         name is "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.SortBy" or "Items.GroupBy"
             or "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering"
-            or "DataGrid.FilterHeaders" or "DataGrid.DeferFilterRefresh";
+            or "DataGrid.SearchMode"
+            or "DataGrid.FilterHeaders" or "DataGrid.FilterHeaderDelay" or "DataGrid.DeferFilterRefresh";
 
     // Keep inference, column checking and template checking on the authored ItemsSource.
     // Redirect its binding to the private view only after WPF has proved the row type.
@@ -101,6 +105,8 @@ internal sealed partial class WpfNativeMarkupRewriter
         var sort = new List<(string Name, bool Descending)>();
         var group = new List<string>();
         var live = new HashSet<string>(StringComparer.Ordinal);
+        var headerDelay = 0;
+        var find = false;
         foreach (var option in options)
         {
             if (option.Condition is not null || !names.Add(option.PropertyName))
@@ -149,14 +155,47 @@ internal sealed partial class WpfNativeMarkupRewriter
                     if (!Member(option, value, option.Value.Length - option.Value.TrimStart().Length)) return;
                     filter = value;
                     break;
+                case "DataGrid.SearchMode":
+                    if (list)
+                    {
+                        Fail(option, "requires a stock DataGrid.");
+                        return;
+                    }
+                    if (search is null)
+                    {
+                        Fail(option, "requires Search on the same DataGrid.");
+                        return;
+                    }
+                    if (context.NativePathQuery is { SupportsGrid39: true, ProbeMember: { } probe, Members: { } results } modeQuery &&
+                        value == probe)
+                    {
+                        if ("Filter".StartsWith(modeQuery.Prefix, StringComparison.OrdinalIgnoreCase)) results.Add("Filter");
+                        if ("Find".StartsWith(modeQuery.Prefix, StringComparison.OrdinalIgnoreCase)) results.Add("Find");
+                        break;
+                    }
+                    find = value.Equals("Find", StringComparison.OrdinalIgnoreCase);
+                    if (!find && !value.Equals("Filter", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Fail(option, "requires a literal Filter or Find.");
+                        return;
+                    }
+                    break;
                 case "DataGrid.FilterHeaders":
+                case "DataGrid.FilterHeaderDelay":
                 case "DataGrid.DeferFilterRefresh":
                     if (list)
                     {
                         Fail(option, "requires a stock DataGrid.");
                         return;
                     }
-                    goto case "Items.LiveFiltering";
+                    if (option.PropertyName != "DataGrid.FilterHeaderDelay") goto case "Items.LiveFiltering";
+                    if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out headerDelay))
+                    {
+                        Fail(option, "requires a literal whole number of milliseconds from 0 to 2147483647.");
+                        return;
+                    }
+                    if (headerDelay > 0) live.Add(option.PropertyName);
+                    break;
                 case "Items.LiveSorting":
                 case "Items.LiveGrouping":
                 case "Items.LiveFiltering":
@@ -175,6 +214,9 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (columns is not null && !AddColumnQueries(columns, options, host!, row!, context, bindings, sort, members, filters, pendingHeaders, grid))
             return;
         var hasHeader = pendingHeaders.Count != 0;
+        if (context.NativePathQuery is { FilterHeaderDelayGrid: { } probeGrid, Members: { } delayMembers } &&
+            ReferenceEquals(grid, probeGrid) && pendingHeaders.Any(header => header.Text))
+            delayMembers.Add("FilterHeaderDelay");
 
         if ((search is null) != (members.Count == 0))
         {
@@ -189,8 +231,11 @@ internal sealed partial class WpfNativeMarkupRewriter
             {
                 "Items.LiveSorting" when sort.Count == 0 => "SortBy",
                 "Items.LiveGrouping" when group.Count == 0 => "GroupBy",
+                "Items.LiveFiltering" when filter is null && filters.Count == 0 && find => "a row or column filter in Find mode",
                 "Items.LiveFiltering" when filter is null && search is null && filters.Count == 0 => "Filter or Search",
                 "DataGrid.FilterHeaders" when !hasHeader => "a compact text, enum or Boolean column without Lookup or a bound Filter",
+                "DataGrid.FilterHeaderDelay" when !pendingHeaders.Any(header => header.Text) => "a generated text filter header",
+                "DataGrid.DeferFilterRefresh" when find && filters.Count == 0 => "a bound column filter or a filter header in Find mode",
                 "DataGrid.DeferFilterRefresh" when search is null && filters.Count == 0 => "Search, a bound column Filter or a filter header",
                 _ => null
             };
@@ -211,12 +256,12 @@ internal sealed partial class WpfNativeMarkupRewriter
         collectionPlans.Add(new WpfNativeCollectionPlan(id, row!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             members, filters, filter, sort, group, live.Contains("Items.LiveSorting"), live.Contains("Items.LiveGrouping"),
             live.Contains("Items.LiveFiltering"), names.Contains("DataGrid.DeferFilterRefresh")
-                ? live.Contains("DataGrid.DeferFilterRefresh") : hasHeader));
+                ? live.Contains("DataGrid.DeferFilterRefresh") : hasHeader, headerDelay, find));
         if (hasHeader)
         {
             columnFilterHeaders ??= new();
             foreach (var header in pendingHeaders)
-                columnFilterHeaders.Add(header.Column, header);
+                columnFilterHeaders.Add(header.Column, header.Text && headerDelay > 0 ? header with { Delayed = true } : header);
         }
         behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         behaviors |= WpfControlBehavior.CollectionQuery;

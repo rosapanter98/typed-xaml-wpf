@@ -44,14 +44,17 @@
                              IsEnabled="{tx:Not Element.IsDirty, ElementName=LoanForm}" Text="{Bind LoanSearch, UpdateSourceTrigger=PropertyChanged}"/>
                     <Button x:Name="Commands" Column="2" Variant="Secondary" Content="Commands"
                             ToolTip="{Binding OpenGestureText, ElementName=Palette}" Click="OpenCommands"/>
-                    <ui:ConfirmButton Column="3" Title="Discard changes?" Message="Start a new checkout and discard this draft?"
-                                      ConfirmText="Discard" ConfirmWhen="{Binding IsDirty, ElementName=LoanForm}"
-                                      ui:ButtonStyle.Icon="Add" Command="{Bind NewCheckoutCommand}" Padding="16,6" Content="New checkout"/>
+                    <Button x:Name="NewCheckout" Column="3" Variant="Secondary" Icon="Add" Content="New checkout"
+                            ToolTip="{Binding DisplayShortcut, ElementName=NewAction}" Padding="16,6">
+                        <Button.Command>
+                            <ui:GuardedCommand Form="{Binding ElementName=LoanForm}" Command="{Bind NewCheckoutCommand}"/>
+                        </Button.Command>
+                    </Button>
                 </Grid>
                 <Grid Row="1" Columns="2*,*" Spacing="24">
                     <DataGrid x:Name="Loans" ItemsSource="{Bind Checkouts}"
                               SelectedItem="{Bind Selection, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
-                              ui:Form.GuardSelection="{Binding ElementName=LoanForm}"
+                              ui:Form.GuardSelection="{Binding ElementName=LoanForm}" ui:Form.SelectionKeyPath="Id"
                               Search="{Bind LoanSearch}" SearchMembers="Equipment, Borrower" EmptyText="No matching loans"
                               Background="{DynamicResource Tx.Surface}" Foreground="{DynamicResource Tx.Text}"
                               RowBackground="{DynamicResource Tx.Surface}" AlternatingRowBackground="{DynamicResource Tx.Background}"
@@ -77,6 +80,7 @@
                     </ui:Card>
                 </Grid>
                 <ui:Form x:Name="LoanForm" Row="2" Edit="{Bind Draft}" SaveCommand="{Bind SaveCommand}"
+                         Validator="{tx:Handler ValidateLoanAsync}" SaveHandler="{tx:Handler SaveLoanAsync}"
                          IsEnabled="{Bind CanEdit}" ConfirmDiscard="True" EnterMovesNext="True">
                     <ui:Section Header="Loan details">
                         <ui:ResponsiveWrapPanel ItemMinWidth="192" Spacing="14">
@@ -92,7 +96,7 @@
                     <Grid VerticalAlignment="Center" HideBelow="440">
                         <TextBlock x:Name="Hint" Text="{Bind EditorHint}"
                                    Visibility="{Visible !Element.IsDirty, ElementName=LoanForm}"/>
-                        <ui:ChangeSummary x:Name="Unsaved" Target="{Binding ElementName=LoanForm}"/>
+                        <ui:ChangeSummary x:Name="Unsaved" Target="{Binding ElementName=LoanForm}" AllowRevert="True"/>
                     </Grid>
                     <StackPanel Column="1" Orientation="Horizontal" Spacing="10">
                         <TextBlock x:Name="CopyFeedback" Text="{Bind CopyMessage}" VerticalAlignment="Center"
@@ -115,6 +119,8 @@
                 <ui:PaletteCommand Title="Save checkout" Command="{Binding SubmitCommand, ElementName=LoanForm}"/>
                 <ui:PaletteCommand Title="Discard changes" Command="{Binding DiscardCommand, ElementName=LoanForm}"/>
                 <ui:PaletteCommand x:Name="CopyAction" Title="Copy checkout ID" Gesture="Ctrl+Shift+C" Command="{Bind CopyLoanIdCommand}"/>
+                <ui:PaletteCommand x:Name="NewAction" Title="New checkout" Gesture="Ctrl+N"
+                                   Command="{Binding Command, ElementName=NewCheckout}"/>
             </ui:CommandPalette>
         </Grid>
     </AdornerDecorator>

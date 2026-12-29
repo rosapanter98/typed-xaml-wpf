@@ -536,7 +536,7 @@ public sealed class WpfNativeBindingCompiler
         WpfBindingProfileEmitter? profiler = null;
         if (!namespaceOnly && sharedDescriptors is not null && WpfBindingProfileEmitter.Enabled(parseOptions))
         {
-            profiler = new WpfBindingProfileEmitter(identity, input.TargetPath);
+            profiler = new WpfBindingProfileEmitter(identity, input.TargetPath, input.Text);
             profiler.Describe(directPlanner, nativeMarkup, directDataTriggers, ordered);
         }
         var markupBindings = ImmutableArray.CreateBuilder<WpfNativeBindingEmitter.MarkupBinding>(ordered.Length);
@@ -754,9 +754,9 @@ public sealed class WpfNativeBindingCompiler
             xml.Root.DescendantsAndSelf().Where(IsDesignElement).Remove();
 
         var directGenerated = string.Empty;
-        var queueCells = directPlanner is not null && nativeMarkup.DirectColumnCount > 0 &&
+        var queueTargets = directPlanner is not null && (nativeMarkup.DirectColumnCount > 0 || directDataTriggers is { HasEntries: true }) &&
             parseOptions?.PreprocessorSymbolNames.Contains(WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol) == true;
-        var cellQueue = !queueCells ? null : sharedDescriptors is null
+        var targetQueue = !queueTargets ? null : sharedDescriptors is null
             ? "__TxObservation_" + identity : sharedDescriptors.Owner + ".DirectSession.__TxObservation";
         if (directPlanner is { HasEntries: true })
         {
@@ -770,9 +770,9 @@ public sealed class WpfNativeBindingCompiler
                 WpfNativeDirectBindingEmitter.RootClassName(identity),
                 idx => WpfNativeDirectBindingEmitter.TemplateClassName(identity, idx));
         }
-        if (directPlanner is not null && (directPlanner.HasEntries || queueCells))
+        if (directPlanner is not null && (directPlanner.HasEntries || queueTargets))
         {
-            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner, sharedDescriptors?.Owner, queueCells, out var directSupport);
+            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner, sharedDescriptors?.Owner, queueTargets, out var directSupport);
             sharedSupport |= directSupport;
         }
         if (directDataTriggers is { HasEntries: true })
@@ -784,7 +784,7 @@ public sealed class WpfNativeBindingCompiler
             if (xml.Root.GetNamespaceOfPrefix(triggerPrefix) is null)
                 xml.Root.SetAttributeValue(XNamespace.Xmlns + triggerPrefix, triggerNs);
             directDataTriggers.Apply(xml.Root, triggerPrefix, identity);
-            directGenerated += directDataTriggers.Emit(document, identity);
+            directGenerated += directDataTriggers.Emit(document, identity, targetQueue);
         }
 
         var explanations = ImmutableArray<WpfBindingExplanation>.Empty;
@@ -823,7 +823,7 @@ public sealed class WpfNativeBindingCompiler
             eventCalls.Emit(document) + (focus?.Emit() ?? string.Empty) + (flow?.Emit(document, CompactPreviewLine is not null) ?? string.Empty) +
             (localization?.Emit(CompactPreviewLine is not null) ?? string.Empty) +
             nativeMarkup.EmitControlBehaviors(document.ClassNamespace) +
-            nativeMarkup.EmitColumnEditors(document.ClassNamespace, cellQueue) +
+            nativeMarkup.EmitColumnEditors(document.ClassNamespace, targetQueue) +
             directGenerated + resourceKeySource + profiler?.EmitFields() + liveExpressions;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
@@ -1231,6 +1231,12 @@ public sealed class WpfNativeBindingCompiler
                 WpfCompiledBinding.Report(inherited, node.Line, node.Column, "Use tx:TemplateBind directly on a writable dependency-property attribute.");
                 return;
             }
+            if (node.XmlTypeName is "Handler" or "HandlerExtension" && WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace))
+            {
+                inherited.Diagnostics.Add(new DiagnosticInfo(WpfNativeEventCalls.DiagnosticId, WpfNativeFormHandlers.Usage,
+                    inherited.Document.FilePath, node.Line, node.Column, IsError: true));
+                return;
+            }
             if (node.XmlTypeName == "Call" && WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace))
             {
                 inherited.Diagnostics.Add(new DiagnosticInfo(WpfNativeEventCalls.DiagnosticId, "Use tx:Call directly on a WPF event or Command attribute.",
@@ -1403,9 +1409,10 @@ public sealed class WpfNativeBindingCompiler
                 scope.Type?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
             var propertyGrid = optionalControl && node.XmlTypeName == "PropertyGrid";
             var editForm = optionalControl && node.XmlTypeName == "Form";
-            List<XamlPropertyAssignment>? rowBehaviors = null, collectionQuery = null;
+            List<XamlPropertyAssignment>? rowBehaviors = null, collectionQuery = null, formHandlers = null;
             // Decide ItemsSource ownership before planning direct selection, regardless of XAML order.
             var assignments = node.PropertyAssignments;
+            var usesFormHandler = editForm && assignments.Any(a => WpfNativeFormHandlers.UsesHandler(a, context));
             if (directPlanner is not null && assignments.Any(a => a.PropertyName is "SelectedItem" or "SelectedValue" or "SelectedIndex"))
             {
                 var items = assignments.FirstOrDefault(a => a.PropertyName == "ItemsSource");
@@ -1416,6 +1423,10 @@ public sealed class WpfNativeBindingCompiler
             {
                 if (isDeclarativeTrigger) continue;
                 var assignment = nativeMarkup.ImplicitProperties?.Resolve(authored, node, scope.Type, context) ?? authored;
+                if (assignment.Value.IndexOf(context.ImplicitExtensions ? "Handler" : ":Handler", StringComparison.Ordinal) >= 0 &&
+                    WpfNativeFormHandlers.TryCapture(node, assignment, context,
+                        editForm && !namespaceOnly && resourcePlacement == ResourcePlacement.None, ref formHandlers))
+                    continue;
                 if (assignment is { PropertyName: "Bind", XmlNamespace.Length: 0 } &&
                     optionalControl && node.XmlTypeName == "Field")
                     WpfCompiledBinding.ValidateFieldPath(assignment, context);
@@ -1597,7 +1608,12 @@ public sealed class WpfNativeBindingCompiler
                 // (notably ItemsSource). Unrelated values need no Roslyn validation for this query.
                 if (context.NativePathQuery?.ProbeMember is { } probe && captureValueType is null &&
                     assignment.Value.IndexOf(probe, StringComparison.Ordinal) < 0) continue;
-                if (directPlanner is not null && captureValueType is null && scope.Type is not null &&
+                // A form's draft, command and delegates must follow the same owner
+                // even when two different DataContexts compare equal.
+                var followFormOwner = usesFormHandler &&
+                    assignment is { PropertyName: "Edit" or "SaveCommand" or "Validator" or "SaveHandler", XmlNamespace: "" } &&
+                    WpfCompiledBinding.IsDirectMarker(assignment.Value, valueContext);
+                if (directPlanner is not null && !followFormOwner && captureValueType is null && scope.Type is not null &&
                     setterScope is null && styleScope is null && triggerScope is null)
                 {
                     try
@@ -1615,10 +1631,13 @@ public sealed class WpfNativeBindingCompiler
                 }
                 var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
                     setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType,
-                    nestedList && WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
+                    followFormOwner || nestedList && WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
                         node.XmlNamespace, scope.Type, context, "System.Windows.Controls", "ItemsControl", "ItemsSource"));
                 attributesEvaluated &= evaluated;
                 var location = (assignment.Line, assignment.Column);
+                if (evaluated && assignment.PropertyName == "Text" && bindings.Count > count &&
+                    context.Diagnostics.Count == firstAttributeDiagnostic)
+                    deferredLoad?.CheckPendingEdit(node, assignment, scope.Type, valueContext, nativeMarkup);
                 if (evaluated)
                     RewriteNativeBindingArguments(valueContext, location, nativeMarkup);
                 if (evaluated && bindings.Count == count)
@@ -1695,6 +1714,24 @@ public sealed class WpfNativeBindingCompiler
                 {
                     boundScopeTypes[(node.Line, node.Column)] = model;
                     childContext = context.WithDataType(model);
+                }
+                // The order of Edit and the method attributes is irrelevant. Only the draft
+                // argument comes from Edit. The method receiver is the form's own DataContext.
+                if (attributesEvaluated && formHandlers is not null)
+                {
+                    foreach (var handler in formHandlers)
+                    {
+                        try
+                        {
+                            if (WpfNativeFormHandlers.Bind(handler, scope.Type!, context, childContext.DataType) is { } binding)
+                                bindings.Add(binding);
+                        }
+                        catch (WpfPendingBindingValidationException pending) when (
+                            ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+                        {
+                            attributesEvaluated = false;
+                        }
+                    }
                 }
             }
             var visualBodyParent = isControlTemplate
@@ -1997,12 +2034,12 @@ public sealed class WpfNativeBindingCompiler
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool namespaceOnly, WpfNativeStyleScope? setterScope,
         WpfNativeMarkupRewriter nativeMarkup, TriggerBindingScope? triggerScope, bool typedResource,
         Action<WpfCompiledBinding.BoundValueType>? captureValueType, INamedTypeSymbol? gridViewColumnRowType,
-        bool nestedItemsSource)
+        bool followDataContext)
     {
         try
         {
             BindAttributeCore(node, objectType, assignment, context, bindings, namespaceOnly, setterScope, nativeMarkup,
-                triggerScope, typedResource, captureValueType, gridViewColumnRowType, nestedItemsSource);
+                triggerScope, typedResource, captureValueType, gridViewColumnRowType, followDataContext);
             return true;
         }
         catch (WpfPendingBindingValidationException pending) when (
@@ -2018,7 +2055,7 @@ public sealed class WpfNativeBindingCompiler
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool namespaceOnly, WpfNativeStyleScope? setterScope,
         WpfNativeMarkupRewriter nativeMarkup, TriggerBindingScope? triggerScope, bool typedResource,
         Action<WpfCompiledBinding.BoundValueType>? captureValueType, INamedTypeSymbol? gridViewColumnRowType,
-        bool nestedItemsSource)
+        bool followDataContext)
     {
         if (assignment.Condition is not null)
         {
@@ -2180,7 +2217,7 @@ public sealed class WpfNativeBindingCompiler
                 bindingTargetType, isResourceRead ? context.WithCompiledBindings() : context, bindings, attached,
                 expressionTargetType, targetPayload, effectivePropertyType, allowNativeWrites: !isResourceRead,
                 registeredStyleTargetType: registeredStyleTargetType, captureValueType: captureValueType,
-                nestedItemsSource: nestedItemsSource))
+                followDataContext: followDataContext))
         {
             if (hasMarker)
                 WpfCompiledBinding.Report(context, assignment.Line, assignment.Column,

@@ -40,6 +40,11 @@ public partial class LoanWorkspace : UserControl
 #endif
 #if CHECKOUT_FORMS_26
         LoanForm.Validator = model.ValidateLoanAsync;
+#if CHECKOUT_CONTROLS_38
+        LoanForm.SaveHandler = model.SaveLoanAsync;
+        TypedXaml.Wpf.Controls.Form.SetSelectionKeyPath(Loans, nameof(Data.Checkout.Id));
+        Unsaved.AllowRevert = true;
+#endif
 #if !CHECKOUT_CONTROLS_37
         Loans.SelectionChanged += (_, e) =>
         {

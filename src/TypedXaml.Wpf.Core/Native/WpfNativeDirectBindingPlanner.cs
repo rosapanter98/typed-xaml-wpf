@@ -80,6 +80,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         bool BoolToVisibility = false)
     {
         internal bool IsExpression => ExpressionCode is not null;
+        internal string? ProfileSite { get; set; }
     }
 
     internal sealed class TemplateGroup(XElement rootElement, INamedTypeSymbol rowType)

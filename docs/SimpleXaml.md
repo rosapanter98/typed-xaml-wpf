@@ -1156,7 +1156,9 @@ survive this in the view model.
 The host owns the inline template, visibility, and style. This includes
 implicit styles that would otherwise apply to the host. Names declared in
 the template belong to its template namescope. Use `tx:Load` as the Native
-build shorthand for `tx:ContentControl.Load`.
+build shorthand for `tx:ContentControl.Load`. Both accept
+[Boolean expressions](ControlFlow.md#create-a-subtree-only-when-needed)
+such as `{= HasSelection &amp;&amp; !IsBusy}` in 3.8.
 
 ### Bind a Boolean without a converter
 

@@ -23,6 +23,32 @@ When a view omits `x:DataType` and `d:DataContext`, `analyze` also infers a uniq
 root `DataContext` type from code-behind assignments, casts, and `DataContextChanged`
 handlers (read-only; `migrate` never auto-edits inferred views).
 
+### Fail CI only for new broken bindings (3.8)
+
+Capture the current failures once, review the new file and check it in alongside
+the solution. Use the second command on subsequent builds.
+
+~~~powershell
+dotnet typed-xaml analyze .\MyApp.sln --write-baseline bindings.json
+dotnet typed-xaml analyze .\MyApp.sln --baseline bindings.json --fail-on-new-broken
+~~~
+
+The baseline stores relative paths, project and target framework, source type,
+binding path, target control type and member, and named ancestors. A path in
+a `MultiBinding` or `PriorityBinding` is matched to the destination property.
+Moving a line does not change the match. Identical failures on unnamed controls count separately.
+Changing a binding path or moving a failure to another named control counts as
+a new issue. The ordinary summary counts source locations, while the baseline
+counts each target framework separately.
+
+`--baseline` alone reports the comparison. Add `--fail-on-new-broken` to return
+exit code 1 for new breaks. `--json` includes `baseline.newBroken`, `existing`,
+`resolved` and, unless `--summary` is set, `newFindings`. Invalid baselines,
+missing project targets and incomplete scans fail the command. For a project
+already using TypedXaml.Wpf, use analyzer 3.8 or later. When changing target
+frameworks or accepting resolved issues, generate a fresh file under another
+name and review the difference. The tool never overwrites a baseline.
+
 Run from the target repository so the build uses its `global.json`. Pass
 `--scratch` with an existing absolute directory to choose where the tool writes
 its temporary build and report files.
@@ -293,6 +319,10 @@ runtime lookups can still use a resource listed here.
 
 ## Analyze performance and allocations
 
+For an app that is already running, [capture runtime binding counters](BindingProfiler.md)
+in a Debug build and use `dotnet typed-xaml profile bindings.json`. The
+static review below works from the XAML source alone.
+
 Run `--perf` to statically scan XAML files for common WPF scrolling,
 virtualization, and `DataTemplate` allocation pitfalls without running a full
 MSBuild build:
@@ -448,19 +478,35 @@ owners. If any selected file is outside that directory or missing from the scan,
 the command fails before writing. Repeat the same selection with `--apply`.
 Omitting `--file` selects all eligible files.
 
-The tool can rewrite these ordinary bindings to explicit `Mode=OneWay` on
-stock WPF elements. Only a direct property path with default or one-way mode
-is eligible. Explicit sources, converters and other binding options stay manual.
+The tool can rewrite these one-way displays on stock WPF elements. Only a
+direct property path with default or one-way mode is eligible. Explicit
+sources and options beyond the cases below stay manual.
 
 | Target | Required source property |
 | --- | --- |
 | `TextBlock.Text` | `string` |
+| `TextBlock.Text` with `StringFormat` | A non-nullable built-in numeric type or `DateTime` with a supported literal format |
+| `Visibility` with a stock `BooleanToVisibilityConverter` | `bool` or `bool?` on a stock framework element |
 | `Command` on buttons and menu items | `ICommand` or a reference type implementing it. With an explicit `CommandParameter`, only a property declared as `ICommand` is eligible. |
 | `ItemsSource` on ItemsControl, ListBox, ListView, ComboBox, DataGrid, TreeView or TabControl | A non-string reference assignable to `IEnumerable`. Collections in data templates stay manual. |
 | `IsEnabled` on stock framework elements | `bool` |
 
 For example, `<Button Command="{Binding Save}" IsEnabled="{Binding Ready}" />`
 can become `<Button Command="{tx:Bind Save, Mode=OneWay}" IsEnabled="{tx:Bind Ready, Mode=OneWay}" />`.
+
+A formatted display such as `Text="{Binding Amount, StringFormat=N2}"` becomes
+`Text="{tx:Bind Amount, Mode=OneWay, StringFormat=N2}"`. The tool keeps the
+original quotes, XML escapes and text around a single placeholder, as in
+`StringFormat='Total {0:N2}'` or `StringFormat='{}{0:yyyy-MM-dd}'`.
+Repeated placeholders, alignment and unverified formats stay in WPF.
+
+If `Show` resolves to a local WPF `BooleanToVisibilityConverter`, a binding
+such as `Visibility="{Binding Ready, Converter={StaticResource Show}}"`
+can become `Visibility="{tx:Visible Ready}"` for a `bool` property. For a
+`bool?` property, the tool keeps `Converter={StaticResource Show}` on a
+one-way `tx:Bind` so that both `null` and `false` collapse the element.
+The tool checks the resource in scope. Custom converters, unresolved keys
+and bindings with converter parameters stay manual.
 
 The model must notify property changes and declare a public getter with
 unambiguous runtime identity. One-way conversions can use a non-sealed model
@@ -550,7 +596,7 @@ and preserve the binding mode.
 
 ### Type this view in Visual Studio (3.7)
 
-In a Native project with the 3.7 package and extension, place the caret on
+In a Native project with the 3.7 or newer package and extension, place the caret on
 `x:Class` in the root tag and choose **Ctrl+. → Type this view…**. Review
 the proposed edits, how many bindings will change and why others stay in
 WPF. The preview flags possible errors in the confirmed scope and leaves
@@ -585,10 +631,15 @@ bindings become `{tx:Bind Name, Mode=OneWay}` and
 `{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}`. The third still
 reads from `Filter`. The action leaves designer data and the runtime
 `DataContext` assignment alone. Existing root type declarations take
-precedence. Nested scopes, templates, converters and bindings that depend on
+precedence. Nested scopes, templates, custom converters and bindings that depend on
 runtime property resolution stay unchanged. For example, confirming a view
 model with a `Name` property leaves `{Binding Name}` inside a `tx:For` row
 or a `DetailOf` panel alone.
+
+The preview also keeps ordinary bindings when a local style can change the
+control's `DataContext`. It checks inline styles, implicit styles, local
+`StaticResource` references, `BasedOn` chains and trigger setters. Check the
+runtime model yourself if an external dictionary or application code changes it.
 
 A context menu has its own data context. The action can follow
 `tx:ContextMenu.InheritDataContext="True"` on an inline menu. It leaves
@@ -596,12 +647,39 @@ bindings for review if the markup redirects the placement target. If a
 shared style or application code changes that target at runtime, check
 the menu's actual model before accepting the preview.
 
-The action requires a class-backed page with a root type declaration or a
-resolvable root `d:DesignInstance`. It also needs at least one eligible
-conversion. The extension checks the proposed view with each loaded owner
+The action requires a class-backed page and at least one eligible
+conversion. In 3.7, the root must declare a type or have a resolvable
+`d:DesignInstance`. The extension checks the proposed view with each loaded owner
 and declared target framework. A missing target, conflicting plan or
 changed document prevents the edit. The [CLI migration rules](#convert-verified-bindings)
 and the single-binding action still work independently.
+
+#### Choose a runtime model (3.8)
+
+With the 3.8 package and extension you can type a view without designer data.
+For example, a constructor can receive the model from dependency injection.
+
+~~~csharp
+public Orders(Order model)
+{
+    InitializeComponent();
+    DataContext = model ?? throw new ArgumentNullException(nameof(model));
+}
+~~~
+
+The preview shows the assignment, file and line. A direct assignment from a
+constructor parameter or `new Order()` can suggest a type when every constructor
+agrees. A cast, a conditional assignment or conflicting designer data requires
+an explicit choice.
+
+If the model is uncertain or assigned elsewhere, filter the list of accessible
+models and select one, or enter a fully qualified type name such as
+`Shop.Models.Order` for a referenced assembly. Choose **Preview changes**.
+The picker looks for concrete, non-generic, top-level classes implementing
+`INotifyPropertyChanged`. Every project and target framework must resolve the
+same model and agree on the edits. Review any new namespace imports and
+`tx:Scope.DataType`, then confirm the runtime model. You can cancel either
+dialog without changing the view.
 
 ### Preview compact syntax conflicts
 

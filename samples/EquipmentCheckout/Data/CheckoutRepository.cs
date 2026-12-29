@@ -34,9 +34,6 @@ internal sealed class CheckoutDb(DbContextOptions<CheckoutDb> options) : DbConte
 
 internal sealed class CheckoutRepository(DbContextOptions<CheckoutDb> options)
 {
-    internal static CheckoutRepository ForMySql(string connectionString) =>
-        new(new DbContextOptionsBuilder<CheckoutDb>().UseMySQL(connectionString).Options);
-
     internal static CheckoutRepository ForSqlite(string databasePath)
     {
         var path = Path.GetFullPath(databasePath);
@@ -112,7 +109,6 @@ internal sealed class CheckoutRepository(DbContextOptions<CheckoutDb> options)
     {
         await using var db = Connect();
         await db.Database.OpenConnectionAsync().ConfigureAwait(false);
-        var provider = db.Database.IsSqlite() ? "SQLite" : "MySQL";
-        return $"{provider} {db.Database.GetDbConnection().ServerVersion}";
+        return $"SQLite {db.Database.GetDbConnection().ServerVersion}";
     }
 }

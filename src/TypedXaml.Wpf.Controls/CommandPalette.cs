@@ -146,7 +146,7 @@ public sealed partial class CommandPalette : ListBox
     {
         base.OnItemsChanged(e);
         StopWatchingSearch();
-        if (IsOpen && IsLoaded) Filter(query);
+        if (IsOpen && IsLoaded) Filter(query, keepSelection: true);
     }
 
     // Watch the items, including commands in collapsed or unrealized rows. The

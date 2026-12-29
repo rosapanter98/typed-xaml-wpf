@@ -28,6 +28,7 @@ internal sealed partial class WpfNativeResourceLookup
     private readonly Dictionary<XamlObjectNode, (XamlObjectNode Parent, XamlPropertyElement? Property)> parents = new();
     private string? presentationPrefix;
     private bool? applicationResourcesCanChange;
+    private bool? hasAuthoredImplicitStyles;
     private WpfNativeResourceLookup? authoredDocumentOnly;
     internal Action<DiagnosticInfo, XamlPropertyAssignment, string>? RecordLiteralKey { get; init; }
     internal WpfNativeCompactStyles? CompactStyles { get; init; }
@@ -45,6 +46,19 @@ internal sealed partial class WpfNativeResourceLookup
         this.context = context;
         this.documents = documents;
         this.referencedResources = referencedResources;
+    }
+
+    internal XamlObjectNode? FindAuthoredImplicitStyle(XamlObjectNode owner, INamedTypeSymbol type)
+    {
+        // Migration visits every element. Skip the scope walk on pages without type-keyed styles.
+        if (parents.Count == 0) IndexParents(context.Document.RootObject);
+        hasAuthoredImplicitStyles ??= parents.Keys.Any(n => n.XmlTypeName == "Style" &&
+            (n.Key is null || n.Key.TrimStart().StartsWith("{", StringComparison.Ordinal)));
+        if (!hasAuthoredImplicitStyles.Value || !IsFrameworkElementType(type)) return null;
+        var position = new XamlPropertyAssignment("Style", "", "", false, owner.Line, owner.Column);
+        var result = FindResource(owner, new LookupKey(null, type), context.Document, position,
+            TargetKind.Style, requestingSetterStyle: null);
+        return result.State == LookupState.Found ? result.Entry : null;
     }
 
     internal XamlObjectNode? FindAuthoredStaticResource(XamlObjectNode requester, string key, XamlPropertyAssignment position)

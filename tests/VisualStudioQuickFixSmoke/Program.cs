@@ -186,6 +186,7 @@ internal static partial class Program
             await VerifyEditor36Async().ConfigureAwait(false);
             await VerifyProjectFixAsync(reference).ConfigureAwait(false);
             await VerifyTypeViewAsync().ConfigureAwait(false);
+            await VerifyEnumCasesAsync(reference).ConfigureAwait(false);
             Console.WriteLine("Visual Studio quick-fix smoke passed.");
             return 0;
         }
@@ -1099,6 +1100,24 @@ internal static partial class Program
             Require(XamlFormProperties.ColumnDescriptions(new[] { grid37 })("Filter")?.Contains("nested path") == true &&
                 XamlFormProperties.ColumnDescriptions(new[] { grid37, current })("Filter")?.Contains("nested path") == false,
                 "A linked 3.5 consumer must suppress descriptions that require 3.7.");
+
+            var grid38 = current.Solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+                CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, implicitExtensions: true,
+                    grid35: true, grid37: true, grid38: true))).GetProject(projectId)!;
+            const string headers = """<DataGrid ItemsSource="{Bind Rows}" FilterHeaders="True"><Column Bind="LabelText"/></DataGrid>""";
+            await CheckAttribute(grid38, headers.Replace("FilterHeaders=\"True\"", "FilterH|"), "FilterHeaders");
+            await CheckAttribute(grid37, headers.Replace("FilterHeaders=\"True\"", "FilterH|"));
+            await CheckAttribute(grid38, headers.Replace("<DataGrid ", "<DataGrid Def| "), "DeferFilterRefresh");
+            await CheckAttribute(grid38, customer.Replace("Sear|", "Fil|"), "Filter", "FilterHeader");
+            await CheckAttribute(grid38, customer.Replace("Sear|", "FilterHeader='True' Fil|"));
+            await CheckAttribute(grid38, customer.Replace("Sear|", "Filter='{Bind Name}' FilterH|"));
+            await CheckAttribute(grid38, supplier.Replace("Sear|", "FilterH|"));
+            await CheckFormHover(grid38, headers, "FilterHeaders", "Boolean");
+            await CheckFormHover(grid37, headers, "FilterHeaders", null);
+            await CheckFormHover(grid38, customer.Replace("Sear|", "FilterHeader='True'"), "FilterHeader", "view-model");
+            Require(XamlFormProperties.ColumnDescriptions(new[] { grid38 })("FilterHeader") != null &&
+                XamlFormProperties.ColumnDescriptions(new[] { grid38, grid37 })("FilterHeader") == null,
+                "A linked 3.7 consumer must suppress the 3.8 header filter description.");
 
             // A 3.5 filter in a shared view must not suppress a later 3.4 completion.
             await CheckAttribute(previous, """
@@ -2180,7 +2199,7 @@ internal static partial class Program
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
         string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false,
         bool selectionShorthand = true, bool forms = true, bool advancedForms = true, bool collections = true,
-        bool grid35 = false, bool grid37 = false) =>
+        bool grid35 = false, bool grid37 = false, bool grid38 = false) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
@@ -2195,6 +2214,7 @@ internal static partial class Program
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsButtonStyles = true" : "")}
         {(grid35 ? "build_property._TypedXamlSupportsGrid34 = true\nbuild_property._TypedXamlSupportsGrid35 = true" : "")}
         {(grid37 ? "build_property._TypedXamlSupportsGrid37 = true" : "")}
+        {(grid38 ? "build_property._TypedXamlSupportsGrid38 = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

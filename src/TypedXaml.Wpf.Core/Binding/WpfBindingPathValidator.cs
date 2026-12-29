@@ -188,6 +188,9 @@ internal static partial class WpfBindingPathValidator
             var scope = WpfSemanticBinder.ResolveObjectScope(node, parent,
                 inferNativeDataTemplate: resourceDictionary || nativeRowTypes, nativeItemsSourceType: itemTemplateSource);
             var current = scope.Context;
+            if (findings is not null && node.DataType is null && current.DataType is not null &&
+                StyleMaySetDataContext(node, type, current, resources))
+                current = current.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
             var ownDesignHint = node.DataType is null && parent.DataType is not null &&
                 SymbolEqualityComparer.Default.Equals(current.DataType, parent.DataType) ? inheritedDesignHint : null;
             var ownCodeBehindHint = node.DataType is null && parent.DataType is not null &&
@@ -268,7 +271,8 @@ internal static partial class WpfBindingPathValidator
                     AddMigrationFinding(findings, bindingPath, mode, current, line, column, supportsPathCheck,
                         plan: null, ownDesignHint is not null,
                         unverifiedReason: DescribeUnverifiedBinding(sourceNames, bindingPath, supportsPathCheck),
-                        usesCodeBehindHint: ownCodeBehindHint, reviewReason: "Binding elements need manual migration.");
+                        usesCodeBehindHint: ownCodeBehindHint, reviewReason: "Binding elements need manual migration.",
+                        authored: migrationEdits);
                     if (path is not null)
                         observe?.Invoke(path, supportsPathCheck && ownDesignHint is null ? current.DataType : null,
                             findings[findings.Count - 1]);
@@ -301,7 +305,7 @@ internal static partial class WpfBindingPathValidator
                 if (findings is null)
                     ValidateMarkup(assignment, assignmentContext, node, directTarget, pageNames, itemsSourceType);
                 else
-                    InspectMarkup(node, type, assignment, assignmentContext, findings, migrationEdits,
+                    InspectMarkup(node, type, assignment, assignmentContext, findings, migrationEdits, resources,
                         EffectiveDesignHint(assignmentContext, ReferenceEquals(assignmentContext, scope.InheritedContext)),
                         ownCodeBehindHint && SymbolEqualityComparer.Default.Equals(assignmentContext.DataType, current.DataType),
                         observe, cancellationToken);
@@ -546,7 +550,7 @@ internal static partial class WpfBindingPathValidator
 
     private static void InspectMarkup(XamlObjectNode node, INamedTypeSymbol? type, XamlPropertyAssignment assignment,
         BindingContext context, ImmutableArray<WpfBindingMigrationFinding>.Builder findings,
-        WpfBindingMigrationEdits? migrationEdits, DesignTypeHint? designHint, bool usesCodeBehindHint,
+        WpfBindingMigrationEdits? migrationEdits, WpfNativeResourceLookup? resources, DesignTypeHint? designHint, bool usesCodeBehindHint,
         BindingObserver? observe, CancellationToken cancellationToken)
     {
         if (!WpfMarkupExtensionSemantics.IsMarkupAttribute(assignment.Value) ||
@@ -584,8 +588,10 @@ internal static partial class WpfBindingPathValidator
                 effectiveMode = "TwoWay";
         }
 
-        var display = oneWayTarget && effectiveMode == "OneWay" && assignment.Value.EndsWith("}", StringComparison.Ordinal) &&
-            markup.Arguments.All(argument => !argument.IsNamed || argument.Name is "Path" or "Mode");
+        MarkupExtensionArgument? option = null;
+        var display = directProperty && effectiveMode == "OneWay" && assignment.Value.EndsWith("}", StringComparison.Ordinal) &&
+            type is not null && node.FactoryMethod is null && node.XmlNamespace == WpfXmlNamespaces.Presentation &&
+            CanMigrateDisplay(markup, node, type, assignment, context, resources, oneWayTarget, out option);
         markup.NamedArguments.TryGetValue("UpdateSourceTrigger", out var trigger);
         var updateTrigger = trigger is null ? null : NormalizePath(trigger);
         var editableText = effectiveMode == "TwoWay" && designHint is null &&
@@ -599,20 +605,24 @@ internal static partial class WpfBindingPathValidator
             updateTrigger is null or "Default" or "LostFocus" or "PropertyChanged" or "Explicit";
 
         var normalizedPath = NormalizePath(path);
+        var visible = false;
         var canConvert = !usesCodeBehindHint && supportsPathCheck && context.Document.IsClassBacked && context.CompiledBindingsAllowed &&
             markup.PositionalArguments.Length + paths.Length == 1 && (display || editableText) &&
-            HasSupportedConversionSource(context, normalizedPath, node, type!, assignment.PropertyName, editableText, cancellationToken);
+            HasSupportedConversionSource(context, normalizedPath, node, type!, assignment.PropertyName, editableText,
+                option, cancellationToken, out visible);
 
         var replacementMode = display ? "OneWay" : mode is null ? null : declaredMode;
         var plan = canConvert ? migrationEdits?.Plan(assignment.Line, assignment.Column, assignment.PropertyName, assignment.Value,
             normalizedPath, replacementMode, updateTrigger, designHint?.DataContext, designHint?.TypeToken,
-            WpfMarkupExtensionSemantics.IsImplicitExtension("Bind", assignment.Value, context)) : null;
+            WpfMarkupExtensionSemantics.IsImplicitExtension(visible ? "Visible" : "Bind", assignment.Value, context),
+            visible, option) : null;
         var target = type?.Name + "." + assignment.PropertyName;
         AddMigrationFinding(findings, path, effectiveMode, context, assignment.Line, assignment.Column, supportsPathCheck,
             plan, designHint is not null, requireStableEndpoint: declaredMode == "Default" && effectiveMode == "TwoWay",
             targetName: target,
             unverifiedReason: DescribeUnverifiedBinding(markup.NamedArguments.Keys, normalizedPath, supportsPathCheck),
-            usesCodeBehindHint: usesCodeBehindHint, reviewReason: plan is null && observe is not null ? ReviewReason() : null);
+            usesCodeBehindHint: usesCodeBehindHint, reviewReason: plan is null && observe is not null ? ReviewReason() : null,
+            authored: migrationEdits);
         observe?.Invoke(assignment, supportsPathCheck && designHint is null && !usesCodeBehindHint ? context.DataType : null, findings[findings.Count - 1]);
 
         string ReviewReason()
@@ -694,8 +704,9 @@ internal static partial class WpfBindingPathValidator
     }
 
     private static bool HasSupportedConversionSource(BindingContext context, string path, XamlObjectNode node, INamedTypeSymbol target,
-        string targetProperty, bool requireWritable, CancellationToken cancellationToken)
+        string targetProperty, bool requireWritable, MarkupExtensionArgument? option, CancellationToken cancellationToken, out bool visible)
     {
+        visible = false;
         if (context.Compilation is not CSharpCompilation compilation || !SyntaxFacts.IsValidIdentifier(path) ||
             SyntaxFacts.GetKeywordKind(path) != SyntaxKind.None ||
             context.DataType is not { TypeKind: TypeKind.Class } sourceType ||
@@ -712,6 +723,14 @@ internal static partial class WpfBindingPathValidator
             !WpfCompiledBinding.HasUnambiguousPropertyIdentity(sourceType, property))
             return false;
 
+        if (option is { Name: "StringFormat" } literal) return IsSupportedDisplayFormat(property.Type, literal);
+        if (option is { Name: "Converter" })
+        {
+            // Visible requires bool. A nullable source must keep the WPF converter
+            // so that null and false both collapse, including after a live update.
+            visible = property.Type.SpecialType == SpecialType.System_Boolean;
+            return visible || WpfExpressionPaths.UnwrapNullable(property.Type).SpecialType == SpecialType.System_Boolean;
+        }
         if (targetProperty == "Text")
             return property.Type.SpecialType == SpecialType.System_String &&
                 (!requireWritable || property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false });
@@ -735,7 +754,7 @@ internal static partial class WpfBindingPathValidator
 
     private static readonly ConditionalWeakTable<Compilation, ImmutableHashSet<INamedTypeSymbol>> ModelBaseTypes = new();
 
-    private static bool HasClosedModelType(INamedTypeSymbol source, Compilation compilation, CancellationToken token)
+    internal static bool HasClosedModelType(INamedTypeSymbol source, Compilation compilation, CancellationToken token)
     {
         // No outside assembly can derive from this model. Check the entire current
         // compilation as well, including nested and generated types, once per snapshot.
@@ -900,7 +919,7 @@ internal static partial class WpfBindingPathValidator
         string? mode, BindingContext context, int line, int column, bool supportsPathCheck,
         WpfBindingMigrationEdits.EditPlan? plan, bool usesDesignHint, bool requireStableEndpoint = false,
         string? targetName = null, string? unverifiedReason = null, bool usesCodeBehindHint = false,
-        string? reviewReason = null)
+        string? reviewReason = null, WpfBindingMigrationEdits? authored = null)
     {
         path = NormalizePath(path);
         var effectiveMode = NormalizeMode(mode);
@@ -938,7 +957,9 @@ internal static partial class WpfBindingPathValidator
             kind = WpfBindingMigrationKind.Convertible;
             message = effectiveMode == "TwoWay"
                 ? "Direct WPF TextBox.Text binding can use tx:Bind with the same mode and source update trigger."
-                : "Direct WPF " + targetName + " binding can use tx:Bind with Mode=OneWay." +
+                : "Direct WPF " + targetName + (plan.Value.UsesVisible
+                    ? " binding can use tx:Visible with the same Boolean-to-visibility mapping."
+                    : " binding can use tx:Bind with Mode=OneWay.") +
                     (usesDesignHint ? " Declare the design type with tx:Scope.DataType for the compiled binding." : "");
         }
         else
@@ -951,7 +972,11 @@ internal static partial class WpfBindingPathValidator
             Edits = kind == WpfBindingMigrationKind.Convertible && plan is { } conversion
                 ? conversion.Edits : ImmutableArray<WpfBindingMigrationEdit>.Empty,
             AttributeSpan = kind == WpfBindingMigrationKind.Convertible ? plan?.AttributeSpan : null,
-            ReviewReason = kind == WpfBindingMigrationKind.Valid ? reviewReason : null
+            ReviewReason = kind == WpfBindingMigrationKind.Valid ? reviewReason : null,
+            SourceType = kind == WpfBindingMigrationKind.Broken
+                ? context.DataType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : null,
+            TargetMember = kind == WpfBindingMigrationKind.Broken
+                ? authored?.TargetIdentity(line, column, targetName) : null
         });
     }
 

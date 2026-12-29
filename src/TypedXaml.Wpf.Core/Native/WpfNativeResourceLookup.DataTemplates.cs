@@ -10,9 +10,11 @@ internal sealed partial class WpfNativeResourceLookup
 {
     internal WpfNativeTemplateQuery? TemplateQuery { get; init; }
 
-    internal XamlObjectNode? FindStableStaticResource(XamlObjectNode node, string key, XamlPropertyAssignment position)
+    internal XamlObjectNode? FindStableStaticResource(XamlObjectNode node, string key, XamlPropertyAssignment position,
+        bool resolvingBasedOn = false)
     {
-        var found = FindResource(node, key, context.Document, position, TargetKind.Property, requestingSetterStyle: null);
+        var found = FindResource(node, key, context.Document, position,
+            resolvingBasedOn ? TargetKind.BasedOn : TargetKind.Property, requestingSetterStyle: null);
         return found is { State: LookupState.Found, AssemblyName: null } && !ApplicationResourcesCanChange(found)
             ? found.Entry : null;
     }

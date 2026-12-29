@@ -28,7 +28,9 @@ internal sealed class WpfNativePathQuery
     internal bool SupportsGrid35 { get; init; } = true;
     internal bool SupportsEditor36 { get; init; } = true;
     internal bool SupportsGrid37 { get; init; } = true;
+    internal bool SupportsGrid38 { get; init; } = true;
     internal bool SupportsEditor37 { get; init; } = true;
+    internal bool SupportsEditor38 { get; init; } = true;
     internal string? ProbeMember { get; init; }
     internal string Prefix { get; init; } = "";
     internal ImmutableSortedSet<string>.Builder? Members { get; init; }
@@ -36,4 +38,5 @@ internal sealed class WpfNativePathQuery
     internal Action<XamlPropertyAssignment, IPropertySymbol>? RecordImageProperty { get; init; }
     internal Action<XamlPropertyAssignment, TextSpan, IPropertySymbol>? RecordExpressionProperty { get; init; }
     internal Action<XamlPropertyAssignment, string, INamedTypeSymbol, IPropertySymbol>? RecordLocalization { get; init; }
+    internal Action<int, int, INamedTypeSymbol, ImmutableArray<IFieldSymbol>>? RecordMissingCases { get; init; }
 }

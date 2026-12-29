@@ -27,6 +27,19 @@ internal static class WpfExpressionBinding
         INamedTypeSymbol templateParentType, out string expression, INamedTypeSymbol? targetOwner = null, string? targetProperty = null) =>
         TryBind(assignment, targetType, context, out expression, targetOwner, targetProperty, templateParentType: templateParentType);
 
+    internal static bool TryReadCondition(string value, out string code, bool requireShorthand = false)
+    {
+        code = value.Trim();
+        if (code.StartsWith("{", StringComparison.Ordinal))
+        {
+            if (!MarkupExpressionEnvelopeSemantics.TryExtractInnerContent(code, out var inner) ||
+                !inner.StartsWith("=", StringComparison.Ordinal)) return false;
+            code = inner.Substring(1).Trim();
+        }
+        else if (requireShorthand) return false;
+        return code.Length != 0;
+    }
+
     internal static bool TryBindDeclarativeTrigger(XamlPropertyAssignment assignment, BindingContext context,
         string code, out string expression) =>
         TryBind(assignment, context.Compilation.GetSpecialType(SpecialType.System_Boolean), context.WithoutElementNames(),
@@ -188,7 +201,7 @@ internal static class WpfExpressionBinding
             if (explicitExpression || context.MissingTypeReason == MissingDataTypeReason.ScopeBoundary && hasModelReference)
             {
                 Report(context, assignment, declarativeTrigger
-                    ? "A tx:Trigger When condition requires a declared DataContext type."
+                    ? "A condition requires a declared DataContext type."
                     : "This scope requires an explicit x:DataType for reactive expressions; " +
                       "use a normal Binding for a dynamic DataContext or a qualified markup extension name.");
                 expression = "new global::System.Windows.Data.Binding()";
@@ -196,8 +209,10 @@ internal static class WpfExpressionBinding
             }
             return false;
         }
+        // Conditions on a template or deferred host read the same model properties as
+        // a display expression. Commands and event guards can bind a different source.
         if (context.NativePathQuery?.ProbeMember is { } probe && explicitExpression &&
-            options?.ElementName is null && !guard && code.IndexOf(probe, StringComparison.Ordinal) >= 0)
+            options?.ElementName is null && !eventGuard && commandGuard is null && code.IndexOf(probe, StringComparison.Ordinal) >= 0)
         {
             WpfBindingMemberCompletion.CollectExpressionMembers(syntax, context);
             expression = "new global::System.Windows.Data.Binding()";
@@ -302,7 +317,7 @@ internal static class WpfExpressionBinding
         var resultType = semanticModel.GetTypeInfo(resultSyntax).Type;
         if (declarativeTrigger && resultType?.SpecialType != SpecialType.System_Boolean)
         {
-            Report(context, assignment, "A tx:Trigger When condition must evaluate to Boolean.");
+            Report(context, assignment, "A condition must evaluate to Boolean.");
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }

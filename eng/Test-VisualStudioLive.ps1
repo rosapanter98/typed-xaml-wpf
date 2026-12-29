@@ -13,6 +13,7 @@ param(
     [switch]$IncludeBindingReports,
     [switch]$IncludeNavigation,
     [switch]$IncludeTypeViewPreview,
+    [switch]$IncludeEditor38,
     [switch]$IncludeOrdinaryBindingQuickAction,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
     [switch]$RequireVisualStudioFloor
@@ -20,6 +21,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The live Visual Studio smoke requires Windows.' }
+if ($IncludeEditor38) {
+    if ($VisualStudio -ne '2026') { throw 'IncludeEditor38 exercises the Visual Studio 2026 fixture.' }
+    $IncludeNavigation = $true
+}
 if ($IncludeCompact -or $IncludeBindingReports) { $IncludeMemberCompletion = $true }
 if ($MeasureEditorOnly -and ($IncludeDesigner -or $IncludeCompletion -or $IncludeMemberCompletion -or
     $IncludeNavigation -or $IncludeTypeViewPreview -or $IncludeOrdinaryBindingQuickAction)) {
@@ -46,6 +51,9 @@ $ideOutput = Join-Path $OutputRoot 'ide'
 $artifacts = Read-TypedXamlLiveArtifacts $PackageVerificationRoot $VsixVerificationRoot
 $package = $artifacts.PackageReceipt
 $vsix = $artifacts.VsixReceipt
+if ($IncludeEditor38 -and ([version]$package.PackageVersion -lt [version]'3.8' -or [version]$vsix.VsixVersion -lt [version]'3.8')) {
+    throw 'IncludeEditor38 requires the 3.8 or newer package and extension.'
+}
 $packageArchive = $artifacts.PackageArchive
 $vsixArchive = $artifacts.VsixArchive
 
@@ -261,6 +269,9 @@ $temp = Join-Path $OutputRoot 'tmp'
 New-Item -ItemType Directory -Path $fixture,$feed,$temp | Out-Null
 $sample = Join-Path $source 'Fixture'
 Get-ChildItem -LiteralPath $sample -File | Copy-Item -Destination $fixture
+if ($IncludeEditor38) {
+    Copy-Item -LiteralPath (Join-Path $source 'Editor38/SwitchModel.cs') -Destination $fixture
+}
 if ($IncludeDesigner) {
     Copy-Item -LiteralPath (Join-Path $sample 'Designer') -Recurse -Destination $fixture
 }
@@ -362,6 +373,7 @@ $environment = @{
     TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_NAVIGATION = $(if ($IncludeNavigation) { '1' } else { '0' })
     TYPED_XAML_LIVE_TYPE_VIEW = $(if ($checkTypeView) { '1' } else { '0' })
+    TYPED_XAML_LIVE_EDITOR38 = $(if ($IncludeEditor38) { '1' } else { '0' })
     TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
     TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
@@ -527,6 +539,16 @@ try {
                 $qualificationFailures.Add("The Type this view Cancel, Apply and Undo checks did not pass. See $previewReport.")
             }
         }
+    }
+    if ($IncludeEditor38) {
+        $enumPassed = $navigationPassed -and
+            (Select-String -LiteralPath $navigationReport -SimpleMatch 'Navigation.EnumCases=True; TX0245=True; Preview=True; OneUndo=True; DiskIntact=True' -CaseSensitive -Quiet)
+        $pickerPassed = $navigationPassed -and
+            (Select-String -LiteralPath $navigationReport -SimpleMatch 'Navigation.ModelPicker=True; Confirmed=True; OneUndo=True; DiskIntact=True' -CaseSensitive -Quiet)
+        $result | Add-Member -NotePropertyName EnumCasesPassed -NotePropertyValue $enumPassed
+        $result | Add-Member -NotePropertyName ModelPickerPassed -NotePropertyValue $pickerPassed
+        if (!$enumPassed) { $qualificationFailures.Add("The missing enum cases action did not pass. See $navigationReport.") }
+        if (!$pickerPassed) { $qualificationFailures.Add("The runtime model picker did not pass. See $navigationReport.") }
     }
     if ($IncludeOrdinaryBindingQuickAction) {
         $ordinaryReport = Join-Path $ideOutput 'diagnostics.log'

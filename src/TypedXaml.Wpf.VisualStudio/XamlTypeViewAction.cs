@@ -20,16 +20,19 @@ using TypedXaml.Wpf.Generator;
 
 namespace TypedXaml.Wpf.VisualStudio;
 
-internal sealed class XamlTypeViewAction : ISuggestedAction
+internal sealed partial class XamlTypeViewAction : ISuggestedAction
 {
-    private readonly WpfViewMigration plan;
+    private readonly WpfViewMigration? migration;
+    private readonly IReadOnlyList<Compilation>? modelOwners;
     private readonly Func<XamlTypeViewAction, CancellationToken, Task> invoke;
     private readonly string summary;
     private readonly string changes;
 
-    private XamlTypeViewAction(WpfViewMigration plan, Func<XamlTypeViewAction, CancellationToken, Task> invoke)
+    private XamlTypeViewAction(WpfViewMigration plan, Func<XamlTypeViewAction, CancellationToken, Task> invoke,
+        string? selectedModel)
     {
-        this.plan = plan;
+        migration = plan;
+        SelectedModel = selectedModel;
         this.invoke = invoke;
         summary = $"{plan.Changes} {(plan.Changes == 1 ? "binding" : "bindings")} to convert · {plan.Kept.Length} to keep in WPF";
         var errors = plan.Kept.Count(item => item.PossibleError);
@@ -37,9 +40,20 @@ internal sealed class XamlTypeViewAction : ISuggestedAction
         changes = Describe(plan);
     }
 
-    internal WpfBindingMigrationQuickFix Fix => plan.Fix;
-    internal bool AgreesWith(XamlTypeViewAction other) => plan.AgreesWith(other.plan);
-    internal string Preview => $"{plan.Model}\n{summary}\n\n{changes}";
+    private XamlTypeViewAction(IReadOnlyList<Compilation> owners, Func<XamlTypeViewAction, CancellationToken, Task> invoke)
+    {
+        modelOwners = owners;
+        this.invoke = invoke;
+        summary = "Choose the runtime DataContext to preview binding conversions.";
+        changes = "";
+    }
+
+    internal string? SelectedModel { get; }
+    internal bool NeedsChoice => modelOwners is not null;
+    internal WpfBindingMigrationQuickFix Fix => migration?.Fix ?? throw new InvalidOperationException("Select a model first.");
+    internal bool AgreesWith(XamlTypeViewAction other) => SelectedModel == other.SelectedModel &&
+        migration is not null && other.migration is not null && migration.AgreesWith(other.migration);
+    internal string Preview => migration is null ? summary : $"{migration.Model}\n{migration.Evidence}\n{summary}\n\n{changes}";
 
     // The editor probes for actions as the caret moves. Only analyze the whole
     // view at a likely root header. The parser checks the exact opening span.
@@ -49,10 +63,12 @@ internal sealed class XamlTypeViewAction : ISuggestedAction
 
     internal static async Task<XamlTypeViewAction?> FindAsync(IReadOnlyCollection<Project> projects,
         IReadOnlyCollection<string> owners, string path, string text, TextSpan selection,
-        Func<XamlTypeViewAction, CancellationToken, Task> invoke, CancellationToken token)
+        Func<XamlTypeViewAction, CancellationToken, Task> invoke, CancellationToken token, string? selectedModel = null)
     {
         if (!XamlBindingQuickFixProvider.HasCompleteFrameworkCoverage(projects, owners)) return null;
         WpfViewMigration? agreed = null;
+        var discoverModel = projects.All(XamlBindingQuickFixProvider.SupportsEditor38);
+        var modelOwners = new List<Compilation>();
         foreach (var project in projects)
         {
             token.ThrowIfCancellationRequested();
@@ -62,14 +78,21 @@ internal sealed class XamlTypeViewAction : ISuggestedAction
             if (selected is not { Dictionary: false } page) return null;
             var globals = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
             var direct = WpfNativeDesignTimeOptions.IsTrue(globals, "TypedXamlDirectBindings");
-            var candidate = WpfViewMigration.Create(page.Input, page.Compilation, selection, page.Options,
+            var candidate = WpfViewMigration.Analyze(page.Input, page.Compilation, selection, page.Options,
                 XamlBindingQuickFixProvider.UsesImplicitProperties(project),
                 XamlBindingQuickFixProvider.UsesImplicitExtensions(project), token, direct,
-                direct && WpfNativeDesignTimeOptions.IsTrue(globals, "TypedXamlDirectTwoWayBindings"));
-            if (candidate is null || agreed is not null && !candidate.AgreesWith(agreed)) return null;
+                direct && WpfNativeDesignTimeOptions.IsTrue(globals, "TypedXamlDirectTwoWayBindings"),
+                discoverModel, selectedModel, out var needsChoice);
+            if (needsChoice && agreed is null)
+            {
+                modelOwners.Add(page.Compilation);
+                continue;
+            }
+            if (candidate is null || modelOwners.Count > 0 || agreed is not null && !candidate.AgreesWith(agreed)) return null;
             agreed = candidate;
         }
-        return agreed is null ? null : new XamlTypeViewAction(agreed, invoke);
+        if (modelOwners.Count > 0) return new XamlTypeViewAction(modelOwners, invoke);
+        return agreed is null ? null : new XamlTypeViewAction(agreed, invoke, selectedModel);
     }
 
     private static string Describe(WpfViewMigration plan)
@@ -111,14 +134,22 @@ internal sealed class XamlTypeViewAction : ISuggestedAction
 
     internal DockPanel CreateContent(Action accept)
     {
+        var plan = migration ?? throw new InvalidOperationException("Select a model before reviewing edits.");
         var panel = new DockPanel { Margin = new Thickness(16) };
         var heading = new TextBlock
         {
             Text = summary, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold,
-            FontSize = 16, Margin = new Thickness(0, 0, 0, 12)
+            FontSize = 16, Margin = new Thickness(0, 0, 0, 4)
         };
         DockPanel.SetDock(heading, Dock.Top);
         panel.Children.Add(heading);
+        var evidence = new TextBlock
+        {
+            Text = plan.Evidence + (plan.AddsScope ? "\nThe declaration leaves DataContext unchanged." : ""),
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
+        };
+        DockPanel.SetDock(evidence, Dock.Top);
+        panel.Children.Add(evidence);
         var apply = new Button
         {
             Content = "_Apply to view", IsEnabled = false, IsDefault = true,
@@ -155,16 +186,6 @@ internal sealed class XamlTypeViewAction : ISuggestedAction
         apply.Click += (_, _) => { if (confirm.IsChecked == true) accept(); };
         DockPanel.SetDock(confirm, Dock.Bottom);
         panel.Children.Add(confirm);
-        if (plan.AddsScope)
-        {
-            var notice = new TextBlock
-            {
-                Text = "This type comes from designer data. Adding the type declaration leaves DataContext unchanged.",
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0)
-            };
-            DockPanel.SetDock(notice, Dock.Bottom);
-            panel.Children.Add(notice);
-        }
         var diff = new TextBox
         {
             Text = changes, FontFamily = new FontFamily("Consolas"), FontSize = 13, IsReadOnly = true,

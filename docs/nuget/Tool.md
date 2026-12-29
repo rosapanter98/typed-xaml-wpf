@@ -8,9 +8,11 @@ On Windows, run these commands from your repository with the .NET 10 or 11 SDK.
 Replace `MyApp.csproj` with your project path.
 
 ~~~powershell
-dotnet tool install --global TypedXaml.Wpf.Tool --version 3.7.0
+dotnet tool install --global TypedXaml.Wpf.Tool --version 3.8.0
 dotnet typed-xaml doctor .\MyApp.sln
 dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
+dotnet typed-xaml analyze .\MyApp.sln --write-baseline bindings.json
+dotnet typed-xaml analyze .\MyApp.sln --baseline bindings.json --fail-on-new-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json
 dotnet typed-xaml analyze .\MyApp.sln --perf
 dotnet typed-xaml analyze .\MyApp.sln --perf --json
@@ -27,6 +29,15 @@ It returns exit code `1` if it finds issues and supports `--json`.
 `analyze` reports valid, broken, convertible and unverified bindings (including
 read-only code-behind `DataContext` inference). Pass `--summary`, `--broken-only`,
 `--fail-on-broken`, or `--json` for CI checks.
+
+To adopt the check in an existing project, capture a baseline once with
+`--write-baseline`, review it and use `--baseline` with `--fail-on-new-broken`
+in CI. The tool matches each project and framework independently, even after
+lines move. It never overwrites an existing baseline.
+
+Run `dotnet typed-xaml profile bindings.json` to inspect a local Debug
+capture. Use `--sort failures` or `--sort notifications --top 10` to find
+the relevant binding locations. Unmeasured WPF sites have no counters.
 
 Run `analyze --perf` with a project, solution, folder or XAML file for a static
 review without building the app. Add `--json` for findings by file and rule.

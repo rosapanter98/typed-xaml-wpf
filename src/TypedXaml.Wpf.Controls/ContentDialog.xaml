@@ -39,6 +39,8 @@
                             <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,22,0,0">
                                 <Button Content="{TemplateBinding CloseText}" x:Name="PART_Cancel" Style="{DynamicResource {local:ThemeKey Button}}"
                                         Padding="16,6" Margin="0,0,8,0"/>
+                                <Button x:Name="PART_Secondary" Style="{DynamicResource {local:ThemeKey Button}}"
+                                        Visibility="Collapsed" Padding="16,6" Margin="0,0,8,0"/>
                                 <Button Content="{TemplateBinding PrimaryText}" x:Name="PART_Confirm" Style="{DynamicResource {local:ThemeKey PrimaryButton}}"
                                         Padding="16,6"/>
                             </StackPanel>

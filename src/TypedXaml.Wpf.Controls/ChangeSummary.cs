@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Threading;
 
 namespace TypedXaml.Wpf.Controls;
@@ -62,6 +63,50 @@ public sealed partial class Form
         return alternatives.Any(candidate => FocusEditor(PendingEditor(candidate))) ||
             alternatives.Any(candidate => FocusEditor(candidate.Editor));
     }
+
+    internal void RevertChange(FrameworkElement editor)
+    {
+        if (IsSaving || !IsEnabled || !ChangedEditors().Any(change => change.Editor == editor)) return;
+        var field = Fields.FirstOrDefault(candidate => candidate.Editor == editor) ?? Enclosing(editor);
+        if (field == null || fields.GetValueOrDefault(field) is not { } snapshot)
+        {
+            // A standalone editor has pending input but no tracked model value.
+            if (editor is IPendingInputEditor input) input.DiscardInput();
+            return;
+        }
+
+        var draft = Edit;
+        resetting = true;
+        bool restored = false;
+        try
+        {
+            snapshot.Restore();
+            restored = !snapshot.Changed;
+            if (restored)
+            {
+                // All aliases share one snapshot. Also reset rejected text inside template editors.
+                foreach (var alias in Fields.Where(f => fields[f] == snapshot).ToArray())
+                    if (fields.GetValueOrDefault(alias) == snapshot) ResetEditor(alias);
+                foreach (var input in CustomEditors.ToArray())
+                    if (Enclosing((DependencyObject)input) is { } parent && fields.GetValueOrDefault(parent) == snapshot)
+                        input.DiscardInput();
+            }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            restored = false;
+        }
+        finally
+        {
+            resetting = false;
+            Edited();
+        }
+        if (!restored && ReferenceEquals(draft, Edit) && fields.GetValueOrDefault(field) == snapshot)
+        {
+            validatorErrors = [new FormError($"Could not restore {field.MessageCaption}.", field.Bind)];
+            RefreshErrors();
+        }
+    }
 }
 
 /// <summary>Lists unsaved field labels and navigates to their editors. No draft values are displayed.</summary>
@@ -70,11 +115,16 @@ public sealed partial class ChangeSummary : HeaderedItemsControl
 {
     /// <summary>Defaults to the enclosing Form. Set this explicitly to place the summary outside the form.</summary>
     [DependencyProperty] public partial Form? Target { get; set; }
+    /// <summary>Show a separate action for restoring each property to its accepted value.</summary>
+    [DependencyProperty] public partial bool AllowRevert { get; set; }
+
+    public static RoutedUICommand RevertCommand { get; } = new("Revert", nameof(RevertCommand), typeof(ChangeSummary));
 
     private sealed class Entry(FrameworkElement editor, string label)
     {
         internal FrameworkElement Editor => editor;
         public string Label => label;
+        public string RevertLabel => "Revert " + label;
         public override string ToString() => Label;
     }
 
@@ -86,6 +136,9 @@ public sealed partial class ChangeSummary : HeaderedItemsControl
         Loaded += (_, _) => Attach(Target);
         Unloaded += (_, _) => Attach(null);
         AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(Navigate));
+        CommandBindings.Add(new CommandBinding(RevertCommand, Revert, (sender, args) =>
+            args.CanExecute = AllowRevert && attached is { IsSaving: false, IsEnabled: true } &&
+                              args.Parameter is Entry entry && Items.Contains(entry)));
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
@@ -159,8 +212,16 @@ public sealed partial class ChangeSummary : HeaderedItemsControl
 
     private void Navigate(object sender, RoutedEventArgs args)
     {
+        if (args.OriginalSource is ButtonBase button && button.Command == RevertCommand) return;
         if (args.OriginalSource is FrameworkElement { DataContext: Entry entry } &&
             attached?.FocusChange(entry.Editor) == true)
             args.Handled = true;
+    }
+
+    private void Revert(object sender, ExecutedRoutedEventArgs args)
+    {
+        if (!AllowRevert || args.Parameter is not Entry entry || !Items.Contains(entry)) return;
+        attached?.RevertChange(entry.Editor);
+        args.Handled = true;
     }
 }

@@ -17,17 +17,52 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal static bool OwnsSummaryItems(string property) => property.Substring(property.LastIndexOf('.') + 1) is
         "Items" or "ItemsSource" or "ItemTemplate" or "ItemTemplateSelector" or "DisplayMemberPath" or "ItemStringFormat";
 
-    internal void ValidateGuardSelection(XamlObjectNode node, INamedTypeSymbol grid, BindingContext context)
+    internal void ValidateGuardSelection(XamlObjectNode node, INamedTypeSymbol grid, INamedTypeSymbol? rowType, BindingContext context)
     {
         const string controls = WpfNativeImplicitProperties.ControlsNamespace;
         var guard = node.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "Form.GuardSelection", XmlNamespace: controls });
-        if (guard == null)
+        var guarded = guard is null
+            ? node.PropertyElements.Any(p => p is { PropertyName: "Form.GuardSelection", XmlNamespace: controls } &&
+                p.ObjectValues.Any(v => v is not { XmlNamespace: WpfXmlNamespaces.Xaml, XmlTypeName: "Null" }))
+            : !parser.TryParseMarkupExtension(guard.Value.Trim(), out var marker) ||
+                WpfMarkupExtensionSemantics.Classify(marker.Name, context) != XamlMarkupExtensionKind.Null;
+        var key = node.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "Form.SelectionKeyPath", XmlNamespace: controls });
+        if (key is not null) CheckKey(key.Value, key.Line, key.Column);
+        foreach (var property in node.PropertyElements)
+            if (property is { PropertyName: "Form.SelectionKeyPath", XmlNamespace: controls })
+                CheckKey(property.ObjectValues.IsEmpty ? property.TextContent : null, property.Line, property.Column);
+        if (!guarded) return;
+
+        void CheckKey(string? value, int line, int column)
         {
-            if (!node.PropertyElements.Any(p => p is { PropertyName: "Form.GuardSelection", XmlNamespace: controls } &&
-                p.ObjectValues.Any(v => v is not { XmlNamespace: WpfXmlNamespaces.Xaml, XmlTypeName: "Null" }))) return;
+            if (!guarded)
+            {
+                Report(context, line, column, "Form.SelectionKeyPath requires Form.GuardSelection on the same DataGrid.");
+                return;
+            }
+            const string requirement = "Form.SelectionKeyPath needs a literal path of readable public properties ending in a string or value type.";
+            ITypeSymbol? current = rowType;
+            foreach (var name in (value?.Trim() ?? "").Split('.'))
+            {
+                if (!SyntaxFacts.IsValidIdentifier(name) || name.StartsWith("@", StringComparison.Ordinal))
+                {
+                    Report(context, line, column, requirement);
+                    return;
+                }
+                if (current is null) continue; // A runtime ItemsSource has no static row contract.
+                if (WpfExpressionPaths.UnwrapNullable(current) is not INamedTypeSymbol receiver ||
+                    TypeMemberFinder.FindProperty(receiver, name) is not { CanBeReferencedByName: true } member ||
+                    !WpfCompiledBinding.IsSupportedPathProperty(member, allowSetterOnly: false) ||
+                    !WpfCompiledBinding.HasUnambiguousPropertyIdentity(receiver, member))
+                {
+                    Report(context, line, column, $"{requirement} Cannot read '{name}' on '{current.ToDisplayString()}'.");
+                    return;
+                }
+                current = member.Type;
+            }
+            if (current is { IsValueType: false } && current.SpecialType != SpecialType.System_String)
+                Report(context, line, column, requirement);
         }
-        else if (parser.TryParseMarkupExtension(guard.Value.Trim(), out var marker) &&
-            WpfMarkupExtensionSemantics.Classify(marker.Name, context) == XamlMarkupExtensionKind.Null) return;
 
         // A style or a binding can supply these values at run time. Only reject explicit
         // contradictions on a stock DataGrid. The Controls package checks the live state.

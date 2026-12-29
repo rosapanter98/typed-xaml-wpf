@@ -11,7 +11,9 @@ internal static partial class Program
 
     private const string Usage = """
         dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources|--compact-preview] [--summary|--broken-only] [--fail-on-broken] [--json]
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> (--write-baseline <new-file> | --baseline <file> [--fail-on-new-broken]) [--summary|--broken-only] [--json] [--scratch <directory>]
         dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]
+        dotnet typed-xaml profile <bindings.json> [--sort time|notifications|evaluations|writes|failures|source] [--top <count>] [--json]
         dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
         dotnet typed-xaml opt-out <project.csproj> [--properties|--extensions] [--scratch <directory>] [--apply]
         dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]
@@ -27,7 +29,7 @@ internal static partial class Program
 
     private static async Task<int> Main(string[] args)
     {
-        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor" or "ai-rules", "--help" or "-h"])
+        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor" or "ai-rules" or "profile", "--help" or "-h"])
         {
             Console.WriteLine(Usage);
             return 0;
@@ -44,11 +46,13 @@ internal static partial class Program
         Console.CancelKeyPress += cancel;
         try
         {
+            if (args[0] == "profile")
+                return ProfileReport.Run(args, cancellation.Token);
             // The static performance scan does not require Windows or the WPF build targets.
             if (args[0] == "analyze" && args.Skip(1).Contains("--perf", StringComparer.Ordinal))
                 return PerfAnalyzer.Run(args, cancellation.Token);
 
-            if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles, out var reportOutput, out var failOnBroken))
+            if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles, out var reportOutput, out var failOnBroken, out var baseline))
             {
                 Console.Error.WriteLine(Usage);
                 return 2;
@@ -123,6 +127,7 @@ internal static partial class Program
                 return 0;
             }
 
+            var previous = baseline.Read();
             MigrationAnalysis analysis;
             using (var run = new ToolRun(scratch))
                 analysis = await run.BuildAndReadAsync(input, cancellation.Token, mode, renamePreview, redirectStdout: json);
@@ -134,16 +139,19 @@ internal static partial class Program
 
             if (migrationFiles.Count != 0)
                 analysis = SelectMigrationFiles(input, analysis, migrationFiles);
+            cancellation.Token.ThrowIfCancellationRequested();
+            var changes = baseline.CompareOrWrite(input, analysis.Reports, previous);
             var brokenCount = json
-                ? PrintJsonReport(input, analysis.Reports, reportOutput)
+                ? PrintJsonReport(input, analysis.Reports, reportOutput, changes)
                 : PrintReport(analysis.Reports, reportOutput);
+            if (!json) changes?.Print(reportOutput);
             if (mode == ScanMode.Resources)
                 PrintResourceInventory(analysis);
             if (mode == ScanMode.CompactPreview)
                 PrintCompactPreview(analysis);
             if (args[0] == "migrate")
                 await MigrateAsync(input, analysis, apply, scratch, cancellation.Token);
-            return failOnBroken && brokenCount > 0 ? 1 : 0;
+            return (failOnBroken && brokenCount > 0) || (baseline.FailOnNew && changes?.NewCount > 0) ? 1 : 0;
         }
         catch (OperationCanceledException)
         {
@@ -164,8 +172,9 @@ internal static partial class Program
 
     private static bool TryReadOptions(string[] args, out bool apply, out ScanMode mode, out string? scratch,
         out RenamePreviewRequest? renamePreview, out bool json, out string? projectOption, out List<string> migrationFiles,
-        out ReportOutput reportOutput, out bool failOnBroken)
+        out ReportOutput reportOutput, out bool failOnBroken, out BaselineOptions baseline)
     {
+        baseline = new BaselineOptions();
         migrationFiles = [];
         projectOption = null;
         apply = false;
@@ -200,6 +209,15 @@ internal static partial class Program
                 reportOutput = args[index] == "--summary" ? ReportOutput.Summary : ReportOutput.BrokenOnly;
             else if (args[index] == "--fail-on-broken" && args[0] == "analyze" && !failOnBroken && renamePreview is null)
                 failOnBroken = true;
+            else if (args[0] == "analyze" && args[index] is "--baseline" or "--write-baseline" &&
+                baseline.FileName is null && index + 1 < args.Length && !string.IsNullOrWhiteSpace(args[index + 1]) &&
+                !args[index + 1].StartsWith("-", StringComparison.Ordinal))
+            {
+                baseline.Write = args[index] == "--write-baseline";
+                baseline.FileName = args[++index];
+            }
+            else if (args[index] == "--fail-on-new-broken" && args[0] == "analyze" && !baseline.FailOnNew)
+                baseline.FailOnNew = true;
             else if (args[index] == "--json" && !json)
                 json = true;
             else if (args[index] == "--rename-preview" && args[0] == "analyze" && mode == ScanMode.Bindings && renamePreview is null &&
@@ -210,6 +228,8 @@ internal static partial class Program
                 return false;
         }
 
+        if (baseline.FileName is not null && (mode != ScanMode.Bindings || renamePreview is not null || failOnBroken) ||
+            baseline.FailOnNew && (baseline.FileName is null || baseline.Write)) return false;
         if (json && args[0] is not ("fix" or "expand" or "analyze" or "doctor"))
             return false;
         if (json && args[0] == "analyze")
@@ -261,7 +281,7 @@ internal static partial class Program
         int Count(BindingState state) => sites.Count(site => site.State == state);
     }
 
-    private static int PrintJsonReport(string input, IReadOnlyList<ProjectScan> reports, ReportOutput output)
+    private static int PrintJsonReport(string input, IReadOnlyList<ProjectScan> reports, ReportOutput output, BaselineChanges? changes)
     {
         var projects = reports.OrderBy(report => report.Project, StringComparer.OrdinalIgnoreCase)
             .ThenBy(report => report.Framework, StringComparer.Ordinal)
@@ -317,8 +337,9 @@ internal static partial class Program
                 convertible = Count(BindingState.Convertible),
                 unverified = Count(BindingState.Unverified)
             },
-            findings
-        }));
+            findings,
+            baseline = changes?.ToReport(output)
+        }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }));
         return broken;
     }
 
@@ -336,7 +357,7 @@ internal static partial class Program
     }
 
     private sealed record BindingFinding(BindingState State, string Message, string File, int Line, int Column,
-        EditPlan? Plan);
+        EditPlan? Plan, BindingIdentity? Identity = null);
     private sealed record ProjectScan(string Project, string Framework, IReadOnlySet<string> Files,
         IReadOnlyList<BindingFinding> Findings, IReadOnlySet<string>? NativePages, ResourceInventory? Resources,
         RenamePreviewReport? RenamePreview, CompactFinding[]? Compact)
@@ -555,7 +576,8 @@ internal static partial class Program
                 var region = location.GetProperty("region");
                 findings.Add(new BindingFinding(state.Value, ReadMessage(result), file,
                     region.GetProperty("startLine").GetInt32(), region.GetProperty("startColumn").GetInt32(),
-                    state == BindingState.Convertible ? ReadEditPlan(result, context) : null));
+                    state == BindingState.Convertible ? ReadEditPlan(result, context) : null,
+                    state == BindingState.Broken ? BindingIdentity.Read(result) : null));
             }
         }
 

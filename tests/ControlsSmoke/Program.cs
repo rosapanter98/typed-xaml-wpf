@@ -31,6 +31,7 @@ internal static class Program
                 LayoutChecks.Run();
                 await StateChecks.Run();
                 await DetailChecks.Run();
+                await GridPasteChecks.Run();
                 await InputChecks.Run();
                 await FormChecks.Run();
                 await FormValidationChecks.Run();

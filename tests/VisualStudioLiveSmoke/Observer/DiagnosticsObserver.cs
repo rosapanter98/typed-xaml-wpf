@@ -749,6 +749,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Capture(run, "after-type-view", view);
                 UndoTo(initial, "Type this view");
                 Write(run, "Navigation.TypeViewApplied=True; CancelUnchanged=True; Confirmed=True; OneUndo=True; DiskIntact=True");
+                if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_EDITOR38") == "1")
+                    await ObserveEditor38Async();
                 timeout.CancelAfter(TimeSpan.FromSeconds(25));
             }
             var modelPath = Path.Combine(Path.GetDirectoryName(fixture)!, "Views.cs");
@@ -952,7 +954,68 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Write(run, "Navigation.ProjectOptOut=True; Preview=True; OneUndo=True; DiskIntact=True");
             }
 
-            void InvokeTypeView(ISuggestedAction action, bool accept)
+            async Task ObserveEditor38Async()
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                const string viewClass = "x:Class=\"LiveDiagnosticsFixture.Live\"";
+                const string root = "<UserControl " + viewClass + "\r\n" +
+                    "    xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\r\n" +
+                    "    xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\r\n" +
+                    "    xmlns:local=\"clr-namespace:LiveDiagnosticsFixture\" xmlns:tx=\"urn:typed-xaml\"";
+                const string selector = "{tx:Bind Current}";
+                const string typed = root + " tx:Scope.DataType=\"local:SwitchModel\">\r\n" +
+                    "    <tx:Switch Value=\"" + selector + "\" Exhaustive=\"True\">\r\n" +
+                    "        <tx:Case Is=\"Loading\"><TextBlock Text=\"Loading\" /></tx:Case>\r\n" +
+                    "    </tx:Switch>\r\n</UserControl>";
+                const string untyped = root + ">\r\n    <TextBlock Text=\"{Binding StockName}\" />\r\n</UserControl>";
+                try
+                {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(25 + diagnosticSeconds));
+                    Replace(buffer, 0, initial, typed);
+                    var position = typed.IndexOf(selector, StringComparison.Ordinal);
+                    await WaitForDiagnosticAsync("EnumSwitch", "TX0245", "EC_WARNING", PredefinedErrorTypeNames.Warning,
+                        position, selector, "Ready, Failed", requireValueInMessage: false);
+                    using var cases = await FindActionAsync(view, buffer, position + 2, "Add missing enum cases");
+                    var preview = await cases.GetPreviewAsync(token);
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    const string ready = "<tx:Case Is=\"Ready\"><Border /></tx:Case>";
+                    const string failed = "<tx:Case Is=\"Failed\"><Border /></tx:Case>";
+                    if (preview is not TextBlock text || !text.Text.Contains(ready) || !text.Text.Contains(failed))
+                        throw new InvalidOperationException("The enum quick action lost its case preview.");
+                    AssertBuffer(typed, "Enum case preview");
+                    Capture(run, "before-enum-cases", view);
+                    cases.Invoke(token);
+                    var generated = typed.Replace("    </tx:Switch>",
+                        "        " + ready + "\r\n        " + failed + "\r\n    </tx:Switch>");
+                    AssertBuffer(generated, "Add missing enum cases");
+                    await Dispatcher.Yield(DispatcherPriority.Loaded);
+                    Capture(run, "after-enum-cases", view);
+                    UndoTo(typed, "Add missing enum cases");
+                    Write(run, "Navigation.EnumCases=True; TX0245=True; Preview=True; OneUndo=True; DiskIntact=True");
+
+                    Replace(buffer, 0, typed, untyped);
+                    await WaitUntilAsync(view, "clearing TX0245 from the previous view",
+                        () => !table.Find(fixture, "TX0245").Any(), timeoutSeconds: diagnosticSeconds);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                    using var choose = await FindActionAsync(view, buffer, untyped.IndexOf(viewClass, StringComparison.Ordinal) + 2,
+                        "Type this view");
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    InvokeTypeView(choose, accept: true, selectModel: true);
+                    var converted = untyped.Replace(viewClass, viewClass + " tx:Scope.DataType=\"local:EditorModel\"")
+                        .Replace("{Binding StockName}", "{Bind StockName, Mode=OneWay}");
+                    AssertBuffer(converted, "Choose runtime model");
+                    UndoTo(untyped, "Choose runtime model");
+                    Write(run, "Navigation.ModelPicker=True; Confirmed=True; OneUndo=True; DiskIntact=True");
+                }
+                finally
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    Replace(buffer, 0, buffer.CurrentSnapshot.GetText(), initial);
+                    AssertBuffer(initial, "Editor 3.8 cleanup");
+                }
+            }
+
+            void InvokeTypeView(ISuggestedAction action, bool accept, bool selectModel = false)
             {
                 ThreadHelper.ThrowIfNotOnUIThread();
                 // The modal dispatcher pumps WPF messages inside Invoke. Match only our
@@ -960,6 +1023,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
                 Exception? failure = null;
                 var invoked = false;
+                System.Windows.Window? picker = null;
                 timer.Tick += (_, _) =>
                 {
                     var dialog = System.Windows.Application.Current.Windows.OfType<System.Windows.Window>()
@@ -971,6 +1035,21 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                         token.ThrowIfCancellationRequested();
                         if (invoked) return;
                         var panel = (DockPanel)dialog.Content;
+                        if (selectModel && panel.Children.OfType<ListBox>().SingleOrDefault() is { } models)
+                        {
+                            if (ReferenceEquals(picker, dialog)) return;
+                            var review = panel.Children.OfType<StackPanel>().Single().Children.OfType<Button>().Single(b => b.IsDefault);
+                            if (picker is not null || models.SelectedIndex != -1 || review.IsEnabled)
+                                throw new InvalidOperationException("Expected an unselected runtime model picker.");
+                            picker = dialog;
+                            models.SelectedItem = models.Items.OfType<string>().Single(name => name == "LiveDiagnosticsFixture.EditorModel");
+                            if (!review.IsEnabled) throw new InvalidOperationException("The selected runtime model did not enable preview.");
+                            Capture(run, "type-view-model-picker", dialog, "Runtime model picker");
+                            ((IInvokeProvider)new ButtonAutomationPeer(review)).Invoke();
+                            return;
+                        }
+                        if (selectModel && picker is null)
+                            throw new InvalidOperationException("A view with no model must open the picker before confirmation.");
                         var confirm = panel.Children.OfType<CheckBox>().Single();
                         var buttons = panel.Children.OfType<DockPanel>().Single().Children.OfType<Button>();
                         var apply = buttons.Single(b => b.IsDefault);
@@ -979,7 +1058,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                             throw new InvalidOperationException("Expected the fixture model and a disabled Apply button.");
                         if (accept)
                         {
-                            Capture(run, "type-view-confirmation", dialog, "Type this view dialog");
+                            Capture(run, selectModel ? "type-view-picked-confirmation" : "type-view-confirmation", dialog, "Type this view dialog");
                             ((IToggleProvider)new CheckBoxAutomationPeer(confirm)).Toggle();
                             if (!apply.IsEnabled) throw new InvalidOperationException("Confirmation did not enable Apply.");
                         }

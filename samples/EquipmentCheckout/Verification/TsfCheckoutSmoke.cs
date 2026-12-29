@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using EquipmentCheckout.Data;
 using EquipmentCheckout.Views;
+using Microsoft.EntityFrameworkCore;
 
 namespace EquipmentCheckout.Verification;
 
@@ -83,7 +84,7 @@ public static class TsfCheckoutSmoke
 
     private static void VerifyCheckoutComposition(ITfThreadMgr manager, uint client, UserControl view, string name)
     {
-        var model = new CheckoutViewModel(CheckoutRepository.ForMySql("Server=127.0.0.1;Database=fixture;User ID=fixture;"));
+        var model = new CheckoutViewModel(new CheckoutRepository(new DbContextOptions<CheckoutDb>()));
         model.Draft.Equipment = "Meter";
         model.Draft.Quantity = 4;
         view.DataContext = model;

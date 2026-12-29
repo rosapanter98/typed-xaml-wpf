@@ -83,6 +83,7 @@ internal sealed partial class WpfNativeLocalization
                 {
                     var key = parameter as string;
                     if (key == null) return string.Empty;
+                    if (values == null || values.Length == 0) return key;
                     var locCulture = LanguageCulture(values[0], culture);
                     var format = ReadText(key, locCulture);
                     var args = new object[values.Length - 1];
@@ -108,9 +109,44 @@ internal sealed partial class WpfNativeLocalization
         """;
 
     // .NET Framework consumes escaped braces inside a format specifier, so
-    // "{{{0:F1}}}" renders as "{F1}". End a formatting segment at the first
-    // brace of an odd run. Even runs are already literal pairs on both CLRs.
+    // "{{{0:F1}}}" renders as "{F1}" and "{0:}}x}" renders "}x" instead of throwing.
+    // Validate specifier closing braces and end each formatting segment at the first
+    // brace of an odd run so desktop .NET matches modern .NET.
     private const string DesktopBraces = """
+                        {
+                            bool inPlaceholder = false;
+                            bool inFormat = false;
+                            for (int i = 0; i < format.Length; i++)
+                            {
+                                char ch = format[i];
+                                if (!inPlaceholder)
+                                {
+                                    if (ch == '{')
+                                    {
+                                        if (i + 1 < format.Length && format[i + 1] == '{') i++;
+                                        else { inPlaceholder = true; inFormat = false; }
+                                    }
+                                    else if (ch == '}')
+                                    {
+                                        if (i + 1 < format.Length && format[i + 1] == '}') i++;
+                                        else throw new global::System.FormatException();
+                                    }
+                                }
+                                else if (ch == ':') inFormat = true;
+                                else if (ch == '}')
+                                {
+                                    if (inFormat && i + 1 < format.Length && format[i + 1] == '}')
+                                    {
+                                        int run = i;
+                                        while (run < format.Length && format[run] == '}') run++;
+                                        if ((run - i) % 2 == 0) throw new global::System.FormatException();
+                                        i = run - 1;
+                                    }
+                                    inPlaceholder = false;
+                                    inFormat = false;
+                                }
+                            }
+                        }
                         int close = format.IndexOf("}}}", global::System.StringComparison.Ordinal);
                         if (close >= 0)
                         {

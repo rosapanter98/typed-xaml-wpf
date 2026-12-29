@@ -9,7 +9,6 @@ using Microsoft.CodeAnalysis.Text;
 using TypedXaml.Wpf.Build.Tasks;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
-using XamlToCSharpGenerator.MiniLanguageParsing.Bindings;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Framework;
 
@@ -258,7 +257,7 @@ internal sealed class WpfNativeMatch
             !model.ConstructorArguments.IsDefaultOrEmpty)
             return Fail(original, "A tx:Case requires When; each tx:Case or tx:Default requires one template.");
         string? code = null;
-        if (when is not null && !TryReadCode(when.Value, out code))
+        if (when is not null && !WpfExpressionBinding.TryReadCondition(when.Value, out code))
             return Fail(when, "tx:Case When requires a C# condition or the {= ...} shorthand.");
 
         var namespaces = model.XmlNamespaces ?? documentNamespaces;
@@ -343,18 +342,6 @@ internal sealed class WpfNativeMatch
         var member = XamlPropertyTokenSemantics.TrySplitOwnerQualifiedProperty(name.LocalName, out _, out var selected)
             ? selected : name.LocalName;
         return member is "Style" or "Template" or "Content" or "ContentTemplate" or "ContentTemplateSelector" or "ContentStringFormat";
-    }
-
-    private static bool TryReadCode(string value, out string code)
-    {
-        code = value.Trim();
-        if (code.StartsWith("{", StringComparison.Ordinal))
-        {
-            if (!MarkupExpressionEnvelopeSemantics.TryExtractInnerContent(code, out var inner) ||
-                !inner.StartsWith("=", StringComparison.Ordinal)) return false;
-            code = inner.Substring(1).Trim();
-        }
-        return code.Length != 0;
     }
 
     private static bool HasText(XElement element) =>

@@ -152,7 +152,8 @@ public static class WpfDiagnosticCatalog
             Create("TX0241", "Direct binding coverage report", DiagnosticSeverity.Info),
             Create("TX0242", "Inconsistent WPF theme resources"),
             Create("TX0243", "Invalid WPF localization"),
-            Create("TX0244", "Incomplete WPF translations", DiagnosticSeverity.Warning)
+            Create("TX0244", "Incomplete WPF translations", DiagnosticSeverity.Warning),
+            Create("TX0245", "Missing WPF enum switch cases", DiagnosticSeverity.Warning)
         };
         return descriptors.ToImmutableDictionary(descriptor => descriptor.Id, StringComparer.Ordinal);
     }

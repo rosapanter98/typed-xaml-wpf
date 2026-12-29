@@ -21,10 +21,7 @@ public partial class CheckoutLookup : UserControl
         {
             try
             {
-                var connection = verificationOutput is null ? Environment.GetEnvironmentVariable("CHECKOUT_MYSQL") : null;
-                var repository = string.IsNullOrWhiteSpace(connection)
-                    ? CheckoutRepository.ForSqlite(Path.Combine(verificationOutput ?? Program.LocalDataDirectory(), "checkout.sqlite"))
-                    : CheckoutRepository.ForMySql(connection);
+                var repository = Program.CreateRepository(verificationOutput);
                 await repository.InitializeAsync();
                 var model = new CheckoutLookupModel(repository);
                 var lookup = new CheckoutLookup { DataContext = model };

@@ -75,7 +75,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                 column.Name == wpf + "DataGridTemplateColumn") continue;
 
             var style = column.Element(wpf + "DataGridTextColumn.EditingElementStyle")?.Element(wpf + "Style") ??
-                column.Element(wpf + "DataGridComboBoxColumn.EditingElementStyle")?.Element(wpf + "Style");
+                column.Element(wpf + "DataGridComboBoxColumn.EditingElementStyle")?.Element(wpf + "Style") ??
+                column.Element(wpf + "DataGridCheckBoxColumn.EditingElementStyle")?.Element(wpf + "Style");
             if (style is null)
             {
                 var editor = entry.Check ? "CheckBox" : "ComboBox";

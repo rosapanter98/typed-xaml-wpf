@@ -153,12 +153,12 @@ Pre-release Native builds passed the following checks on Windows x64.
 the verified package. Add `-Toolkit` to check the [MVVM Toolkit quickstart](Quickstart.md) instead.
 Pass `-SdkVersion` to test a specific .NET 10 or 11 SDK.
 
-To test an upgrade from 3.3.0 and a rollback without cleaning, first
+To test an upgrade from 3.7.0 and a rollback without cleaning, first
 [verify the local package](../eng/Test-Native.ps1). Use a fresh
 output directory. The first restore needs access to NuGet.org.
 
 ~~~powershell
-./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.6.0 -OutputRoot (Join-Path $run 'upgrade')
+./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -Baseline 3.7.0 -OutputRoot (Join-Path $run 'upgrade')
 ~~~
 
 To compare two locally verified builds, point `-BaselineVerificationRoot`
@@ -517,6 +517,7 @@ sample values in the Designer.
 | XAML Hot Reload under compiled ControlTemplate triggers | Setter edits under a DataTrigger with a compiled condition required a rebuild for 0.2.0-alpha.57. The rebuilt local and merged templates applied the edits and preserved the same typed condition and path. |
 | C# Hot Reload through `dotnet watch` | The [detached WPF probe](../eng/Test-NativeCSharpHotReload.ps1) passed on SDKs 8.0.100 and 8.0.428. The alpha.82 archive passed on 8.0.100 with the same process and app DLL throughout the edit. The probe adds a getter to the ViewModel, raises `PropertyChanged` for the existing bound property, and verifies that stock and compiled bindings and a typed expression all update in the same running view. |
 | C# Hot Reload through Visual Studio | Visual Studio 2026 18.12 applied an unsaved ViewModel edit with the Hot Reload command in the same .NET 8 app. The edit added a getter and updated a value used by an expression. After existing property-change notifications, stock and compiled bindings and the typed expression all updated in the running views. |
+| Saved compiled expressions through `dotnet watch` | The [3.8 experiment](ExpressionHotReload.md) applies supported `TextBlock.Text` expression edits on .NET 10. It preserves the view and binding instances. Use the command-line driver and rebuild for changed dependencies. |
 
 On VS 2026 18.12 with SDK 8.0.100 and `0.2.1-alpha.113`, the Designer loaded
 all four views with their expected text and models. In a disconnected Windows
@@ -789,6 +790,12 @@ preview on the live editor buffer and verifies that neither the buffer nor
 the file changes. `-IncludeNavigation` also exercises Cancel, confirms the
 conversion, checks the converted and retained bindings and restores the
 original buffer with one Undo. Both checks use the disposable fixture.
+
+On Visual Studio 2026 with the 3.8 compiler and extension, add
+`-IncludeEditor38`. This enables navigation and tests the runtime model
+picker and the **Add missing enum cases** action for `TX0245`. The receipt
+records `ModelPickerPassed` and `EnumCasesPassed` separately. Both edits
+must undo in one step and leave the original files on disk untouched.
 
 Add `-IncludeOrdinaryBindingQuickAction` to check the stock binding typo repair.
 The probe uses the editor's Quick Actions service, applies the VSIX action,
@@ -1374,19 +1381,20 @@ gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $cand
 gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f full-matrix=true -f live-editor=both
 ```
 
-Before tagging 3.7, check that the dry run and Windows CI both passed on
+Before tagging 3.8, check that the dry run and Windows CI both passed on
 the exact release commit. Confirm both Visual Studio 2022 and 2026 passed
-the migration preview. The 2026 job also checks Cancel, Apply and one Undo.
+the migration preview. The 2026 job also checks Cancel, Apply and one Undo,
+the model picker and the **Add missing enum cases** action.
 The dry run builds the selected commit and its pinned compiler with Git line
 endings and produces the package and symbols for review.
 
-For 3.7.0, rehearse the stable version on the integrated commit with
+For 3.8.0, rehearse the stable version on the integrated commit with
 `publish=false`, `publish-vsix=false` and `include-controls=true`. Once the
 core package passes verification, tooling, samples, installed consumers,
 desktop checks, compatibility, reproduction and ARM64 can run in parallel.
 Publication requires success from all eight jobs, including the core build.
 The compatibility job checks the exact package hash,
-upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0, 3.5.0 and 3.6.0 and rolls back
+upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0, 3.5.0, 3.6.0 and 3.7.0 and rolls back
 each time without clearing `bin` or `obj`. It also checks 34 consecutive
 Toolkit edits across compiler retirement. These checks block publication.
 A publishing run checks all selected NuGet IDs for conflicting contents

@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -23,6 +24,8 @@ public sealed partial class Form
     public ReadOnlyObservableCollection<FormError> Errors { get; private set; } = null!;
 
     private readonly ObservableCollection<FormError> errors = [];
+    // MemberName alone cannot distinguish two editors for the same property.
+    private readonly List<(Field? Field, FrameworkElement? Editor)> errorTargets = [];
     private FormError[] validatorErrors = [];
     private CancellationTokenSource? validation;
     private bool refreshQueued;
@@ -150,6 +153,13 @@ public sealed partial class Form
     private void RefreshErrors()
     {
         var current = new List<FormError>();
+        errorTargets.Clear();
+        void Add(FormError error, Field? field, FrameworkElement? editor)
+        {
+            current.Add(error);
+            errorTargets.Add((field, editor));
+        }
+
         if (Edit != null)
         {
             foreach (var field in Fields)
@@ -157,16 +167,18 @@ public sealed partial class Form
                 if (field.Editor is { } editor)
                 {
                     if (editor is IPendingInputEditor { InvalidInput: true } invalid)
-                        current.Add(new($"{field.MessageCaption} needs {invalid.InvalidMessage}.", field.Bind));
+                        Add(new($"{field.MessageCaption} needs {invalid.InvalidMessage}.", field.Bind), field, editor);
                     IEnumerable<ValidationError> bindingErrors = Validation.GetErrors(editor);
                     if (field.EditorTemplate != null) bindingErrors = bindingErrors.Concat(TemplateErrors(editor));
                     foreach (var error in bindingErrors)
                     {
                         var message = error.ErrorContent?.ToString();
-                        current.Add(new(string.IsNullOrWhiteSpace(message) ? $"Check {field.MessageCaption}." : message, field.Bind));
+                        var target = (error.BindingInError as BindingExpressionBase)?.Target as FrameworkElement;
+                        Add(new(string.IsNullOrWhiteSpace(message) ? $"Check {field.MessageCaption}." : message, field.Bind),
+                            field, target ?? editor);
                     }
                 }
-                else if (field.ErrorMessage != null) current.Add(new(field.ErrorMessage, field.Bind));
+                else if (field.ErrorMessage != null) Add(new(field.ErrorMessage, field.Bind), field, null);
             }
             foreach (var editor in CustomEditors)
             {
@@ -174,7 +186,7 @@ public sealed partial class Form
                 var field = Enclosing((DependencyObject)editor);
                 var name = AutomationProperties.GetName((DependencyObject)editor);
                 if (string.IsNullOrWhiteSpace(name)) name = field?.MessageCaption ?? "This field";
-                current.Add(new($"{name} needs {editor.InvalidMessage}.", field?.Bind));
+                Add(new($"{name} needs {editor.InvalidMessage}.", field?.Bind), field, (FrameworkElement)editor);
             }
 
             // WPF already reports field errors through the editor. Some models also
@@ -198,13 +210,22 @@ public sealed partial class Form
     }
 
     /// <summary>Focus the first enabled editor with an error, in form order.</summary>
-    public bool FocusFirstError() => Fields.Any(field =>
-        errors.Any(error => error.MemberName == field.Bind) && FocusEditor(field.Editor)) || FocusInvalidEditor();
+    public bool FocusFirstError() => FocusError(null);
 
-    internal bool FocusError(FormError error) => Fields.Any(field =>
-        field.Bind == error.MemberName && FocusEditor(field.Editor)) || error.MemberName == null && FocusInvalidEditor();
-
-    private bool FocusInvalidEditor() => CustomEditors.Any(editor => editor.InvalidInput && FocusEditor((FrameworkElement)editor));
+    internal bool FocusError(FormError? requested)
+    {
+        foreach (var field in Fields)
+            for (int i = 0; i < errors.Count; i++)
+            {
+                var error = errors[i];
+                if (field.Bind != error.MemberName || requested != null && !ReferenceEquals(error, requested)) continue;
+                // Validator errors have only a member name. Prefer the actual control for editor errors.
+                var target = i < errorTargets.Count ? errorTargets[i] : default;
+                if ((target.Field == null || target.Field == field) && FocusEditor(target.Editor ?? field.Editor)) return true;
+            }
+        return requested?.MemberName == null &&
+            CustomEditors.Any(editor => editor.InvalidInput && FocusEditor((FrameworkElement)editor));
+    }
 
     private static DependencyObject? GetVisualParent(DependencyObject element) =>
         element is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(element) : null;
@@ -217,8 +238,9 @@ public sealed partial class Form
     }
 
     // Only the selected tab has visible content. Selecting the others brings the editor on screen.
-    private static bool ShowTab(FrameworkElement editor)
+    private static bool ShowTab(FrameworkElement editor, out List<(TabControl Owner, object? Selected, TabItem Tab)>? switched)
     {
+        switched = null;
         var tabs = new List<(TabControl Owner, object? Selected, TabItem Tab)>();
         for (DependencyObject? current = editor; current != null; current = LogicalTreeHelper.GetParent(current) ?? GetVisualParent(current))
             if (current is TabItem { IsSelected: false } tab)
@@ -233,7 +255,11 @@ public sealed partial class Form
             tabs[i].Tab.SetCurrentValue(TabItem.IsSelectedProperty, true);
             tabs[i].Owner.UpdateLayout();
         }
-        if (editor.IsVisible) return true;
+        if (editor.IsVisible)
+        {
+            switched = tabs;
+            return true;
+        }
         // Something else hides the editor. Keep the user on the tab they were using.
         foreach (var (owner, selected, _) in tabs) owner.SetCurrentValue(Selector.SelectedItemProperty, selected);
         return false;
@@ -241,9 +267,13 @@ public sealed partial class Form
 
     private static bool FocusEditor(FrameworkElement? target)
     {
-        if (target is not { IsEnabled: true } editor || !editor.IsVisible && !ShowTab(editor)) return false;
+        List<(TabControl Owner, object? Selected, TabItem Tab)>? switched = null;
+        if (target is not { IsEnabled: true } editor || !editor.IsVisible && !ShowTab(editor, out switched)) return false;
         editor.BringIntoView();
-        return editor.IsKeyboardFocusWithin || FocusWithin(editor);
+        if (editor.IsKeyboardFocusWithin || FocusWithin(editor)) return true;
+        if (switched != null)
+            foreach (var (owner, selected, _) in switched) owner.SetCurrentValue(Selector.SelectedItemProperty, selected);
+        return false;
 
         static bool FocusWithin(DependencyObject parent)
         {

@@ -56,6 +56,58 @@ function Run-DotNet([string]$Step, [string[]]$Arguments, [int]$ExpectedExit = 0)
     return (Get-Content -LiteralPath $log -Raw)
 }
 
+function Test-BindingBaseline {
+    $dir = (New-Item -ItemType Directory -Path (Join-Path $OutputRoot 'binding baseline')).FullName
+    $project = Join-Path $dir 'Bindings.csproj'
+    $page = Join-Path $dir 'Editor.xaml'
+    $baseline = Join-Path $dir 'known.json'
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><UseWPF>true</UseWPF><TargetFrameworks>net8.0-windows;net8.0-windows8.0</TargetFrameworks></PropertyGroup></Project>' |
+        Set-Content -LiteralPath $project
+    'namespace Bindings { public partial class Editor : System.Windows.Controls.UserControl { } public sealed class Model { public string Name => ""; } }' |
+        Set-Content -LiteralPath (Join-Path $dir 'Editor.cs')
+    $markup = @'
+<UserControl x:Class="Bindings.Editor" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Bindings"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
+    d:DataContext="{d:DesignInstance local:Model}">
+    <StackPanel>
+        <TextBlock Text="{Binding Nmae}"/>
+        <TextBlock x:Name="Contact"><TextBlock.Text><Binding Path="Address"/></TextBlock.Text></TextBlock>
+    </StackPanel>
+</UserControl>
+'@
+    $markup | Set-Content -LiteralPath $page
+    $scan = @('typed-xaml','analyze',$project,'--scratch',$scratch)
+    $write = $scan + @('--write-baseline',$baseline)
+    $gate = $scan + @('--baseline',$baseline,'--fail-on-new-broken')
+    $null = Run-DotNet 'baseline-save' $write
+    $snapshot = Get-Content -LiteralPath $baseline -Raw
+    $data = $snapshot | ConvertFrom-Json
+    if ($data.broken.Count -ne 4 -or $data.targets.Count -ne 2 -or $snapshot.Contains(':\') -or
+        $data.broken.binding.target -cnotcontains 'Contact/TextBlock.Text') { throw "Invalid binding baseline: $snapshot" }
+    $null = Run-DotNet 'baseline-no-overwrite' $write 1
+    $null = Run-DotNet 'baseline-required' ($scan + '--fail-on-new-broken') 2
+    $null = Run-DotNet 'baseline-no-ambiguous-gate' ($gate + '--fail-on-broken') 2
+    $null = Run-DotNet 'baseline-no-resources' ($gate + '--resources') 2
+    $null = Run-DotNet 'baseline-no-write-and-gate' ($write + '--fail-on-new-broken') 2
+    [Environment]::NewLine + $markup | Set-Content -LiteralPath $page
+    $clean = Run-DotNet 'baseline-moved' ($gate + '--summary')
+    if (!$clean.Contains('New: 0  Existing: 4  Resolved: 0')) { throw $clean }
+    $markup.Replace('<TextBlock x:Name="Contact"><TextBlock.Text><Binding Path="Address"/></TextBlock.Text></TextBlock>',
+        '<TextBlock Text="{Binding Nmae}"/>') | Set-Content -LiteralPath $page
+    $json = Join-Path $dir 'delta.json'
+    & $dotnet @gate --json --broken-only > $json 2> (Join-Path $OutputRoot 'baseline-changed.log')
+    $status = $LASTEXITCODE
+    $report = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+    if ($status -ne 1 -or $report.summary.broken -ne 2 -or $report.baseline.newBroken -ne 2 -or
+        $report.baseline.resolved -ne 2 -or $report.baseline.existing -ne 2 -or
+        $report.baseline.newFindings.Count -ne 2 -or $report.baseline.newFindings[0].path -cne 'Nmae' -or
+        (Get-Content -LiteralPath $baseline -Raw) -cne $snapshot) { throw "Failed to detect duplicate regression. See $json." }
+    '{"schemaVersion":1, "targets":[], "broken":[]}' | Set-Content -LiteralPath $baseline
+    $null = Run-DotNet 'baseline-reject-incomplete' $gate 1
+}
+
 function Test-PerformanceReport {
     $dir = New-Item -ItemType Directory -Path (Join-Path $OutputRoot 'performance report')
     $project = Join-Path $dir 'Lists.csproj'
@@ -806,6 +858,7 @@ try {
             throw 'The tool still advertises the retired switch or modified the project after rejecting it.'
         }
 
+        Test-BindingBaseline
         $report = Run-DotNet 'analyze-project' @('typed-xaml','analyze',$primaryProject,'--scratch',$scratch)
         Assert-Findings $report 1
         $report = Run-DotNet 'analyze-solution' @('typed-xaml','analyze',$solution,'--scratch',$scratch)
@@ -1551,7 +1604,7 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash; GridRulesExampleBuilt = $gridRulesVerified
         ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; PerformanceReport = $true; ResourceInventoryReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
-        NativeRenamePreview = $renamePreviewChecked
+        NativeRenamePreview = $renamePreviewChecked; BindingBaseline = $true
         NativeProjectMigration = $nativeMigrationChecked; EjectionSharedSiblingProtected = $nativeMigrationChecked
         PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; EjectionOptionalPageMembershipVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {

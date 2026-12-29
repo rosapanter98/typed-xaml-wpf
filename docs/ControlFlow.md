@@ -21,14 +21,24 @@ they also work when compact syntax is off.
 template while the condition is false. When `<tx:Else>` is present, the host
 stays visible and swaps cleanly between the two typed `ControlTemplate`s.
 
-Use one public Boolean property on a notifying model. The condition stays
-live even if the view defaults to one-time bindings. The child inherits
-the view's data context. Use a panel to group several children.
+Bind one public Boolean property on a notifying model, or combine conditions
+with a Boolean expression in 3.8. The expression must return `bool`. Handle
+`bool?` explicitly, for example with `IsReady == true`.
+
+```xml
+<tx:If When="{= HasSelection &amp;&amp; !IsBusy}">
+    <Button Content="Edit" Command="{tx:Call Edit()}" />
+</tx:If>
+```
+
+Both conditions stay live even if the view defaults to one-time bindings.
+The child inherits the view's data context. Use a panel to group several
+children.
 
 You can put `tx:Load` directly on the visual instead.
 
 ```xml
-<Border Grid.Row="1" tx:Load="{tx:Bind HasSelection}">
+<Border Grid.Row="1" tx:Load="{= HasSelection &amp;&amp; !IsBusy}">
     <TextBlock Text="{tx:Bind Name}" />
 </Border>
 ```
@@ -82,6 +92,35 @@ hiding. Restore keyboard focus separately.
 ```
 
 When `Value` binds to an enum, every `<tx:Case Is="...">` is validated against the enum's members at compile time (`TX0218`). `<tx:Default>` is optional; without it, unmatched values collapse the host.
+
+### Check for missing enum cases (3.8)
+
+Set `Exhaustive="True"` on individual switches where a new enum value needs
+its own UI. For example, if `Status` can be `Loading`, `Ready` or `Error`,
+this view reports [TX0245](Diagnostics.md#tx0245) for `Error`.
+
+```xml
+<tx:Switch Value="{tx:Bind Status}" Exhaustive="True">
+    <tx:Case Is="Loading"><TextBlock Text="Loading..." /></tx:Case>
+    <tx:Case Is="Ready"><TextBlock Text="{tx:Bind Summary}" /></tx:Case>
+    <tx:Default><TextBlock Text="Unknown state" /></tx:Default>
+</tx:Switch>
+```
+
+The warning checks each distinct named enum value. An alias covers the same
+value as its original name. In an exhaustive switch, declaring both as
+separate branches produces `TX0218`. A nullable enum uses its underlying values.
+`Default` can still handle null and unknown numbers, and the check still
+requires an explicit case for every named value. Flags, object and string
+properties, converters and formatted selectors skip the coverage check.
+
+With the matching Visual Studio extension, put the caret in the opening
+`tx:Switch` tag and choose **Ctrl+. → Add missing enum cases**. You can start
+from `<tx:Switch Value="{tx:Bind Status}" Exhaustive="True" />`.
+Review the preview and replace each generated `<Border />` with your UI.
+**Each new case displays an empty branch until you fill it**, even for a
+value that previously displayed the fallback. One Undo removes the generated
+cases. Switches without the opt-in keep their existing behavior.
 
 ## Match on a runtime type
 

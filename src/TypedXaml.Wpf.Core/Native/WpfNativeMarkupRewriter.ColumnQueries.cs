@@ -15,10 +15,13 @@ namespace TypedXaml.Wpf.Core.Native;
 internal sealed partial class WpfNativeMarkupRewriter
 {
     internal sealed record ColumnQuery(XamlPropertyAssignment Option, XamlPropertyAssignment Bind, XamlObjectNode Column);
+    private sealed record ColumnFilterHeader(XElement Column, XName Property, int Slot, bool Text);
+    private Dictionary<XElement, ColumnFilterHeader>? columnFilterHeaders;
 
     // Discover the query before lowering columns. A column's Bind is relative to the row,
     // while its Filter binding, like Search, is relative to the grid's data context.
-    internal List<ColumnQuery>? ReadColumnQueries(XamlObjectNode grid, INamedTypeSymbol? host, BindingContext context)
+    internal List<ColumnQuery>? ReadColumnQueries(XamlObjectNode grid, INamedTypeSymbol? host, BindingContext context,
+        XamlPropertyAssignment? headerOption)
     {
         if (grid.XmlTypeName != "DataGrid" || !WpfDataGridRowType.IsStockGrid(host, context)) return null;
         var probeMarker = context.NativePathQuery is { ProbeMember: { } marker, Members: not null } ? marker : null;
@@ -31,14 +34,17 @@ internal sealed partial class WpfNativeMarkupRewriter
 
         void Read(XamlObjectNode column)
         {
-            if (column.XmlTypeName != "Column") return;
+            if (column.XmlTypeName != "Column" || !IsCompactColumn(column, context)) return;
+            var bind = column.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "Bind", XmlNamespace.Length: 0 });
+            if (bind is null) return; // The regular column diagnostic points at the missing Bind.
+            if (headerOption is not null && bool.TryParse(headerOption.Value, out var auto) && auto &&
+                !HasHeaderTemplate(column) &&
+                !column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "FilterHeader" or "Filter" or "Lookup" }))
+                (result ??= new()).Add(new(headerOption, bind, column));
             foreach (var option in column.PropertyAssignments)
             {
                 var isProbe = probeMarker is not null && option.XmlNamespace.Length == 0 && option.PropertyName == probeMarker;
-                if (!isProbe && (option.XmlNamespace.Length != 0 || option.PropertyName is not ("Sort" or "Searchable" or "Filter"))) continue;
-                if (!IsCompactColumn(column, context)) return;
-                var bind = column.PropertyAssignments.FirstOrDefault(a => a is { PropertyName: "Bind", XmlNamespace.Length: 0 });
-                if (bind is null) return; // The regular column diagnostic points at the missing Bind.
+                if (!isProbe && (option.XmlNamespace.Length != 0 || option.PropertyName is not ("Sort" or "Searchable" or "Filter" or "FilterHeader"))) continue;
                 if (isProbe)
                 {
                     (result ??= new()).Add(new(option, bind, column));
@@ -49,10 +55,16 @@ internal sealed partial class WpfNativeMarkupRewriter
                     matches[0].Remove();
                 if (option.Condition is not null)
                     Report(context, option.Line, option.Column, "Column " + option.PropertyName + " must be unconditional.");
-                else if (option.PropertyName != "Searchable" || !bool.TryParse(option.Value, out var enabled) || enabled)
+                else if (option.PropertyName is not ("Searchable" or "FilterHeader") || !bool.TryParse(option.Value, out var enabled) || enabled)
                     (result ??= new()).Add(new(option, bind, column));
             }
         }
+    }
+
+    private static bool SupportsHeaderFilter(ITypeSymbol type)
+    {
+        type = WpfExpressionPaths.UnwrapNullable(type);
+        return type.TypeKind == TypeKind.Enum || type.SpecialType is SpecialType.System_Boolean or SpecialType.System_String;
     }
 
     private static bool IsFilterableScalar(ITypeSymbol type)
@@ -134,7 +146,11 @@ internal sealed partial class WpfNativeMarkupRewriter
         var nested = bind.Contains('.');
         if ((!nested || query.SupportsGrid37) && ReadQueryPath(row, bind) is { } member)
         {
-            if (query.SupportsGrid35 && Available("Filter") && IsFilterableScalar(member.Type))
+            if (query.SupportsGrid38 && Available("FilterHeader") && SupportsHeaderFilter(member.Type) &&
+                !HasHeaderTemplate(probe.Column) &&
+                !probe.Column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "Lookup" or "Filter" }))
+                query.Members!.Add("FilterHeader");
+            if (query.SupportsGrid35 && Available("Filter") && IsFilterableScalar(member.Type) && !UsesFilterHeader(probe.Column))
                 query.Members!.Add("Filter");
             if (query.SupportsGrid37 && Available("Searchable") && !options.Any(a => a.PropertyName == "Items.SearchMembers"))
             {
@@ -152,6 +168,10 @@ internal sealed partial class WpfNativeMarkupRewriter
                 query.Members!.Add("Sort");
         }
     }
+
+    private static bool UsesFilterHeader(XamlObjectNode column) =>
+        column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "FilterHeader" } &&
+            bool.TryParse(a.Value, out var enabled) && enabled);
 
     // WPF sorts against the row. A whole lookup object usually has no ordering,
     // but its displayed property does. Key-backed lookups sort by the stored key.
@@ -220,7 +240,8 @@ internal sealed partial class WpfNativeMarkupRewriter
     private bool AddColumnQueries(List<ColumnQuery> columns, List<XamlPropertyAssignment> options,
         INamedTypeSymbol host, INamedTypeSymbol row, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, List<(string Name, bool Descending)> sort,
-        List<WpfNativeSearchMember> members, List<WpfNativeColumnFilter> filters, XElement grid)
+        List<WpfNativeSearchMember> members, List<WpfNativeColumnFilter> filters,
+        List<ColumnFilterHeader> pendingHeaders, XElement grid)
     {
         WpfPendingBindingValidationException? pendingValidation = null;
         foreach (var column in columns)
@@ -263,6 +284,19 @@ internal sealed partial class WpfNativeMarkupRewriter
                 (path.Contains('.') || isKeyLookup && option.PropertyName == "Searchable"))
                 continue;
             var member = ReadQueryPath(row, path);
+            var header = option.PropertyName is "DataGrid.FilterHeaders" or "FilterHeader";
+            if (header)
+            {
+                if (!bool.TryParse(option.Value, out _)) return Error(option, "requires a literal True or False.");
+                if (HasHeaderTemplate(column.Column)) return Error(option, "cannot be combined with HeaderTemplate.");
+                if (lookup is not null || column.Column.PropertyAssignments.Any(a => a is { XmlNamespace.Length: 0, PropertyName: "Filter" }))
+                    return Error(option, "cannot be combined with Lookup or a bound Filter on the same column.");
+                if (member is null || !SupportsHeaderFilter(member.Type))
+                {
+                    if (option.PropertyName == "DataGrid.FilterHeaders") continue;
+                    return Error(option, "requires a readable text, enum or Boolean row property or dotted path.");
+                }
+            }
             if (option.PropertyName == "Searchable")
             {
                 if (!bool.TryParse(option.Value, out _)) return Error(option, "requires True or False.");
@@ -321,6 +355,20 @@ internal sealed partial class WpfNativeMarkupRewriter
                 expectedType = WpfExpressionPaths.UnwrapNullable(member.Type);
                 valueType = expectedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
                 rowIsNullable = member.Lifted || member.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+            }
+
+            // A header outlives neither column recycling nor a template change. Its value
+            // belongs to the same grid as the bound filters and follows the same query.
+            if (header)
+            {
+                var columnElement = attributes[(column.Bind.Line, column.Bind.Column)].Single().Parent!;
+                var owner = "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
+                var slot = (columnFilterHeaders?.Count ?? 0) + pendingHeaders.Count;
+                pendingHeaders.Add(new ColumnFilterHeader(columnElement,
+                    XName.Get(owner + ".HeaderEditor", "clr-namespace:" + context.Document.ClassNamespace),
+                    slot, kind == WpfNativeColumnFilterKind.StringContains));
+                filters.Add(new WpfNativeColumnFilter(path, member.Read, kind, valueType, rowIsNullable, slot));
+                continue;
             }
 
             // DataGridColumn is outside the tree. Put each typed filter on the grid,

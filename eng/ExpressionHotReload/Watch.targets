@@ -1,0 +1,58 @@
+<Project InitialTargets="_TypedXamlCheckExpressionOutputs">
+  <!-- ArtifactsPath is a default. A project or Directory.Build.targets can
+       override any individual path. Check the final evaluated values before
+       restore or build tasks run, including in project references. -->
+  <Target Name="_TypedXamlCheckExpressionOutputs">
+    <PropertyGroup>
+      <_TypedXamlTree Condition="'$(TypedXamlWatchLive)' == 'true'">live</_TypedXamlTree>
+      <_TypedXamlTree Condition="'$(TypedXamlWatchLive)' != 'true'">capture</_TypedXamlTree>
+      <_TypedXamlAllowed>$([MSBuild]::NormalizeDirectory('$(TypedXamlWatchRoot)', '$(_TypedXamlTree)'))</_TypedXamlAllowed>
+    </PropertyGroup>
+    <ItemGroup>
+      <_TypedXamlOutput Include="$(OutputPath);$(OutDir);$(TargetDir);$(TargetPath);$(BaseOutputPath);
+                                 $(IntermediateOutputPath);$(BaseIntermediateOutputPath);$(MSBuildProjectExtensionsPath);
+                                 $(ProjectAssetsFile);$(RestoreOutputPath);$(ProjectDepsFilePath);$(ProjectRuntimeConfigFilePath);
+                                 $(GeneratedGlobalUsingsFile);$(GeneratedAssemblyInfoFile);$(GeneratedAssemblyInfoInputsCacheFile);
+                                 $(TargetFrameworkMonikerAssemblyAttributesPath);$(GeneratedMSBuildEditorConfigFile);
+                                 $(DocumentationFile);$(CompilerGeneratedFilesOutputPath);$(PackageOutputPath)" />
+    </ItemGroup>
+    <Error Condition="!$([System.String]::Copy('%(_TypedXamlOutput.FullPath)').StartsWith('$(_TypedXamlAllowed)', System.StringComparison.OrdinalIgnoreCase))"
+           Text="Expression Hot Reload requires isolated build outputs. '%(_TypedXamlOutput.FullPath)' is outside '$(_TypedXamlAllowed)'." />
+  </Target>
+
+  <!-- Imported only in an opt-in session, scoped to the requested executable. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(MSBuildProjectFullPath)' == '$(TypedXamlWatchProject)'">
+    <_TypedXamlWatching>true</_TypedXamlWatching>
+    <DefineConstants>$(DefineConstants);TYPED_XAML_EXPRESSION_HOT_RELOAD</DefineConstants>
+    <DefineConstants Condition="'$(TypedXamlWatchLive)' == 'true'">$(DefineConstants);TYPED_XAML_EXTERNAL_EXPRESSIONS</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Both WPF passes compile the bindings and need the same external sources. -->
+  <ItemGroup Condition="'$(TypedXamlWatchLive)' == 'true' and '$(_TypedXamlWatching)' == 'true'">
+    <_TypedXamlWatchSource Include="$(TypedXamlWatchRoot)\managed\Expressions.cs;$(MSBuildThisFileDirectory)ExpressionRefresh.cs" />
+    <Compile Include="@(_TypedXamlWatchSource)" />
+    <_GeneratedCodeFiles Include="@(_TypedXamlWatchSource)" />
+  </ItemGroup>
+
+  <Target Name="_TypedXamlCheckExpressionHost" BeforeTargets="PrepareForBuild"
+          Condition="'$(MSBuildProjectFullPath)' == '$(TypedXamlWatchProject)'">
+    <Error Condition="'$(TargetFrameworks)' != '' or '$(UseWPF)' != 'true' or
+                      ('$(OutputType)' != 'Exe' and '$(OutputType)' != 'WinExe') or
+                      '$(TargetFrameworkIdentifier)' != '.NETCoreApp' or '$(TargetFrameworkVersion)' != 'v10.0'"
+           Text="Expression Hot Reload requires a single-target .NET 10 WPF executable." />
+  </Target>
+
+  <Target Name="_TypedXamlCollectExpressionInputs" AfterTargets="_WxsgPrepareNativeXamlCSharp"
+          Condition="'$(_TypedXamlWatching)' == 'true' and '$(TypedXamlWatchLive)' != 'true'">
+    <!-- Page/ApplicationDefinition now include both prepared pages and all
+         ordinary WPF markup that the typed compiler did not transform. -->
+    <ItemGroup>
+      <_TypedXamlInput Include="$(MSBuildProjectFullPath);@(Page);@(ApplicationDefinition);
+                               @(Resource->WithMetadataValue('Extension', '.xaml'));
+                               @(Content->WithMetadataValue('Extension', '.xaml'));
+                               @(_WxsgNativeBindingCode);@(_WxsgNativeContextCode);
+                               @(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(TypedXamlWatchRoot)\inputs.txt" Overwrite="true" Lines="@(_TypedXamlInput->'%(FullPath)')" />
+  </Target>
+</Project>

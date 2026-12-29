@@ -9,6 +9,9 @@ namespace EquipmentCheckout;
 public sealed partial class CheckoutDraft : ObservableObject
 {
     private int quantity = 1;
+    // A committed insert needs an identity even when the refresh is interrupted.
+    // An unrelated draft always starts without this write.
+    internal Checkout? PendingRefresh { get; set; }
 
     [ObservableProperty]
     public partial string Equipment { get; set; } = "";
@@ -65,7 +68,7 @@ public sealed partial class CheckoutViewModel : ObservableObject
         try
         {
             Status = "Reloading loans…";
-            await LoadAsync(Selection?.Id);
+            await LoadAsync(Draft.PendingRefresh?.Id ?? Selection?.Id);
             Status = "Loans reloaded";
         }
         catch (Exception error)
@@ -78,7 +81,7 @@ public sealed partial class CheckoutViewModel : ObservableObject
     internal async Task<IEnumerable<TypedXaml.Wpf.Controls.FormError>> ValidateLoanAsync(object draft, CancellationToken token)
     {
         // Catch stale edits before dispatching Save. The database still owns write concurrency.
-        if (Selection is not { } original) return [];
+        if (((draft as CheckoutDraft)?.PendingRefresh ?? Selection) is not { } original) return [];
         var current = await repository.FindAsync(original.Id, token);
         token.ThrowIfCancellationRequested();
         LoanChanged = current != original;
@@ -238,21 +241,58 @@ public sealed partial class CheckoutViewModel : ObservableObject
     }
 
     [RelayCommand(CanExecute = nameof(CanSave))]
-    private async Task SaveAsync()
+    private async Task SaveAsync() => await SaveDraftAsync(Draft, default);
+
+#if CHECKOUT_CONTROLS_38
+    internal async Task<TypedXaml.Wpf.Controls.FormSaveResult> SaveLoanAsync(object draft, CancellationToken token)
     {
-        var checkout = new Checkout(Selection?.Id ?? 0, Draft.Equipment.Trim(), Draft.Borrower.Trim(),
-            Draft.Quantity, Draft.Returned);
+        token.ThrowIfCancellationRequested();
+        if (draft is not CheckoutDraft loan || !ReferenceEquals(loan, Draft) || !CanSave())
+            return TypedXaml.Wpf.Controls.FormSaveResult.Failed("This loan cannot be saved.");
+        var saved = await SaveDraftAsync(loan, token);
+        return saved == null ? TypedXaml.Wpf.Controls.FormSaveResult.Failed(Status)
+            : TypedXaml.Wpf.Controls.FormSaveResult.Saved(saved);
+    }
+#endif
+
+    private async Task<CheckoutDraft?> SaveDraftAsync(CheckoutDraft draft, CancellationToken token)
+    {
+        var originalId = draft.PendingRefresh?.Id ?? Selection?.Id ?? 0;
+        Checkout ReadDraft() => new(originalId, draft.Equipment, draft.Borrower, draft.Quantity, draft.Returned);
+        var input = ReadDraft();
+        var checkout = input with { Equipment = input.Equipment.Trim(), Borrower = input.Borrower.Trim() };
+        var committed = checkout == draft.PendingRefresh;
         IsBusy = true;
         Status = "Saving checkout…";
         try
         {
-            int id = await repository.SaveAsync(checkout);
-            await LoadAsync(id);
+            token.ThrowIfCancellationRequested();
+            if (!committed)
+            {
+                int writtenId = await repository.SaveAsync(checkout);
+                checkout = checkout with { Id = writtenId };
+                draft.PendingRefresh = checkout;
+                committed = true;
+            }
+            var rows = await repository.ListAsync();
+            if (token.IsCancellationRequested || !ReferenceEquals(Draft, draft) || input != ReadDraft())
+            {
+                Status = "Checkout saved. The current draft was kept.";
+                return null;
+            }
+            if (!rows.Any(row => row.Id == checkout.Id))
+            {
+                Status = "The saved loan is no longer available.";
+                return null;
+            }
+            ApplyRows(rows, checkout.Id);
             Status = "Checkout saved";
+            return Draft;
         }
         catch (Exception error)
         {
-            Status = "Save failed. " + error.GetBaseException().Message;
+            Status = (committed ? "Checkout saved. Refresh failed. " : "Save failed. ") + error.GetBaseException().Message;
+            return null;
         }
         finally
         {

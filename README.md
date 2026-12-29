@@ -65,9 +65,14 @@ dotnet add package TypedXaml.Wpf
 
 Add `DataType="local:MyViewModel"` on a `Window` or `UserControl` — no extra `xmlns` required in compact mode (explicit `tx:` prefix still works everywhere). See the [Quickstart](docs/Quickstart.md) or [Annotated Checkout Window](docs/CheckoutView.md).
 
-**[New in 3.7.0](CHANGELOG.md#370)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+**[New in 3.8.0](CHANGELOG.md#380)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
 
-In 3.7, [search by supplier name and total calculated charges](docs/GridEditing.md#search-and-sort), [protect a draft when switching rows](docs/Forms.md#protect-a-draft-when-switching-rows) and [format translated labels](docs/SimpleXaml.md#format-localized-labels). In Visual Studio, [Type this view…](docs/Migration.md#type-this-view-in-visual-studio-37) previews a view's binding changes before you apply them.
+In 3.8, [filter a grid from its headers](docs/GridEditing.md#filter-from-the-column-headers),
+[paste a block of cells](docs/GridPaste.md) or [save a draft before changing rows](docs/Forms.md#save-before-switching).
+For existing views, [preview conversions](docs/Migration.md#type-this-view-in-visual-studio-37),
+[flag newly broken bindings in CI](docs/Migration.md#fail-ci-only-for-new-broken-bindings-38)
+and [profile runtime updates](docs/BindingProfiler.md). The
+[compiled expression Hot Reload experiment](docs/ExpressionHotReload.md) works with a limited set of saved edits.
 
 Use the core package to [edit grid rows and summarize filtered results](docs/GridEditing.md) or [track unsaved changes in stock WPF inputs](docs/Forms.md#track-unsaved-input). WPF still handles bindings by default. [Direct bindings](docs/Upgrade3.md#1-opt-in-direct-bindings) and [reactive components](docs/Upgrade3.md#2-reactive-component-authoring) are opt-in.
 
@@ -165,7 +170,7 @@ dotnet typed-xaml analyze .\MyApp.sln --summary --json
 - **[Interactive Examples & Docs Site](https://rosapanter98.github.io/typed-xaml-wpf/)** — side-by-side comparisons and guides
 - **[Quickstart](docs/Quickstart.md)** · **[Syntax Index](docs/README.md)** · **[Annotated Window](docs/CheckoutView.md)**
 - **[Controls Library](docs/Controls.md)** · **[Responsive Forms](docs/ResponsiveForms.md)** · **[Component Authoring](docs/Components.md)**
-- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 3.7](docs/Upgrade3.md)** · **[Upgrade from 1.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
+- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 3.8](docs/Upgrade3.md)** · **[Upgrade from 1.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
 
 ---
 

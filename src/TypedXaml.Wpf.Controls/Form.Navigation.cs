@@ -21,7 +21,12 @@ public sealed partial class Form
     {
         Loaded += (_, _) => SetOwner(Window.GetWindow(this));
         // An unselected tab unloads its form but keeps the draft in the window.
-        Unloaded += (_, _) => { if (Window.GetWindow(this) != ownerWindow) SetOwner(null); };
+        Unloaded += (_, _) =>
+        {
+            if (ownerWindow != null && Window.GetWindow(this) == ownerWindow) return;
+            saving?.Cancel();
+            SetOwner(null);
+        };
     }
 
     private void SetOwner(Window? owner)
@@ -39,6 +44,7 @@ public sealed partial class Form
     private void OwnerClosing(object? sender, CancelEventArgs e)
     {
         if (e.Cancel || Window.GetWindow(this) != ownerWindow || !ConfirmDiscard) return;
+        if (IsSaving) { e.Cancel = true; return; }
         var revisions = closingForms.GetOrCreateValue(e);
         revisions[this] = editRevision;
         if (IsDirty && (!ConfirmDiscardChanges(revisions) || revisions.Any(previous =>
@@ -48,8 +54,13 @@ public sealed partial class Form
     }
 
     private bool ConfirmDiscardChanges(Dictionary<Form, int>? revisions = null)
+        => PromptChanges(() => (DiscardPrompt?.Invoke() ?? ConfirmButton.Ask(this, "Discard changes?",
+            "Your edits have not been saved.", "Discard", "Keep editing"))
+            ? FormSelectionChoice.Discard : FormSelectionChoice.KeepEditing, revisions) == FormSelectionChoice.Discard;
+
+    private FormSelectionChoice PromptChanges(Func<FormSelectionChoice> ask, Dictionary<Form, int>? revisions = null)
     {
-        if (prompting) return false;
+        if (prompting) return FormSelectionChoice.KeepEditing;
         var draft = Edit;
         revisions ??= new() { [this] = editRevision };
         var owner = Window.GetWindow(this);
@@ -92,10 +103,10 @@ public sealed partial class Form
         scope.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler(OnTextChanged), true);
         try
         {
-            var confirmed = DiscardPrompt?.Invoke() ?? ConfirmButton.Ask(this, "Discard changes?",
-                "Your edits have not been saved.", "Discard", "Keep editing");
-            return confirmed && ConfirmDiscard && ReferenceEquals(draft, Edit) &&
-                editRevision == revisions[this] && Window.GetWindow(this) == owner;
+            var choice = ask();
+            return ConfirmDiscard && ReferenceEquals(draft, Edit) && !IsSaving &&
+                editRevision == revisions[this] && Window.GetWindow(this) == owner
+                ? choice : FormSelectionChoice.KeepEditing;
         }
         finally
         {

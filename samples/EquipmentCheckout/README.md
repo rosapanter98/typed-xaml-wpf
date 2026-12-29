@@ -1,6 +1,8 @@
 # Equipment Checkout
 
-A .NET 11 WPF app that tracks equipment loans with EF Core and SQLite. MySQL is optional. Both editors share the same ViewModel, database, and theme.
+A .NET 11 WPF app that tracks equipment loans with EF Core and embedded SQLite. Open `EquipmentCheckout.exe` to start with four example loans. Both editors share the same ViewModel, local database and theme.
+
+[Run from source](#run-the-demo) · [Build a standalone Windows app](#build-a-standalone-windows-app)
 
 | Stock WPF | Typed XAML |
 | --- | --- |
@@ -11,12 +13,12 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-### Check the 3.7 binding modes
+### Check the 3.8 binding modes
 
 The [loan filter](Verification/LoanFilterProbe.xaml) and [its component](Verification/LoanFilterProbe.xaml.cs) exercise collection replacement, computed text, command availability and explicit checkbox updates. Run the workflow from this directory in a fresh output folder.
 
 ```powershell
-dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.7.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
+dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.8.0 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
 ```
 
 Checkout opts into experimental two-way direct bindings when `TypedXamlDirectBindings=true`. In a regular app [enable both switches](../../docs/Upgrade3.md#1-opt-in-direct-bindings) for direct edits. Use `-p:TypedXamlDirectBindings=false` and a second output folder to check the default WPF path. Use `--verify` for the extended suite.
@@ -207,15 +209,15 @@ The byte counts cover allocations on the UI thread.
 
 ### Stress the editor on a private desktop
 
-From this folder, use PowerShell 7 on Windows with the 3.7.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
+From this folder, use PowerShell 7 on Windows with the 3.8.0 packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
 
 ```powershell
-dotnet build -c Release -p:CheckoutPackageVersion=3.7.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
+dotnet build -c Release -p:CheckoutPackageVersion=3.8.0 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
 ./eng/Test-CheckoutPopups.ps1 -AppDll ./bin/Release/net11.0-windows/EquipmentCheckout.dll -Probe Stress -OutputDirectory ./artifacts/stress
 ```
 
 For the full Checkout suite, use the same verification build with `-Probe Suite`.
-Leave `CHECKOUT_MYSQL` unset. The suite uses SQLite in the output folder,
+The suite uses SQLite in the output folder,
 runs both editors and the extended binding probes, checks focus, window
 lifetime, composition and popups, then runs the stress cases below. Each
 probe gets a private desktop and its own log. `-Probe Extended` runs just
@@ -270,6 +272,91 @@ build. The default becomes six rounds so each launch order runs once.
 `-Variant compiled` uses stock cell templates as the reference.
 `-Variant light` uses native WPF text columns instead. Keep those two
 comparisons separate because the latter creates editors only on demand.
+
+### Compare 3.7 and 3.8 grid interactions
+
+From the Checkout directory, set `$work` to a fresh absolute output path
+and `$feed` to your local package folder. Include both the main and Controls
+packages for a local build. Run the untimed check first, then use a quiet
+machine for the six balanced launch orders.
+
+```powershell
+foreach ($version in '3.7.0', '3.8.0') {
+    dotnet build EquipmentCheckout.csproj -c Release --artifacts-path "$work/$version" `
+        -p:CheckoutPackageVersion=$version -p:CheckoutLocalFeed="$feed" -p:RestorePackagesPath="$work/packages" `
+        -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true `
+        -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true `
+        -p:TypedXamlDirectBindings=true -p:TypedXamlDirectTwoWayBindings=true
+    if ($LASTEXITCODE) { throw "Failed to build Checkout with $version" }
+}
+$before = "$work/3.7.0/bin/EquipmentCheckout/release/EquipmentCheckout.dll"
+$after = "$work/3.8.0/bin/EquipmentCheckout/release/EquipmentCheckout.dll"
+$env:CHECKOUT_GRID_ROWS = '250000'
+$env:CHECKOUT_GRID_STEPS = '32'
+$env:CHECKOUT_STRESS_SEED = '72931'
+./eng/Compare-CheckoutGrid.ps1 -BeforeDll $before -AfterDll $after -Variant workflow -IncludeStock -ValidateOnly -OutputDirectory "$work/check"
+./eng/Compare-CheckoutGrid.ps1 -BeforeDll $before -AfterDll $after -Variant workflow -IncludeStock -Pairs 6 -OutputDirectory "$work/runs" | Export-Csv "$work/workflow.csv"
+```
+
+The [runner](Verification/GridStressWorkflow.cs) hosts a hidden virtualized
+grid on a private desktop. `-ValidateOnly` runs each operation twice and
+checks the results without collecting timings. With `-IncludeStock` this
+produces 17 records across three processes. Timed runs warm up each operation
+eight times, include dispatcher work through context idle and report the
+median, p95 and mean UI-thread bytes per operation in each process.
+
+* `FilterApply` and `FilterReset` change a text filter and an enum filter
+  together. [3.7](Verification/GridWorkflow37.xaml) refreshes twice.
+  [3.8](Verification/GridWorkflow38.xaml) uses `DeferFilterRefresh` for a
+  single refresh. The plain WPF reference sets or removes a single handwritten
+  `ListCollectionView.Filter`. `Edit` opens and commits a numeric cell.
+* `Replace` and `ReplaceFiltered` replace one row with a new maximum while
+  checking `Count`, `Sum` and `Max` in the [headers](Verification/GridWorkflowSummaries.xaml).
+  The filtered run keeps every other row. The runner requires one WPF
+  `Replace` notification per change. Plain WPF has no built-in summaries.
+* `HeaderApply` and `HeaderReset` use the actual [3.8 header controls](Verification/GridWorkflowHeaders.xaml).
+  `Paste` and `RejectPaste` pass 16 rows by two columns directly to
+  `GridPaste.TryPaste` without accessing the clipboard. The application
+  validates the batch before publishing changes. A negative final value
+  must leave all rows unchanged. These four operations have no 3.7 baseline.
+
+One Windows x64 machine running .NET 11 completed six balanced rounds with
+250,000 rows, 24 realized rows and 32 measured iterations per operation.
+Times are **median / p95 in milliseconds**. Each figure is the median of the
+six per-process statistics. The last column counts rounds where the local
+3.8.0 build had a lower median than 3.7.0.
+
+| Operation | WPF | 3.7.0 | 3.8.0 | Faster in 3.8 |
+| --- | ---: | ---: | ---: | ---: |
+| Apply both bound filters | 81.63 / 101.91 | 89.54 / 141.86 | 88.03 / 133.27 | 4/6 |
+| Clear both bound filters | 49.31 / 67.84 | 65.41 / 86.13 | 61.65 / 109.32 | 4/6 |
+| Open and commit a numeric edit | 2.91 / 3.37 | 2.53 / 3.01 | 2.50 / 3.67 | 4/6 |
+| Replace a row with summaries | — | 3.16 / 3.94 | 0.50 / 0.63 | 6/6 |
+| Replace a row in a filtered view with summaries | — | 5.47 / 6.34 | 3.87 / 6.11 | 5/6 |
+
+The clearest improvement was replacing a row without a filter, at a cost
+of 120 extra UI-thread bytes per operation. Batching the two filter changes
+saved about 2 MB per apply or clear. The handwritten WPF filter still had
+lower medians. Clearing filters and editing had higher p95 times in 3.8.
+
+Those p95 increases did not repeat in a separate check using the same
+builds and seed, six alternating pairs, 64 iterations and no stock process.
+Clearing filters took 75.83 ms at p95 in 3.7 and 72.94 ms in 3.8. Editing
+took 2.74 ms and 2.22 ms respectively. Each 3.8 p95 was lower in five of
+six pairs. The two runs give no consistent direction for these tail times.
+
+After the paste validation fixes, six fresh 3.8 processes repeated the
+workflow with the same 250,000 rows, seed and 32 measured iterations.
+The table below reports those runs. Header filters use different inputs
+from the bound-filter comparison. The allocation column shows the median
+of the six UI-thread means per operation.
+
+| 3.8.0 operation | Median / p95 (ms) | Allocated |
+| --- | ---: | ---: |
+| Apply both header filters | 36.24 / 54.15 | 6,737.0 KiB |
+| Clear both header filters | 31.97 / 59.59 | 6,825.0 KiB |
+| Paste a 16 × 2 block | 1.01 / 1.49 | 303.2 KiB |
+| Reject the final cell | 0.07 / 0.10 | 8.1 KiB |
 
 ### Compare supplier lookups and enum columns
 
@@ -447,8 +534,8 @@ Each step scrolls and changes two properties on 16 visible and 16 offscreen rows
 
 The sample pins [TypedXaml.Wpf 3.0.0](https://www.nuget.org/packages/TypedXaml.Wpf/3.0.0)
 so plain builds also work before a new release reaches NuGet. Use
-`-p:CheckoutPackageVersion=3.7.0` for the current checks,
-`-p:CheckoutPackageVersion=3.6.0` for the previous grid comparison or
+`-p:CheckoutPackageVersion=3.8.0` for the current checks,
+`-p:CheckoutPackageVersion=3.7.0` for the previous grid comparison or
 `-p:CheckoutPackageVersion=2.10.2` to compare with the last 2.x release.
 Versions 0.10 through 2.2 use the [previous editor](Compatibility/CompiledEditor21.xaml).
 Earlier versions use the [original view](Compatibility/CompiledEditor.xaml).
@@ -484,17 +571,20 @@ Run this command from the sample directory. For a local candidate, add
 `-p:CheckoutLocalFeed=<absolute-feed-path>` before `--` and include both packages in the feed.
 
 ```powershell
-dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.7.0 -- --controls
+dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.8.0 -- --controls
 ```
 
 Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. The default sample and stock comparison do not reference the optional package.
 
 In [LoanWorkspace](Views/LoanWorkspace.xaml), press Ctrl+F to find a loan. Escape clears the search. Ctrl+K opens Commands. Type `copy` and press Enter, or use Ctrl+Shift+C to copy the saved loan ID. A message beside Copy ID confirms success or asks you to retry if the clipboard is busy. New drafts have no ID. Save and Discard use the same validation and confirmation as the form buttons.
 
-With Controls 3.7 the palette owns these two gestures inside the workspace.
+With Controls 3.7 or later the palette owns these two gestures inside the workspace.
 Change the borrower or quantity and use the links in **Unsaved changes** to
-return to the edited fields. Select another loan to keep editing or discard
-the draft. Older packages use the [previous workspace](Compatibility/LoanWorkspace27.xaml).
+return to the edited fields. With Controls 3.8, revert one field without
+discarding the other edits. Select another loan to save, discard or keep
+editing. Saving waits for the database write, then selects the matching loan
+in the refreshed list. Controls 3.7 offers discard or keep editing.
+Older packages use the [previous workspace](Compatibility/LoanWorkspace27.xaml).
 
 To try the draft guard, edit the borrower and select another row. Choose **Keep editing**, then press Escape to discard. Ctrl+S validates the draft before saving. If someone changed the saved loan, **Reload** offers to replace your draft. The [grid probe](Verification/LoanColumns26.xaml) exercises supplier and quantity editors during verification.
 
@@ -524,7 +614,7 @@ dotnet run
 ~~~
 
 Installing `TypedXaml.Wpf` in your own project adds the build tooling. The checkout
-app, EF Core, and database providers belong to this sample. Here, `dotnet run`
+app, EF Core and SQLite belong to this sample. Here, `dotnet run`
 builds the dashboard, both editors, and their shared theme. To build and run the
 sample's verification views in one command, see [Compare both editors](#compare-both-editors).
 
@@ -535,6 +625,23 @@ Run `dotnet run -- --stock` to open the stock editor against the same records.
 Windows CI runs the checkout workflow and extended binding probes against
 fresh SQLite using both the published and candidate packages. It checks the
 built app for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
+
+## Build a standalone Windows app
+
+Run this command in the sample directory with the .NET 11 SDK on Windows.
+
+~~~powershell
+dotnet publish -c Release -p:PublishProfile=Standalone -o .\artifacts\standalone
+~~~
+
+Copy just `artifacts\standalone\EquipmentCheckout.exe` to a Windows x64 PC.
+It includes the .NET desktop runtime and SQLite. The person opening the app
+needs no SDK, runtime download, database install or server connection.
+The first launch unpacks the bundled files under the user's temporary folder.
+Loans stay in the [per-user database](#run-the-demo) when you replace the executable.
+
+The .NET 11 SDK reports `NETSDK1244` when building this profile. It uses full
+extraction so WPF can load `DirectWriteForwarder.dll` from disk.
 
 ## Reuse the checkout row
 
@@ -646,30 +753,6 @@ the draft and the return hint. Disabling edits in the draft clears the checkbox 
 <Button Content="Save checkout" Command="{Call SaveAsync(), When='CanSave'}" />
 ~~~
 
-## Use MySQL
-
-Unpack the Windows ZIP distribution of MySQL 8.4 and point `$mysql` at it. From this sample directory:
-
-~~~powershell
-$mysql = 'C:\tools\mysql-8.4-winx64'
-$db = Join-Path (Get-Location).Path 'artifacts/mysql'
-
-.\eng\Start-CheckoutDb.ps1 -MySqlHome $mysql -RunDirectory $db
-$env:CHECKOUT_MYSQL = (Get-Content -Raw -LiteralPath "$db\checkout.connection").Trim()
-dotnet run --no-build
-# Use the same database with the stock view.
-dotnet run --no-build -- --stock
-~~~
-
-The database starts on loopback with generated credentials. The app creates its schema and four fictional checkout records on first use. The `artifacts` directory holds the local database, credentials, and smoke output.
-
-After closing the app, stop the demo server from the same PowerShell session:
-
-~~~powershell
-& "$mysql\bin\mysqladmin.exe" "--defaults-file=$db\admin-client.cnf" --no-login-paths shutdown
-Remove-Item Env:CHECKOUT_MYSQL
-~~~
-
 ## Compare both editors
 
 Run the [paired WPF smoke tests](Verification/AppSmoke.cs) with an absolute path
@@ -706,12 +789,8 @@ event. `lookup-before.png` and `lookup-after.png` show the same search
 controls without and with the placeholder and empty template.
 
 The test exercises the checkout workflow in both editors and writes `stock.png` and `compiled.png`.
-It creates a separate SQLite database in the output folder. Set `CHECKOUT_MYSQL`
-to use a disposable MySQL database and include the MySQL lock checks. The [binding probes](Verification/BindingSmoke.cs) cover typed paths, templates, converters, and validation.
-
-From the repository root, pass `-MySqlHome $mysql` to the [package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
-to test both SQLite and MySQL using the same build. It starts a disposable server, tests save and remove
-while MySQL holds a row lock, and stops the server when the run ends.
+It creates a separate SQLite database in the output folder. The [binding probes](Verification/BindingSmoke.cs)
+cover typed paths, templates, converters and validation.
 
 To run the workflow, popups, keyboard focus or text composition on a private
 Windows desktop, build the sample with `-p:CheckoutIncludeVerification=true` and use

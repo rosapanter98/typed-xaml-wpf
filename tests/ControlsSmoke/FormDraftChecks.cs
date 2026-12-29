@@ -12,10 +12,11 @@ using TypedXaml.Wpf.Controls;
 
 namespace ControlsSmoke;
 
-internal static class FormDraftChecks
+internal static partial class FormDraftChecks
 {
     private sealed class Loan(string borrower)
     {
+        public int Id { get; init; }
         public Exception? RejectWrite { get; set; }
         public string Borrower
         {
@@ -312,6 +313,7 @@ internal static class FormDraftChecks
             await PendingDuplicate(window, templated: false);
             await PendingDuplicate(window, templated: true);
             await RejectedTemplateInput(window);
+            await SaveAndSwitch(window);
             await CurrentPrompt(window);
         }
         finally
@@ -341,6 +343,9 @@ internal static class FormDraftChecks
         var rejected = Children<TextBox>(quantity).Single();
         rejected.Text = "bad";
         await Settle();
+        Check(form.FocusFirstError() && rejected.IsKeyboardFocused,
+            "Validation must focus the rejected binding inside a composite template.");
+        reference.Editor!.Focus();
         Children<Button>(summary).Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Settle();
         Check(rejected.IsKeyboardFocused, "A change link must focus the failed binding inside a composite template.");
@@ -352,6 +357,12 @@ internal static class FormDraftChecks
         Check(reference.ErrorMessage?.Contains("New label") == true && draft.Reference == "A" &&
             form.Errors.Any(error => error.Message == reference.ErrorMessage) && rejected.Text == "bad",
             "Rename a required field's existing error without writing a rejected value or disturbing other inputs.");
+        summary.AllowRevert = true;
+        await Settle();
+        await Revert(summary, "Quantity");
+        Check(rejected.Text == "1" && form.HasErrors && form.IsDirty &&
+            form.Errors.Any(error => error.Message == reference.ErrorMessage) && summary.Items.Count == 1,
+            "Revert must clear a rejected template value and preserve the other field's validation error.");
     }
 
     private static async Task CurrentPrompt(Window window)
@@ -446,6 +457,8 @@ internal static class FormDraftChecks
         Check(second.Caption == " " && AutomationProperties.GetName(second.Editor!) == "Quantity" &&
             form.Errors.Any(e => e.MemberName == "Quantity" && e.Message.StartsWith("Quantity needs ", StringComparison.Ordinal)),
             "An explicitly blank caption must stay hidden while the editor and errors name the property.");
+        Check(form.FocusFirstError() && number.IsKeyboardFocusWithin,
+            "Validation must focus the duplicate editor that actually rejected the input.");
 
         first.Editor!.SetCurrentValue(NumberBox.ValueProperty, 2m);
         await Settle();
@@ -466,6 +479,12 @@ internal static class FormDraftChecks
             (templated || second.ErrorMessage?.StartsWith("Stock needs ", StringComparison.Ordinal) == true) &&
             form.Errors.Any(e => e.Message.StartsWith("Stock needs ", StringComparison.Ordinal)),
             "Renaming a pending field must refresh the summary and errors while preserving its accessible name.");
+        summary.AllowRevert = true;
+        await Settle();
+        await Revert(summary, "Stock");
+        Check(((Loan)form.Edit!).Quantity == 1 && input.Text == "1" && ((NumberBox)first.Editor!).Value == 1 &&
+            !form.HasErrors && summary.Items.Count == 1 && ((Loan)form.Edit).Borrower == "Other",
+            "Reverting a duplicate field must restore both editors, clear invalid text and preserve other edits.");
     }
 
     private static IEnumerable<T> Children<T>(DependencyObject parent) where T : DependencyObject

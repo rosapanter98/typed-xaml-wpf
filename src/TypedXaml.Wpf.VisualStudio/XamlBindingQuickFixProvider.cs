@@ -141,6 +141,9 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             return missing;
         if (!dictionary && XamlTemplateEditor.Fix(project, input, compilation, generatorOptions, selection, token) is { } template)
             return template;
+        if (!dictionary && SupportsEditor38(project) && WpfEnumSwitchCases.Find(input, compilation, generatorOptions,
+                selection, UsesImplicitProperties(project), UsesImplicitExtensions(project), token) is { } cases)
+            return cases;
         if (XamlCompactAction.Find(input, compilation, generatorOptions, dictionary, selection,
             UsesImplicitProperties(project), UsesImplicitExtensions(project), SupportsSelectionShorthand(project),
             project, token) is { } compact)
@@ -172,6 +175,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     internal static bool SupportsEditor37(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
             "_TypedXamlSupportsEditor37");
+
+    internal static bool SupportsEditor38(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "_TypedXamlSupportsEditor38");
 
     internal static bool SupportsSelectionShorthand(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
@@ -258,7 +265,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         => first.AttributeSpan.Equals(second.AttributeSpan) && first.Edits.SequenceEqual(second.Edits) &&
            first.ImportsTypedNamespace == second.ImportsTypedNamespace &&
            first.IsPrefixCompletion == second.IsPrefixCompletion && first.SuggestedPart == second.SuggestedPart &&
-           first.AddedPart == second.AddedPart &&
+           first.AddedPart == second.AddedPart && first.EnumCases == second.EnumCases &&
            first.SuggestedTemplate == second.SuggestedTemplate && first.CompactSpelling == second.CompactSpelling &&
            string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
            string.Equals(first.SuggestedLocalizationKey, second.SuggestedLocalizationKey, StringComparison.Ordinal) &&
@@ -266,9 +273,15 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
            string.Equals(first.SuggestedThemeSource, second.SuggestedThemeSource, StringComparison.Ordinal) &&
            string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
 
+    internal static string? GetActionPreview(WpfBindingMigrationQuickFix fix) =>
+        fix.EnumCases?.Preview(fix) ?? (fix.AddedPart is null ? null : XamlMissingTemplatePart.Preview(fix));
+
     internal static string GetActionLabel(WpfBindingMigrationQuickFix fix)
     {
         if (fix.ImportsTypedNamespace) return "Import xmlns:tx for Typed XAML";
+        if (fix.EnumCases is { } cases) return cases.OverridesDefault
+            ? "Add missing enum cases (blank branches override Default)"
+            : "Add missing enum cases";
         if (fix.CompactSpelling is { } alias) return "Use compact spelling '" + alias + "'";
         if (fix.AddedPart is { } required) return "Add required template part '" + required + "'";
         if (fix.SuggestedPart is { } part) return "Use template part '" + part + "'";
@@ -284,8 +297,14 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             return fix.IsPrefixCompletion ? "Complete binding property with '" + suggested + "'" :
                 "Replace binding property with '" + suggested + "'";
 
-        var label = fix.Edits.Any(edit => edit.NewText.StartsWith("{Bind ", StringComparison.Ordinal))
-            ? "Convert to {Bind}" : ActionLabel;
+        var replacement = fix.Edits.FirstOrDefault(edit => edit.NewText.StartsWith("{", StringComparison.Ordinal))?.NewText;
+        var label = replacement?.Split(' ')[0] switch
+        {
+            "{Bind" => "Convert to {Bind}",
+            "{Visible" => "Convert to {Visible}",
+            { } name when name.EndsWith(":Visible", StringComparison.Ordinal) => "Convert to {tx:Visible}",
+            _ => ActionLabel
+        };
         return fix.Edits.Any(edit => edit.OldText.Length == 0 &&
             edit.NewText.IndexOf(":Scope.DataType=", StringComparison.Ordinal) >= 0)
             ? label + " and declare the runtime data type" : label;
@@ -457,10 +476,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                 return null;
             }
 
-            Task<XamlTypeViewAction?> FindAsync(CancellationToken ct) =>
+            Task<XamlTypeViewAction?> FindAsync(CancellationToken ct, string? selectedModel = null) =>
                 Task.Run(() => XamlTypeViewAction.FindAsync(XamlProjectOwnership.Contexts(solution, owners, ct),
                     owners, owner.Path, snapshot.GetText(), new TextSpan(selection.Start.Position, selection.Length),
-                    ConfirmAndApplyAsync, ct), ct);
+                    ConfirmAndApplyAsync, ct, selectedModel), ct);
 
             bool CanEdit()
             {
@@ -474,10 +493,26 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             {
                 try
                 {
+                    if (offered.NeedsChoice)
+                    {
+                        var names = await Task.Run(() => offered.ModelChoices(ct), ct).ConfigureAwait(false);
+                        string? selectedModel = null;
+                        while (true)
+                        {
+                            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
+                            if (!CanEdit()) return;
+                            selectedModel = offered.ChooseModel(owner.Path, names, selectedModel);
+                            if (selectedModel is null || !CanEdit()) return;
+                            var chosen = await FindAsync(ct, selectedModel).ConfigureAwait(false);
+                            if (chosen is null) continue;
+                            offered = chosen;
+                            break;
+                        }
+                    }
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
                     if (!CanEdit() || !offered.Confirm(owner.Path) || !CanEdit()) return;
                     // Confirmation applies only to the displayed type, edits and list of skipped bindings.
-                    var confirmed = await FindAsync(ct).ConfigureAwait(false);
+                    var confirmed = await FindAsync(ct, offered.SelectedModel).ConfigureAwait(false);
                     if (confirmed is null || !confirmed.AgreesWith(offered)) return;
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(ct);
                     if (!CanEdit() ||
@@ -623,7 +658,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             public string? IconAutomationText => null;
             public ImageMoniker IconMoniker => default;
             public bool HasActionSets => false;
-            public bool HasPreview => offered.Fix.AddedPart is not null;
+            public bool HasPreview => offered.Fix.AddedPart is not null || offered.Fix.EnumCases is not null;
 
             public Task<IEnumerable<SuggestedActionSet>?> GetActionSetsAsync(CancellationToken cancellationToken)
                 => Task.FromResult<IEnumerable<SuggestedActionSet>?>(null);
@@ -634,7 +669,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
                 return new System.Windows.Controls.TextBlock
                 {
-                    Text = XamlMissingTemplatePart.Preview(offered.Fix),
+                    Text = GetActionPreview(offered.Fix),
                     FontFamily = new System.Windows.Media.FontFamily("Consolas"),
                     Margin = new System.Windows.Thickness(6)
                 };

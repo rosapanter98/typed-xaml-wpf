@@ -1,13 +1,12 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
+using static TypedXaml.Wpf.Build.Tests.ToolProcess;
 
 namespace TypedXaml.Wpf.Build.Tests;
 
@@ -1846,36 +1845,5 @@ public sealed class PerfAnalyzerTests
             </Project>
             """);
         return path;
-    }
-
-    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunToolAsync(params string[] arguments)
-    {
-        var start = new ProcessStartInfo("dotnet")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        start.Environment["DOTNET_NOLOGO"] = "true";
-        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "TypedXaml.Wpf.Tool.dll"));
-        foreach (var arg in arguments)
-            start.ArgumentList.Add(arg);
-
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start dotnet process.");
-        var stdoutTask = process.StandardOutput.ReadToEndAsync();
-        var stderrTask = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync();
-            throw;
-        }
-        return (process.ExitCode, await stdoutTask, await stderrTask);
     }
 }

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <OutputPath Condition="'$(TypedXamlTestUnsafeOutput)' == 'bin'">$(MSBuildThisFileDirectory)..\custom-bin\</OutputPath>
+    <GeneratedGlobalUsingsFile Condition="'$(TypedXamlTestUnsafeOutput)' == 'generated'">$(MSBuildThisFileDirectory)..\custom-usings.g.cs</GeneratedGlobalUsingsFile>
+    <UseAppHost>false</UseAppHost>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="$(WxsgPackageId)" Version="[$(WxsgPackageVersion)]" />
+  </ItemGroup>
+</Project>

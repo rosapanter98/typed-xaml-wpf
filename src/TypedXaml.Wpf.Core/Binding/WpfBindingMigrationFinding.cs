@@ -31,6 +31,8 @@ public sealed record WpfBindingMigrationFinding(WpfBindingMigrationKind Kind, st
 
     internal TextSpan? AttributeSpan { get; init; }
     internal string? ReviewReason { get; init; }
+    internal string? SourceType { get; init; }
+    internal string? TargetMember { get; init; }
 }
 
 /// <summary>One replacement in the analyzed UTF-16 source snapshot.</summary>

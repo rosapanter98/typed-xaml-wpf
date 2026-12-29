@@ -2,6 +2,15 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:local="clr-namespace:TypedXaml.Wpf.Controls">
     <Style TargetType="{x:Type local:ChangeSummary}">
+        <Style.Resources>
+            <DataTemplate x:Key="ChangeLink">
+                <Button Style="{DynamicResource {local:ThemeKey Button}}" Padding="6,3" MinHeight="0"
+                        AutomationProperties.Name="{Binding Label}" Background="Transparent" BorderThickness="0"
+                        Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type local:ChangeSummary}}}">
+                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" TextDecorations="Underline"/>
+                </Button>
+            </DataTemplate>
+        </Style.Resources>
         <Setter Property="Target" Value="{Binding RelativeSource={RelativeSource AncestorType={x:Type local:Form}}}"/>
         <Setter Property="Header" Value="Unsaved changes"/>
         <Setter Property="Focusable" Value="False"/>
@@ -24,18 +33,22 @@
                 <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
             </Setter.Value>
         </Setter>
-        <Setter Property="ItemTemplate">
-            <Setter.Value>
-                <DataTemplate>
-                    <Button Style="{DynamicResource {local:ThemeKey Button}}" Padding="6,3" MinHeight="0"
-                            AutomationProperties.Name="{Binding Label}" Background="Transparent" BorderThickness="0"
-                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type local:ChangeSummary}}}">
-                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" TextDecorations="Underline"/>
-                    </Button>
-                </DataTemplate>
-            </Setter.Value>
-        </Setter>
+        <Setter Property="ItemTemplate" Value="{StaticResource ChangeLink}"/>
         <Style.Triggers>
+            <Trigger Property="AllowRevert" Value="True">
+                <Setter Property="ItemTemplate">
+                    <Setter.Value>
+                        <DataTemplate>
+                            <DockPanel Margin="0,2,10,2">
+                                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ChangeLink}"/>
+                                <Button Style="{DynamicResource {local:ThemeKey Button}}" Padding="7,2" MinHeight="0"
+                                        Content="Revert" AutomationProperties.Name="{Binding RevertLabel}"
+                                        Command="{x:Static local:ChangeSummary.RevertCommand}" CommandParameter="{Binding}"/>
+                            </DockPanel>
+                        </DataTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Trigger>
             <Trigger Property="HasItems" Value="False">
                 <Setter Property="Visibility" Value="Collapsed"/>
             </Trigger>

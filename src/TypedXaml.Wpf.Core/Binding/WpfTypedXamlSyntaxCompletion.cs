@@ -66,7 +66,8 @@ internal static class WpfTypedXamlSyntaxCompletion
         GeneratorOptions options,
         bool namespaceOnly,
         int caret,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool supportsEditor38 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var text = input.Text;
@@ -139,6 +140,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         var parentElement = stack[stack.Count - 1];
         IEnumerable<string>? elementAttrs = currentTag.LocalName switch
         {
+            "Switch" when !namespaceOnly && supportsEditor38 => new[] { "Value", "Exhaustive" },
             "Match" or "Switch" when !namespaceOnly => new[] { "Value" },
             "When" when !namespaceOnly && parentElement is { IsTyped: true, LocalName: "Match" } => new[] { "Type" },
             "Case" when !namespaceOnly && parentElement is { IsTyped: true, LocalName: "Switch" } => new[] { "Is" },
@@ -177,7 +179,8 @@ internal static class WpfTypedXamlSyntaxCompletion
         Compilation compilation,
         GeneratorOptions options,
         int position,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool supportsEditor38 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var text = input.Text;
@@ -254,6 +257,8 @@ internal static class WpfTypedXamlSyntaxCompletion
                         "Typed binding whose runtime value type is matched against tx:When branches.",
                     ("Switch", "Value") => "tx:Switch.Value" + Environment.NewLine +
                         "Typed binding whose value is compared with each tx:Case Is attribute.",
+                    ("Switch", "Exhaustive") when supportsEditor38 => "tx:Switch.Exhaustive" + Environment.NewLine +
+                        "Set True to warn about missing named enum values, even with a Default branch (TX0245).",
                     ("When", "Type") when parent is { IsTyped: true, LocalName: "Match" } => "tx:When.Type" + Environment.NewLine +
                         "CLR type to match against tx:Match Value. Narrows DataContext inside this branch.",
                     ("Case", "Is") when parent is { IsTyped: true, LocalName: "Switch" } => "tx:Case.Is" + Environment.NewLine +
@@ -308,7 +313,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         var tagColon = tagText.IndexOf(':', 0, tagEnd);
         if (tagColon <= 0) return false;
         var tagLocal = tagText.Substring(tagColon + 1, tagEnd - tagColon - 1);
-        return (tagLocal, local) is ("Match" or "Switch", "Value") or ("When", "Type") or
+        return (tagLocal, local) is ("Match" or "Switch", "Value") or ("Switch", "Exhaustive") or ("When", "Type") or
             ("Case", "Is" or "When" or "Template") or ("Default", "Template");
     }
 
@@ -322,6 +327,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         "ThemeGroup" => "Groups peer ResourceDictionaries for compile-time theme parity checking (TX0242).",
         "LocSource" => "Declares the static resource class for compile-time {tx:Loc} / {Loc} localization (TX0243).",
         "Switch" => "Dispatches on a typed enum or literal Value across tx:Case branches and an optional tx:Default fallback.",
+        "Exhaustive" => "Warn about missing named enum values in this tx:Switch (TX0245).",
         "Value" => "Typed binding evaluated by this control-flow element.",
         "Type" => "CLR type matched by this tx:When branch; narrows DataContext inside the branch.",
         "Is" => "Literal or enum member value matched by this tx:Case branch.",

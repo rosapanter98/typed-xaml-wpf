@@ -43,7 +43,8 @@ internal sealed class WpfNativeDeferredLoad
             }
             if (flow is not null && element.Annotation<WpfNativeControlFlow.SwitchPlan>() is { } switchPlan)
             {
-                pending.Add((switchPlan.Line, switchPlan.Column), new Load(switchPlan.Selector, null, switchPlan.DefaultContainer, switchPlan.Cases));
+                pending.Add((switchPlan.Line, switchPlan.Column), new Load(switchPlan.Selector, null,
+                    switchPlan.DefaultContainer, switchPlan.Cases, switchPlan.Exhaustive));
                 continue;
             }
             if (IsDeclaration(element.Name.NamespaceName, element.Name.LocalName))
@@ -117,6 +118,7 @@ internal sealed class WpfNativeDeferredLoad
         var (line, column) = Position(load.Directive);
         if (load.SwitchCases is not null)
         {
+            if (load.Exhaustive && scope.NativePathQuery is { SupportsEditor38: false }) return null;
             var switchAssignment = new XamlPropertyAssignment("Binding", "", value, false, line, column);
             if (!WpfCompiledBinding.TryBindNativeTrigger(switchAssignment, host, scope, out var switchExpr, out var valueType))
             {
@@ -130,14 +132,19 @@ internal sealed class WpfNativeDeferredLoad
             var enumMembers = enumType?.TypeKind == TypeKind.Enum && !HasConverter(value)
                 ? new HashSet<string>(enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).Select(f => f.Name), StringComparer.Ordinal)
                 : null;
+            var coverage = load.Exhaustive && enumMembers is not null && enumType is INamedTypeSymbol checkedType
+                ? WpfEnumSwitchCases.Coverage.Create(checkedType) : null;
             if (scope.NativePathQuery is { Members: { } queryMembers, ProbeMember: { } marker } query &&
                 load.SwitchCases.Any(branch => branch.Value == marker))
             {
                 if (enumMembers is not null)
                 {
                     var used = new HashSet<string>(load.SwitchCases.Where(b => b.Value != marker).Select(b => b.Value), StringComparer.Ordinal);
+                    if (coverage is not null)
+                        foreach (var name in used) coverage.Include(name);
                     foreach (var member in enumMembers)
-                        if (!used.Contains(member) && member.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
+                        if (!used.Contains(member) && coverage?.Covers(member) != true &&
+                            member.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
                             queryMembers.Add(member);
                 }
                 return null;
@@ -155,9 +162,43 @@ internal sealed class WpfNativeDeferredLoad
                     Report(branch.IsAttribute, $"tx:Case Is=\"{branch.Value}\" is not a valid member of enum {enumType!.Name}.");
                     return null;
                 }
+                if (coverage?.Include(branch.Value) is { } alias)
+                {
+                    Report(branch.IsAttribute, $"tx:Case Is=\"{branch.Value}\" has the same enum value as \"{alias}\". Keep one branch per value.");
+                    return null;
+                }
+            }
+            if (coverage?.Missing() is { IsEmpty: false } missing && enumType is INamedTypeSymbol named)
+            {
+                var names = string.Join(", ", missing.Select(field => field.Name));
+                var diagnostic = new DiagnosticInfo("TX0245",
+                    $"tx:Switch does not cover all named values of {named.Name}. Add tx:Case for {names}.",
+                    context.Document.FilePath, line, column, IsError: false);
+                context.Diagnostics.Add(diagnostic);
+                context.RecordAttributeValueSpan?.Invoke(diagnostic, switchAssignment,
+                    new TextSpan(0, load.Directive.Value.Length));
+                scope.NativePathQuery?.RecordMissingCases?.Invoke(line, column, named, missing);
+            }
+            else if (load.SwitchCases.Count == 0)
+            {
+                Report(load.Directive, "tx:Switch requires at least one tx:Case branch.");
+                return null;
             }
             admitted.Add(load);
             return new ResolvedPropertyAssignment("Binding", switchExpr, null, null, line, column);
+        }
+
+        if (WpfExpressionBinding.TryReadCondition(value, out var code, requireShorthand: true))
+        {
+            if (scope.NativePathQuery is { SupportsEditor38: false }) return null;
+            var condition = new XamlPropertyAssignment(load.Directive.Name.LocalName, "", load.Directive.Value, false, line, column);
+            if (!scope.CompiledBindingsAllowed || !WpfExpressionBinding.TryBindDeclarativeTrigger(condition, scope, code, out var guard))
+            {
+                ReportGuard(load.Directive);
+                return null;
+            }
+            admitted.Add(load);
+            return new ResolvedPropertyAssignment("Binding", guard, null, null, line, column);
         }
 
         if (!WpfNativeBooleanGuard.TryRead(value, scope, out var compiledMarkup, out var property))
@@ -231,7 +272,7 @@ internal sealed class WpfNativeDeferredLoad
                         new XElement(Wpf + "Setter.Value", caseTemplate)));
                     triggers.Add(caseTrigger);
                 }
-                switchStyle.Add(triggers);
+                if (triggers.HasElements) switchStyle.Add(triggers);
                 host.AddFirst(new XElement(Wpf + "ContentControl.Style", switchStyle));
                 load.Directive.Remove();
                 continue;
@@ -291,7 +332,7 @@ internal sealed class WpfNativeDeferredLoad
     private void ReportGuard(XAttribute directive)
     {
         var name = directive.Name.LocalName == "When" ? "tx:If When" : "tx:" + directive.Name.LocalName;
-        Report(directive, name + " requires a direct tx:Bind to one public Boolean property on a typed, notifying DataContext.");
+        Report(directive, name + " requires a direct tx:Bind to one public Boolean property or a Boolean {= ...} expression on a typed, notifying DataContext.");
     }
 
     private void Report(XObject location, string message)
@@ -312,5 +353,5 @@ internal sealed class WpfNativeDeferredLoad
     }
 
     private sealed record Load(XAttribute Directive, XElement? Template, XElement? ElseContainer = null,
-        List<WpfNativeControlFlow.SwitchCase>? SwitchCases = null);
+        List<WpfNativeControlFlow.SwitchCase>? SwitchCases = null, bool Exhaustive = false);
 }

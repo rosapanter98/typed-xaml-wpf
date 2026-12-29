@@ -123,7 +123,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             columns.Add(new XElement(wpf + (check ? "DataGridCheckBoxColumn" : "DataGridTextColumn"),
                 new XAttribute("Header", name), new XAttribute("SortMemberPath", name),
                 new XAttribute("IsReadOnly", "True"), nullableBool ? new XAttribute("IsThreeState", "True") : null, target,
-                check ? null : TextDisplay.CreateElementStyle()));
+                ColumnAlignment.Display(check)));
             RegisterColumn(list, expression, target, bindings);
         }
         (columnLists ??= new()).Add((matches[0], columns, auto is null));

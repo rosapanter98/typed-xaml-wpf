@@ -1,0 +1,17 @@
+<UserControl x:Class="ControlsSmoke.GridPasteProbe" DataType="PasteModel"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+             Background="White" FontFamily="Segoe UI" FontSize="14">
+    <Grid Rows="*,Auto" Margin="12">
+        <DataGrid x:Name="Inventory" ItemsSource="{Bind Rows, Mode=OneTime}" Language="de-DE"
+                  ui:GridPaste.Handler="{Bind Handler, Mode=OneTime}"
+                  EnableRowVirtualization="True" CanUserAddRows="False" ColumnWidth="*">
+            <Column Bind="Label" Editable="True" Width="2*" />
+            <Column Bind="Cost" Editable="True" Format="N2" />
+            <Column Bind="Count" Editable="True" />
+            <Column Bind="Ready" Editable="True" />
+            <Column Bind="Status" Editable="True" />
+        </DataGrid>
+        <TextBlock x:Name="Message" Row="1" Margin="0,8,0,0" Height="22" Foreground="#9B232D"
+                   Text="{Binding ElementName=Inventory, Path=(ui:GridPaste.Error).Description}"/>
+    </Grid>
+</UserControl>

@@ -4,6 +4,17 @@ Visual Studio editor support for [TypedXaml.Wpf](https://rosapanter98.github.io/
 
 ![Typed XAML for WPF in Visual Studio](https://rosapanter98.github.io/typed-xaml-wpf/vsix-showcase.jpg)
 
+## What's new in 3.8.0
+
+With the 3.8 compiler, **Type this view…** can show the constructor
+assignment that establishes the model. If the evidence is inconclusive,
+select a type to preview the conversions. Review the proposed scope and
+confirm the runtime type before applying a single undoable edit.
+
+Use `Exhaustive="True"` on an enum `tx:Switch` to warn about missing values
+and preview new cases. IntelliSense also understands filter headers and
+reactive Boolean conditions on `tx:If` and `tx:Load`.
+
 ## What's new in 3.7.0
 
 With the 3.7 compiler, put the caret on the root `x:Class`, press `Ctrl+.`

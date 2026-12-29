@@ -130,7 +130,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var syntaxCompletion = typedSyntax && s.Compilation.Language == LanguageNames.CSharp &&
                 caret >= 0 && caret <= s.Input.Text.Length &&
                 s.Input.SourceItemGroup is "Page" or "ApplicationDefinition"
-                ? WpfTypedXamlSyntaxCompletion.TryComplete(s.Input, s.Compilation, s.Options, s.Dictionary, caret, token)
+                ? WpfTypedXamlSyntaxCompletion.TryComplete(s.Input, s.Compilation, s.Options, s.Dictionary, caret, token,
+                    XamlBindingQuickFixProvider.SupportsEditor38(project))
                 : null;
             var isSyntax = syntaxCompletion is not null;
             var current = syntaxCompletion ?? (attributeName || caret < 0 ? null :
@@ -142,6 +143,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 caret, token, implicitProperties, attributeName, implicitExtensions,
                 supportsGrid35: XamlFormProperties.SupportsGrid35(project), supportsEditor36: editor36,
                 supportsGrid37: XamlFormProperties.SupportsGrid37(project),
+                supportsGrid38: XamlFormProperties.SupportsGrid38(project),
+                supportsEditor38: XamlBindingQuickFixProvider.SupportsEditor38(project),
                 supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project));
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.

@@ -10,7 +10,7 @@ using System.Windows.Media;
 
 namespace TypedXaml.Wpf.Controls;
 
-/// <summary>Tracks the editable fields of a draft. Replace Edit or call AcceptChanges after persistence succeeds.</summary>
+/// <summary>Tracks editable fields and validates the draft before a command or an awaited save.</summary>
 [ContentProperty(nameof(Children))]
 public sealed partial class Form : FrameworkElement
 {
@@ -33,8 +33,9 @@ public sealed partial class Form : FrameworkElement
 
     public Form()
     {
-        SubmitCommand = new FormCommand(() => Edit != null && !IsValidating && SaveCommand?.CanExecute(null) == true, Submit);
-        DiscardCommand = new FormCommand(() => IsDirty, () => TryDiscard());
+        SubmitCommand = new FormCommand(() => Edit != null && !IsSaving && !IsValidating &&
+            (SaveCommand?.CanExecute(null) ?? SaveHandler != null), Submit);
+        DiscardCommand = new FormCommand(() => IsDirty && !IsSaving, () => TryDiscard());
         InitializeValidation();
         InitializeNavigation();
         content.SetValue(ScopeProperty, this);
@@ -63,7 +64,9 @@ public sealed partial class Form : FrameworkElement
         resetting = true;
         try
         {
-            // Rejected text belongs to the previous draft.
+            // Rejected text belongs to the previous draft, even when a nested owner is shared.
+            foreach (var field in Fields.ToArray())
+                if (field.Editor is IPendingInputEditor pending) pending.DiscardInput();
             foreach (var editor in CustomEditors.ToArray()) editor.DiscardInput();
             content.DataContext = current;
             GenerateFields();
@@ -164,11 +167,20 @@ public sealed partial class Form : FrameworkElement
         internal object Owner => owner;
         internal PropertyInfo Property => property;
         private object? baseline = property.GetValue(owner);
-        internal bool Changed => !Equals(property.GetValue(owner), baseline);
-        internal void Accept() => baseline = property.GetValue(owner);
+        internal object? Value => property.GetValue(owner);
+        internal bool Changed => !Equals(Value, baseline);
+        internal void Accept() => baseline = Value;
         internal void Restore()
         {
-            if (Changed) property.SetValue(owner, baseline, BindingFlags.DoNotWrapExceptions, null, null, null);
+            if (!Changed) return;
+            // WPF listens to property descriptors on ordinary CLR models. Let other bound
+            // editors (including template children) see the restored value in that case.
+            if (owner is not INotifyPropertyChanged &&
+                TypeDescriptor.GetProperties(owner)[property.Name] is { IsReadOnly: false } descriptor &&
+                descriptor.PropertyType == property.PropertyType)
+                descriptor.SetValue(owner, baseline);
+            else
+                property.SetValue(owner, baseline, BindingFlags.DoNotWrapExceptions, null, null, null);
         }
     }
 
@@ -277,14 +289,7 @@ public sealed partial class Form : FrameworkElement
         try
         {
             failure = RestoreFields();
-            foreach (var field in Fields.ToArray())
-            {
-                field.EditBinding?.UpdateTarget();
-                if (field is { EditorTemplate: not null, Editor: { } custom })
-                    foreach (var error in TemplateErrors(custom).ToArray())
-                        if (error.BindingInError is BindingExpressionBase binding) binding.UpdateTarget();
-                if (field.Editor is IPendingInputEditor pending) pending.DiscardInput();
-            }
+            foreach (var field in Fields.ToArray()) ResetEditor(field);
             foreach (var editor in CustomEditors.ToArray()) editor.DiscardInput();
         }
         finally
@@ -295,11 +300,21 @@ public sealed partial class Form : FrameworkElement
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
+    private static void ResetEditor(Field field)
+    {
+        field.EditBinding?.UpdateTarget();
+        if (field is { EditorTemplate: not null, Editor: { } custom })
+            foreach (var error in TemplateErrors(custom).ToArray())
+                if (error.BindingInError is BindingExpressionBase binding) binding.UpdateTarget();
+        if (field.Editor is IPendingInputEditor pending) pending.DiscardInput();
+    }
+
     public bool TryDiscard() => TryDiscard(null);
 
     private bool TryDiscard(Func<bool>? stillCurrent)
     {
         VerifyAccess();
+        if (IsSaving) return false;
         if (!IsDirty) return true;
         if (ConfirmDiscard && !ConfirmDiscardChanges()) return false;
         if (stillCurrent != null && !stillCurrent()) return false;
@@ -307,25 +322,60 @@ public sealed partial class Form : FrameworkElement
         return !IsDirty;
     }
 
-    /// <summary>Returns true if validation passed and SaveCommand was invoked. Persistence is owned by the command.</summary>
-    public async Task<bool> TrySaveAsync(CancellationToken cancellationToken = default)
+    /// <summary>With SaveHandler, await persistence. With SaveCommand alone, true means the command was dispatched.</summary>
+    public Task<bool> TrySaveAsync(CancellationToken cancellationToken = default)
+        => TrySaveAsync(cancellationToken, null);
+
+    private async Task<bool> TrySaveAsync(CancellationToken cancellationToken, Func<bool>? stillCurrent)
     {
         VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
-        if (IsValidating || Edit is not { } draft || SaveCommand is not { } command) return false;
+        var command = SaveCommand;
+        var handler = SaveHandler;
+        var context = DataContext;
+        if (IsSaving || IsValidating || (switching && stillCurrent == null) || Edit is not { } draft ||
+            command == null && handler == null) return false;
+        FlushFocusedBinding();
+        if (!ReferenceEquals(draft, Edit)) return false;
         foreach (var pending in Fields.Select(field => field.Editor).OfType<IPendingInputEditor>().Concat(CustomEditors).ToArray())
         {
             pending.CommitInput();
             if (!ReferenceEquals(draft, Edit)) return false;
         }
+        // A standalone editor may already have lost focus to Save. Its rejected text
+        // has no Field to report the failed conversion and the draft still holds the old value.
+        foreach (var error in TemplateErrors(content))
+            if (error.BindingInError is BindingExpressionBase { IsDirty: true, Target: FrameworkElement target } &&
+                Owner(target) == this)
+            {
+                FocusEditor(target);
+                return false;
+            }
+
+        // Plain CLR drafts can change without notifying us while validation or a write awaits.
+        var values = handler == null ? null : fields.Values.OfType<Snapshot>()
+            .Where(snapshot => snapshot.Owner is not INotifyPropertyChanged).Distinct()
+            .Select(snapshot => (snapshot, snapshot.Value)).ToArray();
+        bool SameDraft()
+        {
+            if (!ReferenceEquals(draft, Edit) || !ReferenceEquals(context, DataContext)) return false;
+            if (values == null || values.All(pair => Equals(pair.snapshot.Value, pair.Value))) return true;
+            // This is the only notification for an edit made directly to a plain CLR property.
+            // Protect it from the next row change even if the draft was clean when saving began.
+            Edited();
+            return false;
+        }
+
         if (!await ValidateAsync(cancellationToken))
         {
-            if (ReferenceEquals(draft, Edit) && HasErrors) FocusFirstError();
+            if (SameDraft() && HasErrors) FocusFirstError();
             return false;
         }
         cancellationToken.ThrowIfCancellationRequested();
-        if (!ReferenceEquals(draft, Edit) || SaveCommand != command || !command.CanExecute(null)) return false;
-        command.Execute(null);
+        if (!ReferenceEquals(draft, Edit) || SaveCommand != command || SaveHandler != handler ||
+            command?.CanExecute(null) == false || stillCurrent?.Invoke() == false) return false;
+        if (handler != null) return SameDraft() && await PersistAsync(draft, handler, SameDraft, cancellationToken);
+        command!.Execute(null);
         return true;
     }
 

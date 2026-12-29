@@ -1,0 +1,25 @@
+<UserControl x:Class="ProfileProbe.ProbeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:ProfileProbe"
+             xmlns:tx="urn:typed-xaml"
+             x:DataType="local:Model" Language="en-US">
+    <UserControl.Resources>
+        <DataTemplate x:Key="RowTemplate" DataType="{x:Type local:Row}">
+            <TextBlock Text="{tx:Bind Quantity}" />
+        </DataTemplate>
+    </UserControl.Resources>
+    <StackPanel>
+        <TextBlock x:Name="Title" Text="{tx:Bind Name}" />
+        <TextBlock x:Name="Detail" Text="{tx:Bind Child.Name}" />
+        <TextBlock Text="{tx:Bind Child.Price}" />
+        <TextBlock x:Name="Total" Text="{= Quantity * Price / Divisor}" />
+        <TextBox x:Name="Editor" Text="{tx:Bind Notes, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock x:Name="Echo" Text="{tx:Bind Text, ElementName=Editor}" />
+        <TextBlock DataContext="{tx:Bind Child}" />
+        <DataGrid x:Name="RowsGrid" ItemsSource="{tx:Bind Rows}" Height="100" CanUserAddRows="False">
+            <Column Bind="Name" />
+            <Column Bind="{= Price * Quantity}" Format="N2" />
+        </DataGrid>
+    </StackPanel>
+</UserControl>

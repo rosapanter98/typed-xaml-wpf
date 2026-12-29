@@ -93,6 +93,13 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
+## What's new in 3.8.0
+
+- [Filter grid headers](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md#filter-from-the-column-headers) and update summaries when individual rows change.
+- [Save a draft before switching rows](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md#save-before-switching) and [paste a block of cells](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridPaste.md) with the optional Controls package.
+- Use [Boolean expressions and enum coverage](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/ControlFlow.md) with conditional content.
+- [Compare migration reports in CI](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md) and [measure binding updates](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md) in a Debug build.
+
 ## What's new in 3.7.0
 
 - [Filter and total a grid](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md). Search `Customer.Name` or the label of a bound lookup. Total a calculated column with `<Column Bind="{= Quantity * DailyRate}" Format="N2" Summary="Sum" />`.

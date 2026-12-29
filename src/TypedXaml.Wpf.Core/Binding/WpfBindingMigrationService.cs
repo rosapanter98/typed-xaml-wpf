@@ -820,6 +820,7 @@ public sealed class WpfBindingMigrationQuickFix
     internal string? SuggestedTemplate { get; init; }
     internal string? SuggestedPart { get; init; }
     internal string? AddedPart { get; init; }
+    internal WpfEnumSwitchCases? EnumCases { get; init; }
     internal string? CompactSpelling { get; init; }
 
     /// <summary>Whether applying this action includes a declaration of the Typed XAML namespace.</summary>

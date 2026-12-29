@@ -384,6 +384,7 @@ jobs:
           & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk $buildSdk -LibraryPackage $candidate.PackagePath -PackageVersion $candidate.PackageVersion
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true -or $result.MigratedAppRan -ne $true -or $result.EjectedAppRan -ne $true -or
+              $result.BindingBaseline -ne $true -or
               ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.5.0' -and $result.GridRulesExampleBuilt -ne $true) -or
               $result.ConsumerSdk -cne $buildSdk -or $result.PackageVersion -cne $candidate.PackageVersion -or
               $result.LibraryPackageSHA256 -cne $env:VERIFIED_SHA256 -or
@@ -666,6 +667,14 @@ jobs:
           }
           exit 0
 
+      - name: Verify Debug profiling and saved expression edits
+        shell: pwsh
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP "wxsg-profile-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeBindingProfiler.ps1 -VerificationRoot $env:VERIFIED_ROOT -OutputRoot $profile
+          $expressions = Join-Path $env:RUNNER_TEMP "wxsg-expr-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeExpressionHotReload.ps1 -VerificationRoot $env:VERIFIED_ROOT -OutputRoot $expressions
+
   verify-desktop:
     needs: verify
     runs-on: windows-latest
@@ -769,6 +778,7 @@ jobs:
           if ($candidate -gt [version]'3.3.0') { $baselines += '3.3.0' }
           if ($candidate -gt [version]'3.5.0') { $baselines += '3.5.0' }
           if ($candidate -gt [version]'3.6.0') { $baselines += '3.6.0' }
+          if ($candidate -gt [version]'3.7.0') { $baselines += '3.7.0' }
           foreach ($baseline in $baselines) {
               $output = "$env:VERIFIED_ROOT-upgrade-$baseline"
               & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $env:VERIFIED_ROOT -Baseline $baseline -OutputRoot $output

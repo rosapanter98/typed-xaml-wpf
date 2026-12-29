@@ -39,7 +39,8 @@ internal sealed partial class WpfNativeControlFlow
 
     internal sealed record Conditional(XAttribute Guard, int Line, int Column, XElement? ElseContainer = null);
     internal sealed record SwitchCase(string Value, XElement Container, XAttribute IsAttribute);
-    internal sealed record SwitchPlan(XAttribute Selector, int Line, int Column, List<SwitchCase> Cases, XElement? DefaultContainer);
+    internal sealed record SwitchPlan(XAttribute Selector, int Line, int Column, List<SwitchCase> Cases,
+        XElement? DefaultContainer, bool Exhaustive);
 
     internal bool InheritsSource(XamlObjectNode node) => inheritedTemplates.Contains((node.Line, node.Column));
 
@@ -219,6 +220,10 @@ internal sealed partial class WpfNativeControlFlow
             }
             if (isSwitch)
             {
+                var exhaustive = false;
+                var check = element.Attribute("Exhaustive");
+                if (check is not null && !bool.TryParse(check.Value, out exhaustive))
+                    return Fail("tx:Switch Exhaustive must be True or False.");
                 if (!node.PropertyElements.IsEmpty || element.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
                     return Fail("tx:Switch accepts only tx:Case and optional tx:Default children.");
                 if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
@@ -276,12 +281,13 @@ internal sealed partial class WpfNativeControlFlow
                         return Fail("tx:Switch accepts only tx:Case and optional tx:Default children.");
                     }
                 }
-                if (caseList.Count == 0)
+                if (caseList.Count == 0 && !exhaustive)
                     return Fail("tx:Switch requires at least one tx:Case branch.");
 
+                check?.Remove();
                 element.Name = Wpf + "ContentControl";
                 inheritedTemplates.Add((line, column));
-                element.AddAnnotation(new SwitchPlan(source, node.Line, node.Column, caseList, defaultContainer));
+                element.AddAnnotation(new SwitchPlan(source, node.Line, node.Column, caseList, defaultContainer, exhaustive));
                 switches.Add((element, templateElements));
                 var switchHostNode = node with
                 {
@@ -290,6 +296,7 @@ internal sealed partial class WpfNativeControlFlow
                     ChildObjects = ImmutableArray<XamlObjectNode>.Empty,
                     PropertyAssignments = node.PropertyAssignments
                         .Where(p => p.Line != line || p.Column != column)
+                        .Where(p => check is null || p.PropertyName != "Exhaustive" || p.XmlNamespace.Length != 0)
                         .ToImmutableArray(),
                     PropertyElements = ImmutableArray.Create(new XamlPropertyElement("ContentControl.Template",
                         WpfXmlNamespaces.Presentation, templateNodes.ToImmutable(), line, column))

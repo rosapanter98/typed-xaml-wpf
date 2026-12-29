@@ -229,7 +229,9 @@ public sealed partial class Field : Control
                 Form.Owner(this)?.Edited();
             return;
         }
-        if (Editor is { } editor)
+        if (Editor is IPendingInputEditor)
+            RefreshPendingError();
+        else if (Editor is { } editor)
             ErrorMessage = Validation.GetErrors(editor).FirstOrDefault()?.ErrorContent?.ToString();
         if (EditBinding?.IsDirty == true) Form.Owner(this)?.Edited();
     }

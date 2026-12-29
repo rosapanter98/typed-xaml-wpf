@@ -6,6 +6,28 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <summary>Describes the row type and read-only column list to the XAML editor.</summary>
 public static class DataGrid
 {
+    /// <summary>Identifies grids that show filter editors on eligible compact columns.</summary>
+    public static readonly DependencyProperty FilterHeadersProperty =
+        DependencyProperty.RegisterAttached("FilterHeaders", typeof(bool), typeof(DataGrid));
+
+    /// <summary>Gets whether this grid requests filter headers.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static bool GetFilterHeaders(WpfDataGrid grid) => (bool)grid.GetValue(FilterHeadersProperty);
+
+    /// <summary>Stores the filter header option for the editor.</summary>
+    public static void SetFilterHeaders(WpfDataGrid grid, bool value) => grid.SetValue(FilterHeadersProperty, value);
+
+    /// <summary>Identifies grids that apply multiple filter changes in one dispatcher turn.</summary>
+    public static readonly DependencyProperty DeferFilterRefreshProperty =
+        DependencyProperty.RegisterAttached("DeferFilterRefresh", typeof(bool), typeof(DataGrid));
+
+    /// <summary>Gets whether the grid requests deferred filtering.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static bool GetDeferFilterRefresh(WpfDataGrid grid) => (bool)grid.GetValue(DeferFilterRefreshProperty);
+
+    /// <summary>Stores the refresh option for the editor.</summary>
+    public static void SetDeferFilterRefresh(WpfDataGrid grid, bool value) => grid.SetValue(DeferFilterRefreshProperty, value);
+
     /// <summary>Identifies grids that expose validation messages on generated cell editors.</summary>
     public static readonly DependencyProperty ShowValidationProperty =
         DependencyProperty.RegisterAttached("ShowValidation", typeof(bool), typeof(DataGrid));

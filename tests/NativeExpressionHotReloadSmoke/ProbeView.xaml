@@ -1,0 +1,12 @@
+<UserControl x:Class="ExpressionProbe.ProbeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:ExpressionProbe"
+             xmlns:tx="urn:typed-xaml"
+             x:DataType="local:Model" Language="en-US">
+    <StackPanel>
+        <TextBlock x:Name="Label" Text='{tx:Expression Caption + "!"}' />
+        <TextBlock x:Name="Amount" Text="{= Quantity * Price}" />
+        <TextBlock x:Name="Unchanged" Text="{tx:Bind Caption}" />
+    </StackPanel>
+</UserControl>

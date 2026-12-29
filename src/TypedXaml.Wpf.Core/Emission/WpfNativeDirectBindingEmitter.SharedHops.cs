@@ -96,10 +96,13 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("    if (args != null) route = _queue").Append(first).AppendLine(".Match(args.PropertyName);");
             sb.Append(indent).Append("    bool all = route == ").Append(observation).AppendLine(".BindingQueue.All;");
             foreach (var hop in group.OrderBy(h => h.Entry.TargetPropertyName == "ItemsSource" ? 0 : 1))
+            {
                 sb.Append(indent).Append("    if (ReferenceEquals(registration, session.").Append(hop.FieldName)
                     .Append(") && (all || route == ").Append(Array.FindIndex(names,
                         name => string.Equals(name, hop.NextProperty, StringComparison.OrdinalIgnoreCase)))
-                    .Append(")) session.Update_").Append(hop.EntryIndex).AppendLine("();");
+                    .Append(")) ");
+                EmitNotification(sb, hop.Entry, hop.EntryIndex);
+            }
             sb.Append(indent).AppendLine("}");
         }
         return setters;

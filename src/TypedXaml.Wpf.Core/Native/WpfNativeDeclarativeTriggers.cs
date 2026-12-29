@@ -9,7 +9,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using TypedXaml.Wpf.Build.Tasks;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.MiniLanguageParsing.Bindings;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Framework;
 
@@ -92,7 +91,7 @@ internal sealed class WpfNativeDeclarativeTriggers
             Report(context, when, "tx:Trigger requires a resolvable DataContext type on its owning Style or template.");
             return null;
         }
-        if (!TryReadCode(when.Value, out var code))
+        if (!WpfExpressionBinding.TryReadCondition(when.Value, out var code))
         {
             Report(context, when, "tx:Trigger When requires a C# condition or the {= ...} shorthand.");
             return null;
@@ -133,19 +132,6 @@ internal sealed class WpfNativeDeclarativeTriggers
             element.Name = Wpf + "DataTrigger";
             element.Add(binding, new XAttribute("Value", "True"));
         }
-    }
-
-    private static bool TryReadCode(string value, out string code)
-    {
-        code = value.Trim();
-        if (code.StartsWith("{", StringComparison.Ordinal))
-        {
-            if (!MarkupExpressionEnvelopeSemantics.TryExtractInnerContent(code, out var inner) ||
-                !inner.StartsWith("=", StringComparison.Ordinal))
-                return false;
-            code = inner.Substring(1).Trim();
-        }
-        return code.Length != 0;
     }
 
     private static void Report(BindingContext context, XObject source, string message)

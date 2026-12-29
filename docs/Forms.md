@@ -49,7 +49,7 @@ Declare `xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.C
 
 For a quick editor, replace the section and its fields with `AutoGenerate="True"` on the form. This uses [PropertyGrid](InputControls.md) and its supported properties. For custom buttons, bind to the form's `SubmitCommand` and `DiscardCommand` by element name.
 
-- **Save** or **Ctrl+S** commits text that is still being typed, checks errors, awaits the validator and invokes the enabled save command. `TrySaveAsync()` returns whether it dispatched the command. After persistence succeeds, replace `Edit` or call `AcceptChanges()`. Keep editing disabled while writing.
+- **Save** or **Ctrl+S** commits text that is still being typed, checks errors and awaits the validator. With `SaveCommand` alone, `TrySaveAsync()` returns whether it dispatched the command. Keep editing disabled while writing. After persistence succeeds, replace `Edit` or call `AcceptChanges()`. Use [an awaited save](#save-before-switching) when the form needs to know whether the write succeeded.
 - `FocusFirstError()` and the validation summary open the tab that holds the editor. For a form named `Editor`, use `<Button Content="Review errors" FocusFirstError="Editor" />` to call the same method from XAML.
 - **Cancel** or **Escape** requests discard. `TryDiscard()` returns false if the user declines. `Cancel()` restores the tracked field values directly. A child editor can consume Escape first.
 - **Enter** advances from a single-line text box when `EnterMovesNext` is enabled. Multiline editors keep their normal behavior.
@@ -62,7 +62,7 @@ Removing a Field from the form also stops tracking it. Its earlier edits no long
 
 ## Protect a draft when switching rows
 
-In 3.7, use `ui:Form.GuardSelection` when a read-only grid selects a record for a separate editor. The view model creates the next draft when its `Selection` setter runs.
+Use `ui:Form.GuardSelection` when a read-only grid selects a record for a separate editor. The view model creates the next draft when its `Selection` setter runs.
 
 ```xml
 <Grid Rows="*,Auto">
@@ -88,7 +88,7 @@ Use single, full-row selection and disable current-item synchronization.
 The compiler reports `TX0218` for incompatible literal settings. If you
 supply them through a style or a dynamic binding, use the same settings.
 
-With a clean draft the selection changes immediately. With edits, **Keep editing** restores the selected row and preserves pending text, including invalid input. **Discard** reverts the draft and publishes the new selection once. An edited draft stays in place if `ConfirmDiscard` is off. The guard never saves. Disable the form during a write to prevent another selection from interrupting it.
+With a clean draft the selection changes immediately. With edits, **Keep editing** restores the selected row and preserves pending text, including invalid input. **Discard** reverts the draft and publishes the new selection once. An edited draft stays in place if `ConfirmDiscard` is off. A form with only `SaveCommand` keeps these two choices. Disable it during a write to prevent another selection from interrupting it.
 
 If a row can become unavailable, use a proposed-value `ValidationRule` on
 `SelectedItem`. The guard checks those rules before the prompt and again
@@ -101,6 +101,27 @@ grid restores the source selection. It cannot recover the discarded edits.
 
 Changes initiated by the view model still belong to the application. Check `TryDiscard()` before replacing the draft or removing the selected record. [Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml) disables search while editing so filtering cannot hide the active row. For an editable or multi-select grid, keep your own selection handler and restore the selection on refusal.
 
+### Save before switching
+
+In 3.8, assign `SaveHandler` to offer **Save**, **Discard** and **Keep editing**. The same handler runs for **Ctrl+S**, the form's Save button and `TrySaveAsync()`. If you also set `SaveCommand`, the form checks its `CanExecute` and calls only the handler. This keeps the application's existing enablement rules without writing twice.
+
+```csharp
+LoanForm.SaveHandler = async (value, token) =>
+{
+    var draft = (CheckoutDraft)value;
+    if (!await repository.TrySaveAsync(draft, token))
+        return FormSaveResult.Failed("Someone else changed this loan. Reload it and try again.");
+
+    return FormSaveResult.Saved();
+};
+```
+
+Return `Saved()` only after persistence succeeds. The form accepts the current values as its new baseline. Validation failure, a failed write, an exception or a superseded edit prevents the pending switch. A failure message appears in the validation summary. While `IsSaving` is true the form disables its editors and ignores further selection requests. Honor the cancellation token when the form unloads or the caller cancels.
+
+If the save reloads the rows, add `ui:Form.SelectionKeyPath="Id"` to the guarded grid. Use a readable property path with a stable, unique string or value-type key. Without a key, the destination must still be the same row object. A missing or ambiguous destination after a successful save leaves the refreshed selection in place. If the write also replaces `Edit`, return `FormSaveResult.Saved(newDraft)` with that exact clean draft. See [Checkout's save handler](../samples/EquipmentCheckout/CheckoutViewModel.cs).
+
+For a custom decision, set `LoanForm.SelectionPrompt` to a function that returns `FormSelectionChoice.Save`, `Discard` or `KeepEditing`. An existing `DiscardPrompt` keeps the original two choices unless you supply `SelectionPrompt` too. Closing the window and the Cancel button still use the discard prompt.
+
 ### Review changed fields
 
 `ui:ChangeSummary` lists the labels of changed fields, including editors with pending input. A repeated field appears once. If you entered invalid text in one of its editors, the link takes you to that editor. A blank label stays blank on the form. The link and validation message use the field name. Activate a link with the keyboard or mouse to return to its editor, including one in another tab. The summary hides when the form is clean. It displays no old or new field values.
@@ -108,8 +129,11 @@ Changes initiated by the view model still belong to the application. Check `TryD
 Inside a form the summary finds its owner automatically. To put it in a footer, set `Target` explicitly.
 
 ```xml
-<ui:ChangeSummary Target="{Binding ElementName=LoanForm}" Header="Unsaved changes"/>
+<ui:ChangeSummary Target="{Binding ElementName=LoanForm}" Header="Unsaved changes"
+                  AllowRevert="True"/>
 ```
+
+In 3.8, `AllowRevert="True"` adds a **Revert** button beside each link. It restores just that property's last accepted value and clears pending input in all editors for the same property, including rejected text. Other edits stay in place. An editor outside a tracked Field can only discard pending input. If the model rejects the old value, the form reports a field error.
 
 ## Validate before saving
 

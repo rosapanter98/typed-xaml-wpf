@@ -13,6 +13,44 @@ namespace TypedXaml.Wpf.Native.Tests;
 
 public sealed class WpfBindingMigrationTests
 {
+    [Theory]
+    [InlineData("PriorityBinding")]
+    [InlineData("MultiBinding")]
+    public void Baseline_identifies_the_actual_target_member_of_each_binding_in_a_collection(string collection)
+    {
+        var fixture = PrepareDisplayMigration($$"""
+            <TextBlock x:Name="Contact">
+              <TextBlock.Text><{{collection}}><Binding Path="Missing"/></{{collection}}></TextBlock.Text>
+              <TextBlock.Tag><{{collection}}><Binding Path="Missing"/></{{collection}}></TextBlock.Tag>
+            </TextBlock>
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(),
+            fixture.Input.Text, fixture.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { "Contact/TextBlock.Text", "Contact/TextBlock.Tag" },
+            findings.Select(finding => finding.TargetMember));
+    }
+
+    [Fact]
+    public void Baseline_distinguishes_different_target_types_with_the_same_simple_name()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel xmlns:first="clr-namespace:First" xmlns:alias="clr-namespace:First" xmlns:second="clr-namespace:Second">
+              <first:Caption Text="{Binding Missing}"/>
+              <alias:Caption><alias:Caption.Text><Binding Path="Missing"/></alias:Caption.Text></alias:Caption>
+              <second:Caption Text="{Binding Missing}"/>
+            </StackPanel>
+            """, extraSource: """
+            namespace First { public sealed class Caption : System.Windows.Controls.TextBox { } }
+            namespace Second { public sealed class Caption : System.Windows.Controls.TextBox { } }
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(),
+            fixture.Input.Text, fixture.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(3, findings.Length);
+        Assert.All(findings, finding => Assert.NotNull(finding.TargetMember));
+        Assert.Equal(findings[0].TargetMember, findings[1].TargetMember);
+        Assert.NotEqual(findings[0].TargetMember, findings[2].TargetMember);
+    }
+
     [Fact]
     public void Stock_bindings_distinguish_valid_paths_from_supported_conversions()
     {

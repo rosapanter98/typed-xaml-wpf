@@ -99,6 +99,18 @@ internal partial class StateOverlay : UserControl
         }
     }
 
+    // The loading property can already be false while its IsEnabled animation is
+    // still applied. Wait only for our outgoing clock, never for a disabled control.
+    private static readonly DependencyProperty DismissalProperty = DependencyProperty.RegisterAttached(
+        "Dismissal", typeof(Task), typeof(StateOverlay));
+
+    internal static async Task WaitForDismissal(UIElement element)
+    {
+        for (DependencyObject? node = element; !element.IsEnabled && node != null; node = VisualTreeHelper.GetParent(node))
+            if (node is Grid && node.GetValue(DismissalProperty) is Task pending)
+                await pending;
+    }
+
     internal void Dismiss(Grid host, bool restoreFocus)
     {
         active = false;
@@ -106,12 +118,22 @@ internal partial class StateOverlay : UserControl
         // Removing an animation is asynchronous. Posting input work before
         // the timing pass can leave the editor disabled when Focus runs.
         var restore = restoreFocus && IsKeyboardFocusWithin && previous is not null && blocked.Count > 0;
-        if (restore) blocked.Values.First().RemoveRequested += OnRemoved;
+        if (blocked.Count > 0 && restoreFocus)
+        {
+            var dismissal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            host.SetValue(DismissalProperty, dismissal.Task);
+            blocked.Values.First().RemoveRequested += (_, _) =>
+            {
+                if (host.GetValue(DismissalProperty) == dismissal.Task) host.ClearValue(DismissalProperty);
+                dismissal.TrySetResult();
+                if (restore) RestoreFocus();
+            };
+        }
         foreach (var clock in blocked.Values) clock.Controller!.Remove();
         blocked.Clear();
         if (!restore) host.Children.Remove(this);
 
-        void OnRemoved(object? sender, EventArgs args)
+        void RestoreFocus()
         {
             Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
             {

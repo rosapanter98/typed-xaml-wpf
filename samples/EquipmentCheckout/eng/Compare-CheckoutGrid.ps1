@@ -4,9 +4,10 @@ param(
     [Parameter(Mandatory)][string]$BeforeDll,
     [Parameter(Mandatory)][string]$AfterDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('compiled','stock','light','native','lookup','enum','live-columns')][string]$Variant = 'compiled',
+    [ValidateSet('compiled','stock','light','native','lookup','enum','live-columns','workflow')][string]$Variant = 'compiled',
     [ValidateRange(1,100)][int]$Pairs = 4,
-    [switch]$IncludeStock
+    [switch]$IncludeStock,
+    [switch]$ValidateOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,12 +20,60 @@ $gridNames = @{ compiled = 'GridStressTyped'; stock = 'GridStressStock'; light =
 $liveColumns = $Variant -eq 'live-columns'
 if ($liveColumns) { $gridNames[$Variant] = 'GridStressLiveColumns' }
 $choiceGrid = $Variant -in 'lookup','enum'
+$workflow = $Variant -eq 'workflow'
+if ($ValidateOnly -and !$workflow) { throw 'Use -ValidateOnly with workflow.' }
 if ($IncludeStock) {
-    if ($Variant -notin 'compiled','light','lookup','enum') { throw 'Use -IncludeStock with compiled, light, lookup or enum.' }
+    if ($Variant -notin 'compiled','light','lookup','enum','workflow') { throw 'Use -IncludeStock with compiled, light, lookup, enum or workflow.' }
     if (!$PSBoundParameters.ContainsKey('Pairs')) { $Pairs = 6 }
     $apps.Stock = $apps.After
     $stockVariant = if ($Variant -eq 'light') { 'native' } else { 'stock' }
 }
+if ($workflow) {
+    $stockVariant = 'workflow-stock'
+    $gridNames[$Variant] = 'GridWorkflow'
+    $gridNames[$stockVariant] = 'GridWorkflowStock'
+    $routes = @{ Before = 'Immediate'; After = 'Deferred'; Stock = 'Wpf' }
+    if ($ValidateOnly -and !$PSBoundParameters.ContainsKey('Pairs')) { $Pairs = 1 }
+}
+
+function Read-WorkflowMeasurement($run, $side, $pair, $out) {
+    if ($run.Route -ne $routes[$side] -or $run.ValidateOnly -ne $ValidateOnly.IsPresent) {
+        throw "Expected $($routes[$side]) in $out. Use a 3.7 baseline and a 3.8 build with Controls."
+    }
+    foreach ($key in 'Warmup','Width','Height','RowHeight') {
+        if ($null -eq $run.$key -or $reference.$key -ne $run.$key) { throw "Inconsistent $key in $out." }
+    }
+    $names = @('FilterApply','FilterReset','Edit')
+    if ($side -ne 'Stock') { $names += 'Replace','ReplaceFiltered' }
+    if ($side -eq 'After') { $names += 'HeaderApply','HeaderReset','Paste','RejectPaste' }
+    foreach ($name in $names) {
+        $op = $run.Operations.$name
+        if (!$op -or $op.Iterations -ne $run.Steps) { throw "Missing or incomplete $name in $out." }
+        if ($name -match '(Filter|Header)(Apply|Reset)') {
+            $expected = if ($side -eq 'Before') { 2 * $run.Steps } else { $run.Steps }
+            if ($op.Resets -ne $expected) { throw "Expected $expected view resets for $name in $out." }
+        }
+        if ($name -like 'Replace*' -and ($op.Resets -or $op.OtherChanges -or $op.Replaces -ne $run.Steps)) {
+            throw "Expected one in-view Replace per iteration for $name in $out."
+        }
+        $time = $op.Timing
+        if ($ValidateOnly) {
+            if ($null -ne $time) { throw "Unexpected timing during validation in $out." }
+        }
+        elseif ($time.Count -ne $run.Steps -or $null -eq $time.MedianMs -or
+                $null -eq $time.P95Ms -or $null -eq $time.UiBytesPerBatch) {
+            throw "Missing measurements for $name in $out."
+        }
+        [pscustomobject]@{
+            Pair = $pair; Build = $side; Route = $run.Route; Operation = $name
+            Rows = $run.Rows; Steps = $run.Steps; Seed = $run.Seed; Warmup = $run.Warmup
+            MedianMs = $time.MedianMs; P95Ms = $time.P95Ms; UiBytesPerBatch = $time.UiBytesPerBatch
+            Resets = $op.Resets; Replaces = $op.Replaces; OtherChanges = $op.OtherChanges
+            PeakRows = $run.PeakRealized; ValidateOnly = $run.ValidateOnly
+        }
+    }
+}
+
 $folder = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
 if ($choiceGrid) {
     $stockVariant = "$Variant-stock"
@@ -34,9 +83,11 @@ if ($choiceGrid) {
     if ($Variant -eq 'enum') { $routes.After = 'Inferred' }
 }
 $previous = $env:CHECKOUT_GRID_VARIANT
+$previousValidation = $env:CHECKOUT_GRID_VALIDATE_ONLY
 $reference = $null
 $referenceBurst = $null
 try {
+    if ($workflow) { $env:CHECKOUT_GRID_VALIDATE_ONLY = if ($ValidateOnly) { '1' } else { '0' } }
     for ($pair = 1; $pair -le $Pairs; $pair++) {
         $order = if ($pair % 2) { 'Before','After' } else { 'After','Before' }
         if ($IncludeStock) {
@@ -55,6 +106,10 @@ try {
             if ($run.Grid -ne $gridNames[$env:CHECKOUT_GRID_VARIANT]) { throw "Unexpected grid $($run.Grid) in $out." }
             foreach ($key in 'Rows','Steps','Seed') {
                 if ($null -eq $run.$key -or $reference.$key -ne $run.$key) { throw "Inconsistent $key in $out." }
+            }
+            if ($workflow) {
+                Read-WorkflowMeasurement $run $side $pair $out
+                continue
             }
             $measurements = [ordered]@{
                 Pair = $pair
@@ -188,4 +243,5 @@ try {
 }
 finally {
     $env:CHECKOUT_GRID_VARIANT = $previous
+    if ($workflow) { $env:CHECKOUT_GRID_VALIDATE_ONLY = $previousValidation }
 }

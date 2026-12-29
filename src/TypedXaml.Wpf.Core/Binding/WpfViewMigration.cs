@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.Text;
 using TypedXaml.Wpf.Core.Framework;
 using TypedXaml.Wpf.Core.Native;
 using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
 
 namespace TypedXaml.Wpf.Core.Binding;
 
@@ -13,12 +14,13 @@ internal sealed class WpfViewMigration
 {
     internal sealed record Unchanged(int Line, int Column, string Path, string Reason, bool PossibleError);
 
-    private WpfViewMigration(INamedTypeSymbol model, bool addsScope, WpfBindingMigrationQuickFix fix,
+    private WpfViewMigration(INamedTypeSymbol model, bool addsScope, string evidence, WpfBindingMigrationQuickFix fix,
         ImmutableArray<Unchanged> kept)
     {
         Model = model.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
         Assembly = model.ContainingAssembly.Identity.Name;
         AddsScope = addsScope;
+        Evidence = evidence;
         Fix = fix;
         Kept = kept;
     }
@@ -26,19 +28,43 @@ internal sealed class WpfViewMigration
     internal string Model { get; }
     internal string Assembly { get; }
     internal bool AddsScope { get; }
+    internal string Evidence { get; }
     internal WpfBindingMigrationQuickFix Fix { get; }
     internal ImmutableArray<Unchanged> Kept { get; }
     internal int Changes => Fix.Edits.Count(edit => edit.OldText.Length != 0);
 
     internal bool AgreesWith(WpfViewMigration other) =>
-        Model == other.Model && Assembly == other.Assembly && AddsScope == other.AddsScope &&
+        Model == other.Model && Assembly == other.Assembly && AddsScope == other.AddsScope && Evidence == other.Evidence &&
         Fix.SourceSnapshot == other.Fix.SourceSnapshot && Fix.Edits.SequenceEqual(other.Fix.Edits) &&
         Kept.SequenceEqual(other.Kept);
 
+    private static bool HasRootBinding(WpfBindingMigrationEdits xml, CancellationToken token)
+    {
+        var parser = new MarkupExpressionParser();
+        foreach (var attribute in xml.Root.DescendantsAndSelf().Attributes())
+        {
+            token.ThrowIfCancellationRequested();
+            if (attribute.IsNamespaceDeclaration || !WpfMarkupExtensionSemantics.IsMarkupAttribute(attribute.Value) ||
+                !parser.TryParseMarkupExtension(attribute.Value, out var markup) ||
+                !(markup.Name == "Binding" || markup.Name.EndsWith(":Binding", StringComparison.Ordinal)) ||
+                markup.NamedArguments.Keys.Any(name => name is "ElementName" or "Source" or "RelativeSource" or "XPath")) continue;
+            var (line, column) = WpfBindingMigrationEdits.Position(attribute);
+            if (xml.InRootScope(line, column)) return true;
+        }
+        return false;
+    }
+
     internal static WpfViewMigration? Create(XamlFileInput input, Compilation compilation, TextSpan selection,
         GeneratorOptions options, bool implicitProperties, bool implicitExtensions, CancellationToken token,
-        bool directBindings = false, bool directTwoWay = false)
+        bool directBindings = false, bool directTwoWay = false) =>
+        Analyze(input, compilation, selection, options, implicitProperties, implicitExtensions, token,
+            directBindings, directTwoWay, discoverModel: false, selectedModel: null, out _);
+
+    internal static WpfViewMigration? Analyze(XamlFileInput input, Compilation compilation, TextSpan selection,
+        GeneratorOptions options, bool implicitProperties, bool implicitExtensions, CancellationToken token,
+        bool directBindings, bool directTwoWay, bool discoverModel, string? selectedModel, out bool needsChoice)
     {
+        needsChoice = false;
         token.ThrowIfCancellationRequested();
         if (input.SourceItemGroup != "Page" || compilation.Language != LanguageNames.CSharp ||
             input.Text.IndexOf("Binding", StringComparison.Ordinal) < 0) return null;
@@ -52,15 +78,39 @@ internal sealed class WpfViewMigration
 
         var edits = ImmutableArray.CreateBuilder<WpfBindingMigrationEdit>();
         var addsScope = document.RootObject.DataType is null;
+        if (selectedModel is not null && (!addsScope || !discoverModel)) return null;
+        var evidence = "Declared on the root element.";
+        WpfViewModelSource? constructor = null;
+        WpfViewModelSource? proposedModel = null;
         if (addsScope)
         {
-            if (xml.Root.Attribute(XName.Get("DataContext", WpfXmlNamespaces.BlendDesign)) is not { } design ||
-                WpfBindingPathValidator.ReadDesignType(design) is not { Length: > 0 } proposed ||
-                !xml.AddRootScope(edits, design, proposed)) return null;
-
-            // Reclassify under the proposed runtime contract, keeping the original
-            // UTF-16 coordinates. In particular, a design hint alone cannot type an editor.
-            document = document with { RootObject = document.RootObject with { DataType = proposed } };
+            var design = xml.Root.Attribute(XName.Get("DataContext", WpfXmlNamespaces.BlendDesign));
+            if (discoverModel && selectedModel is null)
+            {
+                // The chooser must never override a declared contract or target a
+                // document containing only nested bindings or literal text.
+                needsChoice = HasRootBinding(xml, token);
+                if (!needsChoice) return null;
+                constructor = WpfViewModelSource.FromConstructor(compilation, document.ClassFullName!, token, out var uncertain);
+                if (uncertain || xml.Root.Attributes().Any(a => !a.IsNamespaceDeclaration &&
+                        (a.Name == "DataContext" || a.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal))) ||
+                    xml.Root.Elements().Any(e => e.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal))) return null;
+            }
+            if (selectedModel is not null || design is null)
+            {
+                proposedModel = selectedModel is null ? constructor : WpfViewModelSource.Selected(compilation, selectedModel, token);
+                if (proposedModel is null || !proposedModel.AddScope(compilation, input.Text, ref document, xml, edits)) return null;
+                evidence = proposedModel.Evidence;
+            }
+            else
+            {
+                if (WpfBindingPathValidator.ReadDesignType(design) is not { Length: > 0 } proposed ||
+                    !xml.AddRootScope(edits, design, proposed)) return null;
+                // Reclassify under the proposed runtime contract, keeping the original
+                // UTF-16 coordinates. In particular, a design hint alone cannot type an editor.
+                document = document with { RootObject = document.RootObject with { DataType = proposed } };
+                evidence = "Suggested by designer data.";
+            }
         }
 
         var context = new BindingContext(document, compilation, XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation),
@@ -68,6 +118,9 @@ internal sealed class WpfViewMigration
         var scope = WpfSemanticBinder.ResolveObjectScope(document.RootObject, context);
         if (scope.Context.DataType is not { TypeKind: TypeKind.Class, Arity: 0 } model ||
             !compilation.IsSymbolAccessibleWithin(model, compilation.Assembly)) return null;
+        if ((proposedModel ?? constructor) is { } expected &&
+            !SymbolEqualityComparer.Default.Equals(expected.Type, model)) return null;
+        needsChoice = false;
 
         var kept = ImmutableArray.CreateBuilder<Unchanged>();
         var inScope = new HashSet<(int, int)>();
@@ -115,6 +168,6 @@ internal sealed class WpfViewMigration
         };
         var prepared = compiler.PrepareForEditor(input with { Text = updated }, compilation, options, false, token);
         if (!prepared.Success || prepared.BindingCount < findings.Length - kept.Count) return null;
-        return new WpfViewMigration(model, addsScope, fix, kept.ToImmutable());
+        return new WpfViewMigration(model, addsScope, evidence, fix, kept.ToImmutable());
     }
 }

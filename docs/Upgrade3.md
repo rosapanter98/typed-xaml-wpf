@@ -1,4 +1,4 @@
-# Upgrading to TypedXaml.Wpf 3.7
+# Upgrading to TypedXaml.Wpf 3.8
 
 WPF bindings remain the default. Keep your view models, `DataType` declarations
 and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
@@ -13,21 +13,54 @@ The optional Controls package adds one assembly.
 | 3.0.0 through 3.3.0 | Check grid alignment, formatted edits and [direct interpolation culture](#direct-formatting-in-35). |
 | 3.5.0 | Review the new [3.6 capabilities](#whats-new-in-36) and optional direct-binding coverage below. |
 | 3.6.0 | Check [the new grid, Controls, localization and editor features](#whats-new-in-37). |
+| 3.7.0 | Review [new defaults and opt-in features](#whats-new-in-38), especially generated Boolean columns and migration previews. |
 
-Version 3.7.0 builds on the 3.6 grid and localization features. Update the
-packages together. Worker text batching and the shared dispatcher queue
-remain opt-in.
+Update the packages together. Worker text batching and the shared
+dispatcher queue remain opt-in.
 
-## Install 3.7.0
+## Install 3.8.0
 
 Update the package references your WPF project already uses. If you use a local
 build, add its package folder to your NuGet sources first.
 
 ```powershell
-dotnet add package TypedXaml.Wpf --version 3.7.0
+dotnet add package TypedXaml.Wpf --version 3.8.0
 # Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.7.0
+dotnet add package TypedXaml.Wpf.Controls --version 3.8.0
 ```
+
+## What's new in 3.8
+
+Existing views can keep their markup. Generated Boolean checkboxes now
+center in tall rows, including while editing. Explicit WPF column styles
+remain in control. Replacing a row in place can update summaries without
+enumerating the whole view.
+
+- **Migration.** Update the CLI and extension with the compiler. Review
+  [constructor evidence or choose the model](Migration.md#choose-a-runtime-model-38).
+  Automatic conversion now covers more formatting and Boolean visibility
+  cases. Preview changes before applying them. To adopt a check in CI
+  with known failures, [record a baseline](Migration.md#fail-ci-only-for-new-broken-bindings-38).
+- **Forms.** Keep the current discard prompt or supply a
+  [save handler](Forms.md#protect-a-draft-when-switching-rows). Use a stable
+  selection key when saving replaces the rows. Enable individual field
+  reverts with `ChangeSummary.AllowRevert`.
+- **Conditional content.** Use [Boolean expressions](ControlFlow.md) in
+  `tx:If` and `tx:Load`. On an enum `tx:Switch`, set `Exhaustive="True"`
+  to find named values without cases.
+- **Grids.** Enable [filter headers](GridEditing.md#filter-from-the-column-headers)
+  or defer changes to bound filters. For [rectangular paste](GridPaste.md),
+  supply a single handler in the optional Controls package. The application
+  decides when all proposed changes are valid and commits them together.
+- **Diagnostics.** [Profile measured binding sites](BindingProfiler.md)
+  in a Debug build. The [expression Hot Reload experiment](ExpressionHotReload.md)
+  uses saved XAML and the repository watch driver. It has a narrower
+  scope than general WPF Hot Reload.
+
+To return to 3.7, remove the new grid and form options, revert expression
+guards to Boolean properties, remove `Exhaustive`, and stop any expression
+watch session. Remove profiler calls and update CI commands before reverting
+your package, tool and extension versions. Rebuild and verify your views.
 
 ## What's new in 3.7
 
@@ -412,7 +445,7 @@ can use direct updates. WPF handles other `ElementName` paths.
 
 ## 2. Reactive component authoring
 
-Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.7.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
+Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.8.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
 
 **`QuickFilterBar.xaml`**
 ```xml
@@ -665,7 +698,7 @@ the repository.
 
 ```powershell
 dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.7.0
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.8.0
 ```
 
 If the manifest already lists the tool, use `dotnet tool update` in place of

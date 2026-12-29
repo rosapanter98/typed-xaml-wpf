@@ -126,6 +126,8 @@ public sealed class WpfNativeBindingCompiler
             ExpressionBindingEmitter.EmitHelpers(builder, "    ", shared: true);
         WpfNativeDirectBindingEmitter.EmitSharedHelpers(builder, support);
         builder.AppendLine("}");
+        if ((support & WpfNativeBindingSupport.Profiler) != 0)
+            builder.AppendLine(WpfBindingProfileEmitter.Runtime);
         return builder.ToString();
     }
 
@@ -531,6 +533,12 @@ public sealed class WpfNativeBindingCompiler
         var stockTargets = preferStockBindings ? new List<(XAttribute Attribute, string Markup)>() : null;
         var adapterAssignments = preferStockBindings ? ImmutableArray.CreateBuilder<ResolvedPropertyAssignment>(ordered.Length) : null;
         var parseOptions = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
+        WpfBindingProfileEmitter? profiler = null;
+        if (!namespaceOnly && sharedDescriptors is not null && WpfBindingProfileEmitter.Enabled(parseOptions))
+        {
+            profiler = new WpfBindingProfileEmitter(identity, input.TargetPath);
+            profiler.Describe(directPlanner, nativeMarkup, directDataTriggers, ordered);
+        }
         var markupBindings = ImmutableArray.CreateBuilder<WpfNativeBindingEmitter.MarkupBinding>(ordered.Length);
         var support = WpfNativeBindingSupport.None;
         foreach (var binding in ordered)
@@ -638,6 +646,8 @@ public sealed class WpfNativeBindingCompiler
                 attribute.Value = markup;
 
         var adapters = adapterAssignments?.ToImmutable() ?? ordered;
+        var liveExpressions = !namespaceOnly && HotReloadExpressionEmitter.IsEnabled(parseOptions)
+            ? HotReloadExpressionEmitter.Lift(document, targets, markupBindings) : string.Empty;
         if (adapters.Length != 0)
             xml.Root.SetAttributeValue(XNamespace.Xmlns + prefix, "clr-namespace:" + document.ClassNamespace);
         for (var index = 0; index < targets.Count; index++)
@@ -702,6 +712,7 @@ public sealed class WpfNativeBindingCompiler
         (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>, Compilation)? preparedScopeTypes =
             boundScopeTypes.Count == 0 ? null : (boundScopeTypes.ToImmutable(), compilation);
         var sharedSupport = sharedDescriptors is null ? WpfNativeBindingSupport.None : support | sharedDescriptors.Usage;
+        if (profiler is not null) sharedSupport |= WpfNativeBindingSupport.Profiler;
         var localizedFormats = localization is not null && CompactPreviewLine is null
             ? localization.GetFormatContracts() : ImmutableArray<(string, string, int)>.Empty;
         if (namespaceOnly)
@@ -813,7 +824,7 @@ public sealed class WpfNativeBindingCompiler
             (localization?.Emit(CompactPreviewLine is not null) ?? string.Empty) +
             nativeMarkup.EmitControlBehaviors(document.ClassNamespace) +
             nativeMarkup.EmitColumnEditors(document.ClassNamespace, cellQueue) +
-            directGenerated + resourceKeySource;
+            directGenerated + resourceKeySource + profiler?.EmitFields() + liveExpressions;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
         var survivingEvents = eventReceivers!.Surviving();
@@ -1392,9 +1403,6 @@ public sealed class WpfNativeBindingCompiler
                 scope.Type?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
             var propertyGrid = optionalControl && node.XmlTypeName == "PropertyGrid";
             var editForm = optionalControl && node.XmlTypeName == "Form";
-            if (node is { XmlNamespace: WpfXmlNamespaces.Presentation, XmlTypeName: "DataGrid" } &&
-                scope.Type is { ContainingAssembly.Name: "PresentationFramework" } gridType)
-                nativeMarkup.ValidateGuardSelection(node, gridType, context);
             List<XamlPropertyAssignment>? rowBehaviors = null, collectionQuery = null;
             // Decide ItemsSource ownership before planning direct selection, regardless of XAML order.
             var assignments = node.PropertyAssignments;
@@ -1634,7 +1642,11 @@ public sealed class WpfNativeBindingCompiler
                 nativeMarkup.TypedResources?.ValidateTemplateConsumer(node, scope.Type, context, templates, itemsSourceType,
                     boundContent, boundHeader, columnRowType ?? gridViewColumnRowType);
             var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
-            var columnQueries = nativeMarkup.ReadColumnQueries(node, scope.Type, context);
+            if (node is { XmlNamespace: WpfXmlNamespaces.Presentation, XmlTypeName: "DataGrid" } &&
+                scope.Type is { ContainingAssembly.Name: "PresentationFramework" } gridType)
+                nativeMarkup.ValidateGuardSelection(node, gridType, effectiveRowType, context);
+            var columnQueries = nativeMarkup.ReadColumnQueries(node, scope.Type, context,
+                collectionQuery?.FirstOrDefault(option => option.PropertyName == "DataGrid.FilterHeaders"));
             if (collectionQuery is not null || columnQueries is not null)
             {
                 try
@@ -2340,7 +2352,8 @@ internal enum WpfNativeBindingSupport
     DirectEditor = 1024,
     DirectIndex = 2048,
     DirectRange = 4096,
-    DirectEditorTransfer = 8192
+    DirectEditorTransfer = 8192,
+    Profiler = 16384
 }
 
 /// <summary>The fail-closed output of native XAML binding preparation.</summary>

@@ -125,7 +125,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     if (!grid.PropertyAssignments.Any(p => p.PropertyName is "Items.SearchMembers" or "SearchMembers"))
                         Offer("Searchable");
-                    Offer("Filter");
+                    if (!UsesFilterHeader(column)) Offer("Filter");
                 }
             }
             if (lookup)
@@ -141,7 +141,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             else
             {
                 if (flag is null) Offer("Editable");
-                Offer("Lookup");
+                if (!UsesFilterHeader(column)) Offer("Lookup");
                 if (flag is null || !isReadOnly) Offer("Editor");
                 if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
             }
@@ -159,7 +159,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                  a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "Editable" or "IsReadOnly" or
                     "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor" or "Filter" or "ClipboardContentBinding" or "Summary" or "SortMemberPath"))))
         {
-            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, SortMemberPath, Searchable, Filter, ClipboardContentBinding and Summary.");
+            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath, Editor, Sort, SortMemberPath, Searchable, Filter, FilterHeader, ClipboardContentBinding and Summary.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
@@ -520,20 +520,28 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     // Keep the cell, selection border and editor hit area at full row height.
     // Only the generated single-line content needs vertical alignment.
-    private static class TextDisplay
+    private static class ColumnAlignment
     {
-        private static readonly XElement Style = XElement.Parse("""
-            <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}"
-                xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-                <Setter Property="VerticalAlignment" Value="Center"/>
-            </Style>
-            """);
+        private static readonly XElement Text = Center("DataGridTextColumn", "TextBlock", "ElementStyle");
+        private static readonly XElement Check = Center("DataGridCheckBoxColumn", "CheckBox", "ElementStyle");
+        private static readonly XElement EditCheck = Center("DataGridCheckBoxColumn", "CheckBox", "EditingElementStyle");
 
-        // Keep namespace declarations on the style object. The WPF XAML
-        // reader expects a plain property element around it.
-        internal static XElement CreateElementStyle() =>
-            new(XName.Get("DataGridTextColumn.ElementStyle", WpfXmlNamespaces.Presentation), new XElement(Style));
+        // Base each mode on WPF's own style so a display checkbox remains inert
+        // while the editor is focusable and clickable. Leave the cell full-height.
+        private static XElement Center(string column, string element, string property)
+        {
+            XNamespace wpf = WpfXmlNamespaces.Presentation;
+            return new XElement(wpf + (column + "." + property),
+                new XElement(wpf + "Style", new XAttribute("xmlns", wpf.NamespaceName),
+                    new XAttribute(XNamespace.Xmlns + "x", WpfXmlNamespaces.Xaml),
+                    new XAttribute("TargetType", element),
+                    new XAttribute("BasedOn", "{x:Static " + column + ".Default" + property + "}"),
+                    new XElement(wpf + "Setter", new XAttribute("Property", "VerticalAlignment"),
+                        new XAttribute("Value", "Center"))));
+        }
+
+        internal static XElement Display(bool check) => new(check ? Check : Text);
+        internal static XElement CheckEditor() => new(EditCheck);
     }
 
     private static void CenterChoiceContent(XElement column, string property)
@@ -656,7 +664,12 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (column.Name == wpf + "DataGridTextColumn" ||
                 (directColumns is not null && directColumns.ContainsKey(column)) ||
                 columnEditors is not null && columnEditors.TryGetValue(column, out var generated) && generated.Choices is null)
-                column.Add(TextDisplay.CreateElementStyle());
+                column.Add(ColumnAlignment.Display(check: false));
+            else if (column.Name == wpf + "DataGridCheckBoxColumn")
+            {
+                column.Add(ColumnAlignment.Display(check: true));
+                if (!isReadOnly) column.Add(ColumnAlignment.CheckEditor());
+            }
             else if (!check && editor is null)
             {
                 // Resource lookups use the stock combo even in display mode.
@@ -665,7 +678,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (!isReadOnly) CenterChoiceContent(column, "EditingElementStyle");
             }
             if (nullable) column.SetAttributeValue("IsThreeState", "True");
-            ApplyColumnSummary(column, grid);
+            ApplyColumnHeader(column, grid);
             if (!direct) continue;
             if (!groups.TryGetValue(grid, out var group))
             {

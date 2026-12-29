@@ -5,6 +5,36 @@ namespace TypedXaml.Wpf.Native.Tests;
 public sealed class NativeGuardSelectionTests
 {
     [Theory]
+    [InlineData("Count")]
+    [InlineData("Child.Name")]
+    public void Selection_keys_read_scalar_properties_without_running_getters(string key) =>
+        Grid($"wx:DataGrid.RowType='local:Model' ui:Form.SelectionKeyPath='{key}'").AssertSuccess(0);
+
+    [Theory]
+    [InlineData("Child")]
+    [InlineData("Child.Unknown")]
+    [InlineData("Child..Name")]
+    [InlineData("Name[0]")]
+    [InlineData("{Binding Name}")]
+    public void Selection_keys_reject_invalid_members_and_non_scalar_values(string key)
+    {
+        var fixture = Grid($"wx:DataGrid.RowType='local:Model' ui:Form.SelectionKeyPath='{key}'");
+        fixture.AssertFailure("TX0218");
+        Assert.Contains(fixture.Result.Diagnostics, d => d.Message.Contains("Form.SelectionKeyPath"));
+    }
+
+    [Fact]
+    public void A_selection_key_requires_an_active_guard()
+    {
+        foreach (var guard in new[] { "", "ui:Form.GuardSelection='{x:Null}'" })
+            NativeTestSchema.Prepare($"""
+                <DataGrid xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls" {guard}>
+                    <ui:Form.SelectionKeyPath>Id</ui:Form.SelectionKeyPath>
+                </DataGrid>
+                """).AssertFailure("TX0218");
+    }
+
+    [Theory]
     [InlineData("IsReadOnly='False'")]
     [InlineData("SelectionMode='Extended'")]
     [InlineData("SelectionUnit='Cell'")]

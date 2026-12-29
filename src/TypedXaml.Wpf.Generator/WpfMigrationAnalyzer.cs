@@ -160,6 +160,11 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                             .Add("TypedXamlEdits", JsonSerializer.Serialize(finding.Edits))
                             .Add("TypedXamlSourceHash", sourceHash ??= HashText(authored))
                         : null;
+                    if (finding.Kind == WpfBindingMigrationKind.Broken && finding.SourceType is not null && finding.TargetMember is not null)
+                        properties = ImmutableDictionary<string, string?>.Empty
+                            .Add("TypedXamlBindingSource", finding.SourceType)
+                            .Add("TypedXamlBindingTarget", finding.TargetMember)
+                            .Add("TypedXamlBindingPath", finding.Path);
                     context.ReportDiagnostic(Diagnostic.Create(descriptor, location, properties, message));
                     counts.TryGetValue(finding.Kind, out var count);
                     counts[finding.Kind] = count + 1;

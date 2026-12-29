@@ -34,6 +34,7 @@ public sealed partial class AllocationDraft : ObservableObject, IEditableObject
 public sealed class AllocationRule : ValidationRule
 {
     internal const string Excess = "Requested quantity exceeds the available equipment.";
+    internal static bool Accepts(int requested, int available) => requested >= 0 && requested <= available;
 
     public override ValidationResult Validate(object value, CultureInfo cultureInfo)
     {
@@ -47,7 +48,7 @@ public sealed class AllocationRule : ValidationRule
             requested is not int requestedCount || available is not int availableCount)
             return new ValidationResult(false, "Both converted quantities must be present.");
 
-        return requestedCount >= 0 && requestedCount <= availableCount
+        return Accepts(requestedCount, availableCount)
             ? ValidationResult.ValidResult
             : new ValidationResult(false, Excess);
     }
@@ -77,6 +78,10 @@ internal static class CheckoutAllocationSmoke
 {
     internal static void Run()
     {
+#if CHECKOUT_CONTROLS_38
+        CheckoutAllocationPaste.Run(new StockAllocationGrid());
+        CheckoutAllocationPaste.Run(new CompiledAllocationGrid());
+#endif
         var stockRow = ExerciseGrid(new StockAllocationGrid(), "stock", compiled: false);
         var compiledRow = ExerciseGrid(new CompiledAllocationGrid(), "compiled", compiled: true);
         Require(stockRow == compiledRow, "Stock and compiled row proposals must transfer to the display identically.");

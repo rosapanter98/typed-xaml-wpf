@@ -553,6 +553,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         """;
 
     private static string EmitFormatConverter(string name) => $$"""
+            [global::System.CodeDom.Compiler.GeneratedCodeAttribute("TypedXaml.Wpf.ColumnFormat", "{{typeof(WpfNativeMarkupRewriter).Assembly.GetName().Version}}")]
             internal sealed class {{name}} : global::System.Windows.Data.IValueConverter
             {
                 internal static readonly {{name}} Instance = new {{name}}();

@@ -54,6 +54,8 @@ internal static class WpfImplicitPropertyAliases
         ["Selectable"] = "TextBlock.Selectable",
         ["RememberPlacement"] = "Window.RememberPlacement",
         ["RememberLayout"] = "DataGrid.RememberLayout",
+        ["FilterHeaders"] = "DataGrid.FilterHeaders",
+        ["DeferFilterRefresh"] = "DataGrid.DeferFilterRefresh",
         ["ScrollToSelection"] = "ListBox.ScrollToSelection",
         ["DoubleClick"] = "ListBox.DoubleClick",
         ["RowDoubleClick"] = "DataGrid.RowDoubleClick"

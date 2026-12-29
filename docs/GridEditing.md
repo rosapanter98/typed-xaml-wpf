@@ -27,7 +27,8 @@ The column options keep their plain names.
 ## Choose an editor
 
 Generated single-line text and dropdown labels are vertically centered
-by default, including in tall rows. The cell border and selection still
+by default, including in tall rows. In 3.8 generated Boolean checkboxes
+also stay centered during display and editing. The cell border and selection still
 fill the row. A custom `Editor` template controls its own alignment. Use a
 native WPF column with `ElementStyle` and `EditingElementStyle` when you
 want to style both states yourself.
@@ -64,6 +65,13 @@ exposes the first WPF error through the tooltip and UI Automation help text
 of generated editors and the default grid row. A custom row style or
 editing template controls its own feedback.
 [See the calendar and nested editor example](../samples/EquipmentCheckout/Verification/GridEditor34Probe.xaml).
+
+## Paste cells
+
+With the optional Controls package, a [grid paste handler](GridPaste.md)
+receives typed proposals for the whole rectangle in the current view order.
+The application checks cross-row rules and owns the transaction. An editor
+that already has focus keeps its ordinary paste behavior.
 
 ## Bind a lookup list
 
@@ -119,6 +127,53 @@ or declare `SortBy` on the grid.
 
 For 3.5 and 3.6, use direct row properties for column filters and direct
 string properties for search. [See the search box and two text filters](../samples/EquipmentCheckout/Verification/GridQuery34.xaml).
+
+## Filter from the column headers
+
+In 3.8, set `FilterHeaders="True"` to add a text box to string columns
+and a dropdown to enum and Boolean columns, including nullable and nested
+properties. The title still sorts the column. A summary shares that title
+row and reflects the filtered rows.
+
+~~~xml
+<DataGrid ItemsSource="{Bind Loans}" FilterHeaders="True" LiveFiltering="True">
+    <Column Bind="Customer.Name" Header="Customer" Summary="Count" />
+    <Column Bind="Status" />
+    <Column Bind="Returned" />
+    <Column Bind="Customer.Address.City" FilterHeader="False" />
+    <Column Bind="SupplierId" Lookup="{Bind Suppliers}" SelectedValuePath="Id"
+            DisplayMemberPath="Name" Filter="{Bind SupplierFilter}" />
+</DataGrid>
+~~~
+
+To show just one filter, omit the grid option and set `FilterHeader="True"`
+on the column. Automatic headers skip lookups, calculations, other data types
+and columns with a bound `Filter`. Use a bound `Filter` when the view model
+should own or save the filter value. All active conditions share the grid's
+private view and work alongside `Search`.
+
+Press **Esc** inside a filter or select **×** to clear it. To clear all
+header filters in this grid, press **Ctrl+Shift+Delete** inside a filter
+or right-click **×** and choose **Clear all header filters**. Search text
+and bound filters stay in place. Header values survive scrolling and
+header recreation. `RememberLayout` does not save them.
+
+With filter headers, the grid combines changes to search and filters in
+the same dispatcher turn into one refresh. Set `DeferFilterRefresh="False"`
+to apply changes immediately, or `DeferFilterRefresh="True"` to batch a
+grid that only uses search and bound column filters. A pending edit still
+delays the refresh until commit or cancellation.
+
+If the source turns out to be an existing collection view or an
+`IBindingList` at runtime, the grid leaves it alone and disables the header
+editors. With headers or deferred refresh enabled, a recoverable error
+reading a row's filter value excludes that row from the current results.
+
+On mutable or observable lists the grid keeps a filter even when every
+header is clear, so adding or replacing an item with `null` cannot expose
+a null row. With only header filters, a fixed read-only list without change
+notifications can avoid WPF's filtered copy after a check for null items.
+That check can still scan the list.
 
 ## Summarize the filtered rows
 

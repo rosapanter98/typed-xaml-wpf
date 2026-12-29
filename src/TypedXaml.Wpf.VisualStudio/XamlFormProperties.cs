@@ -16,11 +16,12 @@ namespace TypedXaml.Wpf.VisualStudio;
 internal static class XamlFormProperties
 {
     private const string Grid35Capability = "_TypedXamlSupportsGrid35";
+    private const string Grid38Capability = "_TypedXamlSupportsGrid38";
 
     // A newer VSIX may serve projects that use different versions of the compiler.
     // The owner matters: TextBox.Label predates ComboBox.Label and DatePicker.Label.
     internal static bool IsColumnOption(string name) =>
-        name is "AutoHeader" or "Editable" or "Format" or "Sort" or "Searchable" or "Filter" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding" or "Summary";
+        name is "AutoHeader" or "Editable" or "Format" or "Sort" or "Searchable" or "Filter" or "FilterHeader" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath" or "ClipboardContentBinding" or "Summary";
 
     internal static bool Supports(Project project, string? property)
     {
@@ -28,6 +29,7 @@ internal static class XamlFormProperties
         {
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
             "Column.Summary" or "Column.ClipboardContentBinding" or "Form.IsDirty" => Grid35Capability,
+            "Column.FilterHeader" or "DataGrid.FilterHeaders" or "DataGrid.DeferFilterRefresh" => Grid38Capability,
             "Column.Sort" or "Column.Searchable" or "Column.Filter" or "DataGrid.ShowValidation" or "DataGrid.RememberLayout" => "_TypedXamlSupportsGrid34",
             "Column.Editable" => "_TypedXamlSupportsEditableColumns",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
@@ -53,13 +55,18 @@ internal static class XamlFormProperties
     internal static bool SupportsGrid37(Project project) => WpfNativeDesignTimeOptions.IsTrue(
         project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "_TypedXamlSupportsGrid37");
 
+    internal static bool SupportsGrid38(Project project) => WpfNativeDesignTimeOptions.IsTrue(
+        project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, Grid38Capability);
+
     internal static Func<string, string?> ColumnDescriptions(Project[] projects)
     {
         // A linked view must be editable in every owning project.
         var grid34 = projects.All(project => Supports(project, "Column.Sort"));
         var grid35 = projects.All(SupportsGrid35);
         var grid37 = projects.All(SupportsGrid37);
-        return name => name is "Editable" or "Format" or "Searchable" or "Filter" or "Summary"
+        var grid38 = projects.All(SupportsGrid38);
+        return name => name is "Editable" or "Format" or "Searchable" or "Filter" or "Summary" ||
+            name == "FilterHeader" && grid38
             ? Description("Column." + name, grid34, grid35, grid37) : null;
     }
 
@@ -92,6 +99,9 @@ internal static class XamlFormProperties
         "Items.LiveFiltering" => "Recheck rows when filter or search properties change, if the view supports live filtering. Requires Filter or Search.",
         "DataGrid.ShowValidation" => "Expose validation errors on generated editors and rows as tooltips and automation help text.",
         "DataGrid.RememberLayout" => "Save column widths, order and visibility under a stable key unique to this grid.",
+        "DataGrid.FilterHeaders" => "Show filters on compact text, enum and Boolean columns. Omit lookup columns and columns with a bound Filter.",
+        "DataGrid.DeferFilterRefresh" => "Apply search and filter changes together on the next dispatcher turn. Enabled by default with filter headers.",
+        "Column.FilterHeader" => "Show or hide a filter on this text, enum or Boolean column. Use a bound Filter instead for view-model state.",
         "Column.Sort" => "Initial sort direction, Ascending or Descending. Multiple columns sort in declaration order.",
         "Column.Searchable" when grid37 => "Search a string path or the displayed text of a bound lookup. Omit SearchMembers on the grid.",
         "Column.Searchable" => "Include this string column in the grid’s Search. Omit SearchMembers on the grid.",
@@ -262,7 +272,8 @@ internal static class XamlFormProperties
         var members = WpfBindingMemberCompletion.Find(probe, compilation, options, false, span.Start + alias.Length, token,
             implicitProperties: implicitProperties, attributeName: true, implicitExtensions: implicitExtensions,
             supportsGrid35: grid35, supportsEditor36: XamlBindingQuickFixProvider.SupportsEditor36(project),
-            supportsGrid37: grid37, supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project));
+            supportsGrid37: grid37, supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project),
+            supportsGrid38: SupportsGrid38(project), supportsEditor38: XamlBindingQuickFixProvider.SupportsEditor38(project));
         return members is not null && members.Members.Contains(alias)
             ? (span, (columnOption ? canonical : prefix + ":" + canonical) + Environment.NewLine + description) : null;
     }

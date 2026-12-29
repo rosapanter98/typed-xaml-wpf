@@ -19,6 +19,12 @@ public sealed partial class ContentDialog : Control
     [Part]
     private partial Button? Cancel { get; }
 
+    [Part]
+    private partial Button? Secondary { get; }
+
+    internal string? SecondaryText { get; init; }
+    internal bool SecondaryChosen { get; private set; }
+
     [DependencyProperty] public partial string? Title { get; set; }
     [DependencyProperty] public partial object? Body { get; set; }
     [DependencyProperty("OK")] public partial string PrimaryText { get; set; }
@@ -32,6 +38,11 @@ public sealed partial class ContentDialog : Control
     {
         Confirm?.SetCurrentValue(Button.IsDefaultProperty, showing);
         Cancel?.SetCurrentValue(Button.IsCancelProperty, showing);
+        if (SecondaryText != null && Secondary != null)
+        {
+            Secondary.SetCurrentValue(Button.ContentProperty, SecondaryText);
+            Secondary.SetCurrentValue(VisibilityProperty, Visibility.Visible);
+        }
     }
 
     public bool ShowDialog(Window owner)
@@ -61,6 +72,7 @@ public sealed partial class ContentDialog : Control
         if (!owner.IsVisible)
             throw new InvalidOperationException("A dialog needs a visible owner.");
         pending = true;
+        SecondaryChosen = false;
     }
 
     private bool ShowCore(Window owner, CancellationToken token)
@@ -118,6 +130,12 @@ public sealed partial class ContentDialog : Control
     private void Accept() => Close(true);
     [OnClick(nameof(Cancel))]
     private void Decline() => Close(false);
+    [OnClick(nameof(Secondary))]
+    private void ChooseSecondary()
+    {
+        SecondaryChosen = true;
+        Close(false);
+    }
     private void Close(bool accepted)
     {
         if (host is { IsVisible: true }) host.DialogResult = accepted;

@@ -412,6 +412,108 @@ public sealed class NativeEditableColumnTests
 public sealed partial class DirectBindingTests
 {
     [Fact]
+    public void Tall_rows_center_generated_checkboxes_and_keep_the_stock_checkbox_interaction()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <DataGrid ItemsSource="{Bind Rows}" RowHeight="52" CanUserAddRows="False" ShowValidation="True">
+                <DataGrid.Columns>
+                  <Column Bind="Approved"/>
+                  <Column Bind="Approved" Editable="True"/>
+                  <Column Bind="Verified" Editable="True"/>
+                  <DataGridCheckBoxColumn Binding="{Binding Approved}">
+                    <DataGridCheckBoxColumn.ElementStyle>
+                      <Style TargetType="CheckBox"><Setter Property="VerticalAlignment" Value="Top"/></Style>
+                    </DataGridCheckBoxColumn.ElementStyle>
+                    <DataGridCheckBoxColumn.EditingElementStyle>
+                      <Style TargetType="CheckBox"><Setter Property="VerticalAlignment" Value="Bottom"/></Style>
+                    </DataGridCheckBoxColumn.EditingElementStyle>
+                  </DataGridCheckBoxColumn>
+                </DataGrid.Columns>
+              </DataGrid>
+              <DataGrid ItemsSource="{Bind Rows}" RowHeight="52" CanUserAddRows="False"
+                        wx:DataGrid.Columns="Approved,Verified"/>
+            </StackPanel>
+            """, dataType: "local:FlagsModel", implicitProperties: true, implicitExtensions: true, extraSource: """
+            using System.ComponentModel;
+            namespace NativePrepareFixture;
+            public sealed class FlagsModel : Model { public FlagsRow[] Rows { get; } = [new()]; }
+            public sealed class FlagsRow : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                public bool Approved { get; set; } = true;
+                public bool? Verified { get; set; }
+            }
+            """);
+        fixture.AssertSuccess(7);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            view.DataContext = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.FlagsModel", true)!);
+            using var host = new HwndSource(new HwndSourceParameters("TallCheckboxes") { WindowStyle = 0, Width = 640, Height = 260 })
+                { RootVisual = view };
+            var panel = (StackPanel)view.Content;
+            var grid = (DataGrid)panel.Children[0];
+            var list = (DataGrid)panel.Children[1];
+            view.Measure(new Size(640, 260));
+            view.Arrange(new Rect(0, 0, 640, 260));
+            Pump();
+            Assert.Equal(4, grid.Columns.Count);
+            Assert.Equal(2, list.Columns.Count);
+            foreach (var column in list.Columns)
+                Centered(Assert.IsType<CheckBox>(column.GetCellContent(list.Items[0])));
+            var row = grid.Items[0];
+            for (int i = 0; i < grid.Columns.Count; i++)
+            {
+                var column = grid.Columns[i];
+                var display = Assert.IsType<CheckBox>(column.GetCellContent(row));
+                if (i == 3) Assert.Equal(VerticalAlignment.Top, display.VerticalAlignment);
+                else
+                {
+                    Centered(display);
+                    Assert.False(display.IsHitTestVisible);
+                    Assert.False(display.Focusable);
+                    Assert.Equal(i == 2, display.IsThreeState);
+                    Assert.Equal(i == 2 ? null : (bool?)true, display.IsChecked);
+                }
+                grid.CurrentCell = new DataGridCellInfo(row, column);
+                Pump();
+                if (i == 0) { Assert.False(grid.BeginEdit()); continue; }
+                Assert.True(grid.BeginEdit());
+                Pump();
+                var editor = Assert.IsType<CheckBox>(column.GetCellContent(row));
+                if (i == 3) Assert.Equal(VerticalAlignment.Bottom, editor.VerticalAlignment);
+                else
+                {
+                    Centered(editor);
+                    Assert.True(editor.IsHitTestVisible);
+                    Assert.True(editor.Focusable);
+                    Assert.Equal(i == 2, editor.IsThreeState);
+                    Assert.Contains(editor.Style.Triggers.OfType<Trigger>(), trigger => trigger.Property == Validation.HasErrorProperty);
+                }
+                Assert.True(grid.CancelEdit(DataGridEditingUnit.Row));
+                Pump();
+            }
+
+            void Pump()
+            {
+                Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+                view.UpdateLayout();
+            }
+            static void Centered(CheckBox box)
+            {
+                DependencyObject ancestor = box;
+                while (ancestor is not DataGridCell) ancestor = VisualTreeHelper.GetParent(ancestor);
+                var cell = (DataGridCell)ancestor;
+                Assert.InRange(cell.ActualHeight, 49, 55);
+                Assert.InRange(box.ActualHeight, 1, cell.ActualHeight - 8);
+                var center = box.TranslatePoint(new Point(0, box.ActualHeight / 2), cell);
+                Assert.InRange(center.Y - cell.ActualHeight / 2, -2, 2);
+            }
+        });
+    }
+
+    [Fact]
     public void Tall_rows_center_generated_column_labels_and_editor_text_without_restyling_custom_content()
     {
         var fixture = NativeTestSchema.Prepare("""

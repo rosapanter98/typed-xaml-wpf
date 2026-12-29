@@ -18,6 +18,9 @@ public sealed class Column : System.Windows.Controls.DataGridTextColumn
     /// <summary>Include this string property in the grid's Search.</summary>
     public bool Searchable { get; set; }
 
+    /// <summary>Override the grid's filter header choice for a text, enum or Boolean column.</summary>
+    public bool FilterHeader { get; set; }
+
     /// <summary>Value bound to the grid view model to filter this string, enum, Boolean, scalar, or key-backed lookup column.</summary>
     public static readonly System.Windows.DependencyProperty FilterProperty =
         System.Windows.DependencyProperty.Register(nameof(Filter), typeof(object), typeof(Column));

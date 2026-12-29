@@ -17,6 +17,7 @@ namespace TypedXaml.Wpf.Core.Native;
 internal sealed partial class WpfNativeMarkupRewriter
 {
     internal bool DirectBindings { get; set; }
+    internal WpfBindingProfileEmitter? Profiler { get; set; }
 
     private sealed record ObservedPrefix(
         int ParentPrefixIndex,
@@ -544,6 +545,15 @@ internal sealed partial class WpfNativeMarkupRewriter
     {
         var owner = directColumnOwner!.LocalName;
         var ordered = directColumns!.Values.OrderBy(c => c.Slot).ToArray();
+        var profiling = Profiler is not null;
+        // Slots are contiguous and shared by every recycled cell in a column.
+        // Never retain a row, owner or expression text in the profile.
+        var profileSlots = Profiler is not { } profiler ? "" :
+            "\n    private static readonly global::TypedXaml.Wpf.Diagnostics.BindingProfiler.Site[] Profile = new[] { " +
+            string.Join(", ", ordered.Select(c => profiler.Add(c.BindLine, c.BindColumn,
+                c.IsExpression ? "expression" : string.Join(".", c.Steps.Select(s => s.PropertyName)),
+                "DataGridTextColumn.Text", "direct-grid"))) + " };";
+        var notifyMethod = profiling ? "Notify" : "Refresh";
         var hasExpressions = ordered.Any(c => c.IsExpression);
         var hasExpressionOwners = ordered.Any(c => c.Expression is { OwnerCount: > 0 });
         var readCases = new StringBuilder();
@@ -676,7 +686,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
             """;
 
-        var clipboardOverride = !hasExpressions ? "" : """
+        var clipboardOverride = !hasExpressions ? "" : $$"""
 
                 // Let WPF raise CopyingCellClipboardContent and honor replacements made
                 // by application handlers. Only supply the default expression text.
@@ -714,7 +724,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     private readonly int slot;
                     internal ExpressionClipboardConverter(int slot) { this.slot = slot; }
                     public object Convert(object value, global::System.Type targetType, object parameter,
-                        global::System.Globalization.CultureInfo culture) => ReadText(null, slot, value, culture, 0);
+                        global::System.Globalization.CultureInfo culture) => ReadText(null, slot, value, culture, 0{{(profiling ? ", out _" : "")}});
                     public object ConvertBack(object value, global::System.Type targetType, object parameter,
                         global::System.Globalization.CultureInfo culture) => global::System.Windows.Data.Binding.DoNothing;
                 }
@@ -817,7 +827,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         {
                             if (weak.TryGetTarget(out var cell) &&
                                 global::System.Threading.Interlocked.CompareExchange(ref cell.pending, 0, token) == token && deliver)
-                                cell.Refresh();
+                                cell.{{notifyMethod}}();
                         }
                     }
             #endif
@@ -840,7 +850,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         return $$"""
             public sealed class {{owner}} : global::System.Windows.Controls.DataGridTextColumn
             {
-                public int DirectSlot { get; set; } = -1;
+                public int DirectSlot { get; set; } = -1;{{profileSlots}}
 
                 private static bool IsMatch(object owner, object sender, string name, string property)
                 {
@@ -876,8 +886,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                     !(error is global::System.OutOfMemoryException || error is global::System.StackOverflowException ||
                         error is global::System.AccessViolationException || error is global::System.OperationCanceledException);
 
-                private static string ReadText(CellText cell, int slot, object item, global::System.Globalization.CultureInfo culture, int firstChange)
-                {
+                private static string ReadText(CellText cell, int slot, object item, global::System.Globalization.CultureInfo culture, int firstChange{{(profiling ? ", out bool failed" : "")}})
+                {{{(profiling ? " failed = false;" : "")}}
                     if (item == null || global::System.Object.ReferenceEquals(item, global::System.Windows.Data.CollectionView.NewItemPlaceholder))
                         return string.Empty;
                     var resolved = 0;
@@ -892,7 +902,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     {
                         // Retain the owner whose getter failed so a later change
                         // can recover, but drop the now-unreachable descendants.
-                        {{detachInCatch}}
+                        {{(profiling ? "failed = true; " : "")}}{{detachInCatch}}
                         return string.Empty;
                     }
                 }
@@ -1176,7 +1186,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                             if (step < 0) return;
                             // WPF keeps the existing ancestors when only a child
                             // notifies on the UI thread. Cycles use the first match.
-                            Refresh(step);
+                            {{notifyMethod}}(step);
                             return;
                         }
                         if (args == null || args.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs))
@@ -1189,7 +1199,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             {{queuePost}}
                         global::System.Action cb = () =>
                         {
-                            if (global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token) == token) Refresh();
+                            if (global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token) == token) {{notifyMethod}}();
                         };
                         global::System.Windows.Threading.DispatcherOperation op;
                         try
@@ -1207,7 +1217,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             {{(cellQueue is null ? "" : "#endif")}}
                     }
 
-                    private void Refresh(int firstChange = 0)
+                    {{(profiling ? "private void Notify(int step = 0) { Profile[slot].Notify(); Refresh(step); }\n        " : "")}}private void Refresh(int firstChange = 0)
                     {
                         if (updating)
                         {
@@ -1244,10 +1254,10 @@ internal sealed partial class WpfNativeMarkupRewriter
                                     var lang = Language;
                                     cachedCulture = lang != null ? lang.GetSpecificCulture() : global::System.Globalization.CultureInfo.InvariantCulture;
                                 }
-                                var next = ReadText(this, slot, currentRow, cachedCulture, firstChange);
+                                {{(profiling ? "var sample = Profile[slot].Begin(); try {\n                    " : "")}}var next = ReadText(this, slot, currentRow, cachedCulture, firstChange{{(profiling ? ", out sample.Failed" : "")}});
                                 firstChange = 0; // A reentrant change may affect a different owner.
                                 if (!suspended && !dirty && !string.Equals(Text, next, global::System.StringComparison.Ordinal))
-                                    Text = next;
+                                    {{(profiling ? "{ Text = next; sample.Wrote = true; }\n                    } catch { sample.Failed = true; throw; } finally { sample.End(); }" : "Text = next;")}}
                             }
                             while (dirty);
                         }

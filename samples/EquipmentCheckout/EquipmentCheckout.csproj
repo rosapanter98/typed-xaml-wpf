@@ -114,6 +114,17 @@
   <ItemGroup Condition="'$(CheckoutVerifyGrid37)' != 'true'">
     <Page Remove="Verification\Grid37Probe.xaml" />
     <Compile Remove="Verification\Grid37Probe.xaml.cs" />
+    <Page Remove="Verification\GridWorkflow*.xaml" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyGrid37)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.8.0'))">
+    <CheckoutVerifyGrid38>true</CheckoutVerifyGrid38>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_GRID38</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyGrid38)' != 'true'">
+    <Page Remove="Verification\GridWorkflow38.xaml;Verification\GridWorkflowHeaders.xaml" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyGrid38)' == 'true'">
+    <Page Remove="Verification\GridWorkflow37.xaml" />
   </ItemGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true'">
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPONENTS</DefineConstants>
@@ -209,6 +220,10 @@
     <CheckoutControls37>true</CheckoutControls37>
     <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_37</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutControls37)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.8.0'))">
+    <CheckoutControls38>true</CheckoutControls38>
+    <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_38</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <Page Remove="Views\LoanWorkspace.xaml" Condition="'$(CheckoutControls37)' != 'true'" />
     <Page Remove="Compatibility\LoanWorkspace27.xaml" Condition="'$(CheckoutControls27)' != 'true' or '$(CheckoutControls37)' == 'true'" />
@@ -256,7 +271,6 @@
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.12" />
-    <PackageReference Include="MySql.EntityFrameworkCore" Version="10.0.12" />
     <PackageReference Include="TypedXaml.Wpf" Version="$(CheckoutPackageVersion)" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutIncludeVerification)' != 'true' or '$(CheckoutUsesPublishedSettings)' == 'true'">
@@ -265,7 +279,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
     <Page Update="Compatibility\CompiledEditor.xaml" WpfXsgCompile="true" />
-    <Compile Include="Verification\AppSmoke.cs;Verification\BusyWriteSmoke.cs;Verification\HeadlessWindow.cs"
+    <Compile Include="Verification\AppSmoke.cs;Verification\HeadlessWindow.cs"
              Condition="'$(CheckoutIncludeVerification)' == 'true'" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyButtonCall)' != 'true'">

@@ -5,7 +5,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf 3.7 reference
+        # TypedXaml.Wpf 3.8 reference
 
         This WPF project uses `TypedXaml.Wpf` for compile-time checked XAML. Declare `xmlns:tx="urn:typed-xaml"` on the root for the qualified forms below.
 
@@ -30,6 +30,7 @@ internal static class AiRules
         - Experimental worker batching can skip intermediate reads. Enable `TypedXamlBatchWorkerText` for eligible one-way text, or `TypedXamlSharedDispatcherQueue` to share dispatcher callbacks across views. The shared queue takes precedence. Keep both off if delivery order matters.
         - Edits use WPF unless `TypedXamlDirectTwoWayBindings` is enabled alongside direct bindings. Eligible edits include `TextBox` with `Debounce`, toggles, sliders, single selection, `DatePicker.SelectedDate` and `Expander.IsExpanded`. WPF handles `Popup.IsOpen`, validation and custom converters.
         - Enable `TypedXamlDirectBindingsReport` and run `dotnet typed-xaml fix MyApp.csproj --json` to inspect `TX0241` coverage and fallback reasons in `build.diagnostics`. A WPF decision can preserve selection or validation and requires no repair.
+        - Capture existing failures once with `dotnet typed-xaml analyze MyApp.sln --write-baseline bindings.json`. Check in the reviewed file and use `--baseline bindings.json --fail-on-new-broken` in CI.
         - Run `dotnet typed-xaml analyze MyApp.sln --perf --json` for static review. `PERF001` checks visible `ItemsPanel` resources in the same file. Declare static keys before use and check local styles for dynamic overrides.
         - `PERF004` flags `MultiBinding`, `PriorityBinding` and converters in templates. Preserve fallback behavior when changing bindings and measure the result.
 
@@ -70,7 +71,7 @@ internal static class AiRules
         - A bound lookup such as `Lookup="{Bind Suppliers}"` copies its displayed label. A `Format` column copies its formatted text. Set `ClipboardContentBinding="{Bind SupplierId}"` on the lookup column to copy the key instead.
 
         ## Control flow
-        - `<tx:If When="{Bind Flag}"><Main/><tx:Else><Fallback/></tx:Else></tx:If>` or `tx:Load="{Bind Flag}"` on a visual child. The subtree is recreated on each load.
+        - `<tx:If When="{Bind Flag}"><Main/><tx:Else><Fallback/></tx:Else></tx:If>` or `tx:Load="{= HasSelection &amp;&amp; !IsBusy}"` on a visual child. Both take a Boolean property or expression. The subtree is recreated on each load.
         - `<tx:Switch Value="{Bind EnumProp}"><tx:Case Is="Ready"><Main/></tx:Case><tx:Default><Fallback/></tx:Default></tx:Switch>` (enum `Is` values validated at compile time).
         - Use `<tx:Match Value="{Bind Page}">` with `<tx:When Type="local:OrdersVm"><TextBlock Text="{Bind OrderTitle}" /></tx:When>` to bind against a runtime subtype. Put derived types first and an optional `<tx:Default>` last. `TX0218` reports incompatible or unreachable branches.
         - `<tx:For Each="{Bind Items}"><Row/><tx:Empty><EmptyView/></tx:Empty></tx:For>`.

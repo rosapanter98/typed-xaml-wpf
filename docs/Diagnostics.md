@@ -557,6 +557,18 @@ To fail the build on these warnings, add `TX0244` to `WarningsAsErrors`.
 With `TreatWarningsAsErrors` enabled, add `TX0244` to `WarningsNotAsErrors` to
 keep it as a warning. Add it to `NoWarn` to suppress it.
 
+### TX0245
+
+A [switch with `Exhaustive="True"`](ControlFlow.md#check-for-missing-enum-cases-38)
+omits one or more named enum values. Add one `tx:Case` per reported value,
+or remove `Exhaustive` if the switch intentionally handles only part of the
+enum. A `tx:Default` branch still handles unmatched input and does not silence
+the warning.
+
+In Visual Studio, use **Add missing enum cases** on the switch header.
+Replace the generated empty borders with your UI before relying on the new
+branches. Use `WarningsAsErrors` with `TX0245` to enforce coverage in CI.
+
 See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
 routed events and conflicts in the view registry.
 

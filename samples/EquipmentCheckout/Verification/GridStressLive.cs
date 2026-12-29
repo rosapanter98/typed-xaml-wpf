@@ -17,9 +17,18 @@ internal static partial class GridStress
     internal static async Task RunLiveAsync()
     {
         int count = Setting("CHECKOUT_GRID_ROWS", 250_000, 1_024, 1_000_000);
-        int steps = Setting("CHECKOUT_GRID_STEPS", 256, 32, 4096);
         int seed = Setting("CHECKOUT_STRESS_SEED", 72931, 0, int.MaxValue);
         var variant = Environment.GetEnvironmentVariable("CHECKOUT_GRID_VARIANT") ?? "both";
+#if CHECKOUT_VERIFY_GRID37
+        if (variant is "workflow" or "workflow-stock")
+        {
+            bool validate = Environment.GetEnvironmentVariable("CHECKOUT_GRID_VALIDATE_ONLY") == "1";
+            MeasureWorkflow(variant == "workflow-stock", count,
+                validate ? 2 : Setting("CHECKOUT_GRID_STEPS", 32, 32, 4096), seed, validate);
+            return;
+        }
+#endif
+        int steps = Setting("CHECKOUT_GRID_STEPS", 256, 32, 4096);
 #if CHECKOUT_VERIFY_GRID36
         if (variant == "live-columns")
         {

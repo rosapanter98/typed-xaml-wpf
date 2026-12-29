@@ -843,6 +843,74 @@ public sealed class NativeColumnSummaryTests
         });
     }
 
+    [Fact]
+    public void Replacing_rows_at_known_positions_updates_totals_and_subscriptions_without_enumerating_the_view()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False">
+                <Column Bind="Quantity" Summary="Sum" />
+                <Column Bind="Extra.Fee" Summary="Max" />
+                <Column Bind="Quantity" Summary="Count" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(4);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var summary = FindSummaryHelperType(asm);
+            dynamic vm = CreateVm(asm);
+            dynamic replacements = CreateVm(asm);
+            for (int i = 0; i < 160; i++)
+                AddLoan(asm, vm.Loans, "A", 1, 2m, null, null, "Low", 1m);
+            dynamic Make(int value) => AddLoan(asm, replacements.Loans, "B", value, 1m, null, null, "Low", (decimal)value);
+            var observed = new CountingLoanView((System.Collections.IList)vm.Loans);
+            grid.ItemsSource = observed;
+            void Check(params string[] expected)
+            {
+                PumpDispatcher(20);
+                Assert.Equal(expected, grid.Columns.Select(c => ReadSummary(summary, c)).ToArray());
+            }
+            Check("160", "1", "160");
+            int scans = observed.Scans;
+            int unrelated = vm.Loans[159].QuantityReads;
+            dynamic retired = vm.Loans[63];
+            dynamic interim = Make(10);
+            dynamic current = Make(5);
+            vm.Loans[63] = interim;
+            vm.Loans[63] = current;
+            vm.Loans[64] = Make(8);
+            Check("171", "8", "160");
+            Assert.Equal(scans, observed.Scans);
+            Assert.Equal(unrelated, (int)vm.Loans[159].QuantityReads);
+            Assert.Equal(0, (int)retired.ObserverCount);
+            Assert.Equal(0, (int)retired.Extra.ObserverCount);
+            Assert.Equal(0, (int)interim.ObserverCount);
+            current.Extra.Fee = 12m;
+            current.Quantity = 6;
+            Check("172", "12", "160");
+
+            // A pending replacement can disappear when the tail shrinks in the same batch.
+            vm.Loans[159] = Make(99);
+            vm.Loans.RemoveAt(159);
+            vm.Loans[0] = Make(3);
+            AddLoan(asm, vm.Loans, "C", 2, 1m, null, null, "Low", 2m);
+            Check("175", "12", "160");
+            Assert.Equal(scans, observed.Scans);
+
+            // A row that leaves then returns must be read again, including nested receivers.
+            vm.Loans[63] = Make(10);
+            current.Extra.Fee = 7m;
+            vm.Loans[63] = current;
+            Check("175", "8", "160");
+            Assert.True(observed.Scans > scans);
+            vm.Loans[0] = current;
+            Check("178", "8", "160");
+            current.Quantity = 10;
+            Check("186", "8", "160");
+        });
+    }
+
     private sealed class CountingLoanView(System.Collections.IList rows) : System.Windows.Data.ListCollectionView(rows)
     {
         internal int Scans { get; private set; }

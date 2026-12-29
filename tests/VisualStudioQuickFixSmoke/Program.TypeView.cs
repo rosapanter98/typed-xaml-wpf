@@ -66,18 +66,67 @@ internal static partial class Program
         Require(newer is not null && !newer.AgreesWith(action), "A changed, untouched binding retained the previous confirmation.");
         Require(XamlTypeViewAction.IsCandidate("<UserControl") && XamlTypeViewAction.IsCandidate(" x:Class=\"View\"") &&
             !XamlTypeViewAction.IsCandidate(marker), "The batch action must stay off ordinary binding edits.");
-        VerifyViewConfirmation(action);
+        var plain = editor.Replace("d:DataContext=\"{d:DesignInstance Type=local:ViewModel}\"", "");
+        Require(await Find(solution, plain) is null, "The new picker was offered with a 3.7 compiler.");
+        string Current(string group, string framework, string declared = frameworks) => Options(group, framework, declared)
+            .Replace("is_global = true", "is_global = true\nbuild_property._TypedXamlSupportsEditor38 = true");
+        var partial = solution.WithAnalyzerConfigDocumentText(first.ConfigId,
+            SourceText.From(Current("WxsgNativePage", "net48")));
+        Require(await Find(partial, plain) is null, "Every consuming project must support the new workflow.");
+        var modern = partial.WithAnalyzerConfigDocumentText(second.ConfigId,
+            SourceText.From(Current("TypedXamlMigrationPage", "net481")));
+        var picker = await Find(modern, plain);
+        Require(picker is { NeedsChoice: true } && picker.Preview.Contains("Choose the runtime DataContext"),
+            "A view without a model should ask for a type.");
+        const string model = "QuickFixFixture.ViewModel";
+        var choices = picker!.ModelChoices(token);
+        Require(choices.Contains(model) && !choices.Contains("QuickFixFixture.View"),
+            "The picker must offer accessible models that can notify bindings.");
+        var chosen = await Find(modern, plain, model);
+        Require(chosen is { NeedsChoice: false, SelectedModel: model } && chosen.Preview.Contains("Selected explicitly") &&
+            chosen.Fix.TryApply(plain, out var chosenText) && chosenText.Contains("tx:Scope.DataType=\"local:ViewModel\""),
+            "An explicit selection needs a fresh preview using the selected type.");
+        var disagreement = modern.WithDocumentText(second.SourceId, SourceText.From("#define ALTERNATE_FRAMEWORK\n" + ModelSource));
+        Require(await Find(disagreement, plain, model) is null && await Find(modern, plain, "Other.Type") is null,
+            "An unknown type or incompatible target must block the chosen conversion.");
+        var constructor = ModelSource.Replace("View : UserControl { }",
+            "View : UserControl { public View(ViewModel model) { DataContext = model ?? throw new System.ArgumentNullException(); } }");
+        var oneTarget = modern.WithDocumentText(first.SourceId, SourceText.From(constructor));
+        Require(await Find(oneTarget, plain) is null, "A type inferred on only one target was accepted.");
+        var both = oneTarget.WithDocumentText(second.SourceId, SourceText.From(constructor));
+        var inferred = await Find(both, plain);
+        Require(inferred is { NeedsChoice: false } && inferred.Preview.Contains("ViewModel.cs:") &&
+            inferred.Preview.Contains("DataContext = model") && inferred.Preview.Contains(model) &&
+            inferred.Fix.TryApply(plain, out var inferredText) && inferredText.Contains("{tx:Bind Name, Mode=OneWay}") &&
+            !inferred.AgreesWith(chosen!), "The constructor suggestion should display its source and require its own confirmation.");
+        var moved = both.WithDocumentText(first.SourceId, SourceText.From("\n" + constructor))
+            .WithDocumentText(second.SourceId, SourceText.From("\n" + constructor));
+        Require(await Find(moved, plain) is { } updated && !updated.AgreesWith(inferred!),
+            "Moving the source line must invalidate the old evidence.");
+        var other = Path.Combine(AppContext.BaseDirectory, "Shared.csproj");
+        var linked = AddProject(modern, other, path, stored, Current("WxsgNativePage", "net48", "net48"));
+        Task<XamlTypeViewAction?> FindLinked(Solution state, string? selectedModel) =>
+            XamlTypeViewAction.FindAsync(state.Projects.ToArray(), new[] { owner, other }, path, plain,
+                selection, (_, _) => Task.CompletedTask, token, selectedModel);
+        Require(await FindLinked(linked.Solution, model) is { } linkedAction && linkedAction.AgreesWith(chosen!),
+            "Linked owners with the same runtime contract should agree on an explicit model.");
+        var otherAssembly = linked.Solution.WithProjectAssemblyName(linked.ProjectId, "OtherAssembly");
+        Require(await FindLinked(otherAssembly, null) is { NeedsChoice: true } linkedPicker &&
+            !linkedPicker.ModelChoices(token).Contains(model) && await FindLinked(otherAssembly, model) is null,
+            "Matching type names from different assemblies cannot establish a shared contract.");
+        VerifyViewConfirmation(action, inferred!, picker, choices);
 
         string Options(string group, string framework, string declared) =>
             CreateConfig(path, itemGroup: group, targetFramework: framework, targetFrameworks: declared)
                 .Replace("is_global = true", "is_global = true\nbuild_property._TypedXamlSupportsEditor37 = true");
 
-        Task<XamlTypeViewAction?> Find(Solution state, string text) =>
+        Task<XamlTypeViewAction?> Find(Solution state, string text, string? selectedModel = null) =>
             XamlTypeViewAction.FindAsync(state.Projects.ToArray(), new[] { owner }, path, text,
-                selection, (_, _) => Task.CompletedTask, token);
+                selection, (_, _) => Task.CompletedTask, token, selectedModel);
     }
 
-    private static void VerifyViewConfirmation(XamlTypeViewAction action)
+    private static void VerifyViewConfirmation(XamlTypeViewAction action, XamlTypeViewAction inferred,
+        XamlTypeViewAction picker, string[] choices)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -106,6 +155,31 @@ internal static partial class Program
                 confirm.IsChecked = true;
                 apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Require(accepted == 1, "Apply did not return the confirmed plan.");
+                var inferredContent = inferred.CreateContent(() => { });
+                Require(inferredContent.Children.OfType<TextBlock>().Any(item => item.Text.Contains("ViewModel.cs:")) &&
+                    inferredContent.Children.OfType<CheckBox>().Single().IsChecked == false,
+                    "A suggestion from code-behind needs visible evidence and an unchecked confirmation.");
+                string? selected = null;
+                var chooser = picker.CreatePickerContent(choices, null, name => selected = name);
+                var search = chooser.Children.OfType<TextBox>().Single();
+                var list = chooser.Children.OfType<ListBox>().Single();
+                var review = chooser.Children.OfType<StackPanel>().Single().Children.OfType<Button>().Single(b => b.IsDefault);
+                Require(!review.IsEnabled && list.SelectedIndex == -1 && AutomationProperties.GetName(search).Length > 0 &&
+                    AutomationProperties.GetName(list).Length > 0, "The picker cannot silently select a model.");
+                search.Text = "viewmodel";
+                Require(list.Items.Count == 1 && !review.IsEnabled, "Filtering must not count as choosing.");
+                list.SelectedIndex = 0;
+                Require(review.IsEnabled, "An explicit model selection did not enable the preview.");
+                review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Require(selected == "QuickFixFixture.ViewModel", "The chooser selected the wrong type.");
+                search.Text = "Other.Company.Model";
+                Require(list.SelectedIndex == -1 && review.IsEnabled, "A fully qualified name should be reviewable.");
+                review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Require(selected == "Other.Company.Model", "Changing the type preserved a stale selection.");
+                var retry = picker.CreatePickerContent(choices, selected, name => selected = name);
+                var retryButton = retry.Children.OfType<StackPanel>().Single().Children.OfType<Button>().Single(b => b.IsDefault);
+                Require(!retryButton.IsEnabled && retry.Children.OfType<TextBox>().Single().Text == selected,
+                    "A rejected selection should be editable without immediately resubmitting it.");
             }
             catch (Exception error) { failure = error; }
         });

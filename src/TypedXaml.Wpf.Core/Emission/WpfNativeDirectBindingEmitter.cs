@@ -1463,12 +1463,15 @@ internal static partial class WpfNativeDirectBindingEmitter
                 foreach (var item in group)
                 {
                     if (!first) sb.Append(indent).AppendLine("                    if (!ReferenceEquals(sender, session.inpc)) return;");
-                    sb.Append(indent).Append("                    session.Update_").Append(item.Index).AppendLine("();");
+                    EmitNotification(sb.Append(indent).Append("                    "), entries[item.Index], item.Index);
                     first = false;
                 }
                 sb.Append(indent).AppendLine("                    break;");
             }
             sb.Append(indent).Append("                case ").Append(observation).AppendLine(".BindingQueue.All:");
+            foreach (var entry in entries)
+                if (!entry.OneTime && entry.ProfileSite is { } site)
+                    sb.Append(indent).Append("                    ").Append(site).AppendLine(".Notify();");
             sb.Append(indent).AppendLine("                    session.UpdateAll(includeOneTime: false);");
             sb.Append(indent).AppendLine("                    break;");
             sb.Append(indent).AppendLine("            }");
@@ -1489,7 +1492,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("            var session = (Session)target;");
             sb.Append(indent).Append("            if (args != null) route = ").Append(queue).AppendLine(".Match(args.PropertyName);");
             sb.Append(indent).Append("            if (route != -1 && ReferenceEquals(sender, session.").Append(hop.FieldName).AppendLine("))");
-            sb.Append(indent).Append("                session.Update_").Append(hop.EntryIndex).AppendLine("();");
+            EmitNotification(sb.Append(indent).Append("                "), entries[hop.EntryIndex], hop.EntryIndex);
             sb.Append(indent).AppendLine("        }");
             sb.AppendLine();
         }
@@ -1521,13 +1524,13 @@ internal static partial class WpfNativeDirectBindingEmitter
                     .AppendLine(selectionSource ? " = wasWriting || rebinding;" : " = true;");
                 sb.Append(indent).AppendLine("            try");
                 sb.Append(indent).AppendLine("            {");
-                EmitUpdateBody(sb, indent + "                ", i, entry, sharedHops, observation);
+                EmitTransfer(sb, indent + "                ", i, entry, sharedHops, observation);
                 sb.Append(indent).AppendLine("            }");
                 sb.Append(indent).Append("            finally { _writing").Append(targetField).AppendLine(" = wasWriting; }");
             }
             else
             {
-                EmitUpdateBody(sb, indent + "            ", i, entry, sharedHops, observation);
+                EmitTransfer(sb, indent + "            ", i, entry, sharedHops, observation);
             }
             sb.Append(indent).AppendLine("        }");
         }
@@ -1747,6 +1750,37 @@ internal static partial class WpfNativeDirectBindingEmitter
     private const string TargetCulture = "((__target.GetValue(global::System.Windows.FrameworkElement.LanguageProperty) as global::System.Windows.Markup.XmlLanguage)?.GetSpecificCulture() ?? global::System.Globalization.CultureInfo.InvariantCulture)";
     private const string TransferFailure = "catch (global::System.Exception error) when (CanRecover(error))";
 
+    private static void EmitNotification(StringBuilder sb, WpfNativeDirectBindingPlanner.DirectEntry entry, int index)
+    {
+        if (entry.ProfileSite is { } site) sb.Append("{ ").Append(site).Append(".Notify(); ");
+        sb.Append("session.Update_").Append(index).Append("();");
+        if (entry.ProfileSite is not null) sb.Append(" }");
+        sb.AppendLine();
+    }
+
+    private static void EmitTransfer(StringBuilder sb, string indent, int entryIndex,
+        WpfNativeDirectBindingPlanner.DirectEntry entry, Dictionary<string, string>? sharedHops, string observation)
+    {
+        if (entry.ProfileSite is not { } site)
+        {
+            EmitUpdateBody(sb, indent, entryIndex, entry, sharedHops, observation);
+            return;
+        }
+        sb.Append(indent).Append("var __txSample = ").Append(site).AppendLine(".Begin();");
+        sb.Append(indent).AppendLine("try {");
+        EmitUpdateBody(sb, indent + "    ", entryIndex, entry, sharedHops, observation);
+        sb.Append(indent).AppendLine("} catch { __txSample.Failed = true; throw; }");
+        sb.Append(indent).AppendLine("finally { __txSample.End(); }");
+    }
+
+    private static void EmitFallbackTransfer(StringBuilder sb, string indent,
+        WpfNativeDirectBindingPlanner.DirectEntry entry, bool failed = true)
+    {
+        if (failed && entry.ProfileSite is not null) sb.Append(indent).AppendLine("__txSample.Failed = true;");
+        EmitMissingSource(sb, indent, entry);
+        if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("__txSample.Wrote = true;");
+    }
+
     private static void EmitUpdateBody(StringBuilder sb, string indent, int entryIndex,
         WpfNativeDirectBindingPlanner.DirectEntry entry, Dictionary<string, string>? sharedHops, string observation)
     {
@@ -1797,9 +1831,10 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("catch (global::System.Exception error) when (error is global::System.NullReferenceException or global::System.IndexOutOfRangeException or global::System.ArgumentOutOfRangeException or global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidCastException or global::System.DivideByZeroException or global::System.OverflowException or global::System.FormatException ||");
             sb.Append(indent).AppendLine("    error.GetType().FullName == \"System.Runtime.CompilerServices.SwitchExpressionException\")");
             sb.Append(indent).AppendLine("{");
+            if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("    __txSample.Failed = true;");
             sb.Append(indent).AppendLine("    global::System.Diagnostics.PresentationTraceSources.DataBindingSource.TraceEvent(global::System.Diagnostics.TraceEventType.Warning, 401, \"TX0401 Direct expression failed with \" + error.GetType().Name + \".\");");
             CheckCurrentRead("    ");
-            EmitMissingSource(sb, indent + "    ", entry);
+            EmitFallbackTransfer(sb, indent + "    ", entry, failed: false);
             sb.Append(indent).AppendLine("    return;");
             sb.Append(indent).AppendLine("}");
             CheckCurrentRead("");
@@ -1809,16 +1844,18 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).AppendLine("try");
                 sb.Append(indent).AppendLine("{");
                 sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).AppendLine(entry.TargetPropertyType.IsValueType ? " = __exprValue;" : " = __exprValue!;");
+                if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("    __txSample.Wrote = true;");
                 sb.Append(indent).AppendLine("}");
                 sb.Append(indent).Append("catch (global::System.ArgumentException) when (!").Append(exprDp)
                     .AppendLine(".IsValidValue(__exprValue))");
                 sb.Append(indent).AppendLine("{");
-                EmitMissingSource(sb, indent + "    ", entry);
+                EmitFallbackTransfer(sb, indent + "    ", entry);
                 sb.Append(indent).AppendLine("}");
             }
             else
             {
                 sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).AppendLine(" = __exprValue;");
+                if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("__txSample.Wrote = true;");
             }
             return;
         }
@@ -1901,11 +1938,12 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("try");
             sb.Append(indent).AppendLine("{");
             sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(valueExpr).AppendLine(entry.TargetPropertyType.IsValueType ? ";" : "!;");
+            if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("    __txSample.Wrote = true;");
             sb.Append(indent).AppendLine("}");
             sb.Append(indent).Append("catch (global::System.ArgumentException) when (!").Append(dp)
                 .Append(".IsValidValue(").Append(valueExpr).AppendLine("))");
             sb.Append(indent).AppendLine("{");
-            EmitMissingSource(sb, indent + "    ", entry);
+            EmitFallbackTransfer(sb, indent + "    ", entry);
             sb.Append(indent).AppendLine("}");
         }
         else
@@ -1921,6 +1959,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine(TransferFailure);
             sb.Append(indent).AppendLine("{");
             sb.Append(indent).Append("    ReportFailedRead(error, \"").Append(step.PropertyName).AppendLine("\");");
+            if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("    __txSample.Failed = true;");
             CheckCurrentRead("    ");
             Missing(index);
             sb.Append(indent).AppendLine("}");
@@ -1945,7 +1984,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                     sb.Append(indent).Append("    ").Append(observation).Append(".Disconnect(ref ").Append(field).AppendLine(");");
                 CheckCurrentRead("    ");
             }
-            EmitMissingSource(sb, indent + "    ", entry);
+            EmitFallbackTransfer(sb, indent + "    ", entry, failed: false);
             sb.Append(indent).AppendLine("    return;");
         }
     }
@@ -2104,7 +2143,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).AppendLine("}");
                 sb.Append(indent).AppendLine("catch (global::System.FormatException)");
                 sb.Append(indent).AppendLine("{");
-                EmitMissingSource(sb, indent + "    ", entry);
+                EmitFallbackTransfer(sb, indent + "    ", entry);
                 sb.Append(indent).AppendLine("    return;");
                 sb.Append(indent).AppendLine("}");
                 sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).AppendLine(" = __formatted;");
@@ -2114,8 +2153,12 @@ internal static partial class WpfNativeDirectBindingEmitter
                 if (IsTwoWayText(entry))
                 {
                     sb.Append(indent).Append("var __nextText = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
-                    sb.Append(indent).Append("if (!string.Equals(__target.Text, __nextText, global::System.StringComparison.Ordinal)) ")
-                        .AppendLine(UsesEditorText(entry) ? "TransferEditorText(__target, __nextText, ref editorTextPath);" : "__target.Text = __nextText;");
+                    sb.Append(indent).Append("if (!string.Equals(__target.Text, __nextText, global::System.StringComparison.Ordinal)) ");
+                    if (entry.ProfileSite is not null) sb.Append("{ ");
+                    sb.Append(UsesEditorText(entry) ? "TransferEditorText(__target, __nextText, ref editorTextPath);" : "__target.Text = __nextText;");
+                    if (entry.ProfileSite is not null) sb.Append(" __txSample.Wrote = true; }");
+                    sb.AppendLine();
+                    return;
                 }
                 else
                 {
@@ -2174,6 +2217,7 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
                 .Append(" = ").Append(valueExpr).AppendLine(";");
         }
+        if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("__txSample.Wrote = true;");
     }
 
     // WPF's own text properties turn null into an empty string or reject it. A custom property receives null.

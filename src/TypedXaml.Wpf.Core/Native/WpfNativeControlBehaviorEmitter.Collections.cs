@@ -7,10 +7,18 @@ namespace TypedXaml.Wpf.Core.Native;
 
 internal static partial class WpfNativeControlBehaviorEmitter
 {
+    private const string RecoverableFilterFailure =
+        "catch (global::System.Exception error) when (!(error is global::System.OutOfMemoryException || " +
+        "error is global::System.StackOverflowException || error is global::System.AccessViolationException || " +
+        "error is global::System.OperationCanceledException)) { return false; }";
+
     // Several grids can share one generated owner. A trimmed text search and an
     // exact lookup key at the same ordinal need different change callbacks.
     internal static string ColumnFilterName(int index, WpfNativeColumnFilterKind kind) =>
         (kind == WpfNativeColumnFilterKind.StringContains ? "ColumnFilter" : "ColumnFilterExact") + index;
+
+    private static string ColumnFilterName(int index, WpfNativeColumnFilter filter) =>
+        filter.HeaderSlot < 0 ? ColumnFilterName(index, filter.Kind) : "HeaderFilter" + filter.HeaderSlot;
 
     private static string EmitCollections(string owner, IReadOnlyList<WpfNativeCollectionPlan>? plans)
     {
@@ -19,12 +27,15 @@ internal static partial class WpfNativeControlBehaviorEmitter
         var lookupPlans = plans.Where(p => p.SearchMembers.Any(m => m.LookupId >= 0)).ToArray();
         var lookupSearch = lookupPlans.Length != 0;
         var slots = plans.SelectMany(p => p.ColumnFilters.Select((filter, index) =>
-            (Name: ColumnFilterName(index, filter.Kind), Text: filter.Kind == WpfNativeColumnFilterKind.StringContains)))
+            (Name: ColumnFilterName(index, filter), Text: filter.Kind == WpfNativeColumnFilterKind.StringContains)))
             .Distinct().ToArray();
         var dynamicFilter = search || slots.Length > 0;
         var needSearchCallback = search || slots.Any(slot => slot.Text);
         var needFilterCallback = slots.Any(slot => !slot.Text);
         var factories = new StringBuilder();
+        static bool HeadersOnly(WpfNativeCollectionPlan plan) =>
+            plan.Filter is null && plan.SearchMembers.Count == 0 && plan.ColumnFilters.Count != 0 &&
+            plan.ColumnFilters.All(f => f.HeaderSlot >= 0);
 
         static string Contains(string read, string term) =>
             read + "?.IndexOf(" + term + ", global::System.StringComparison.CurrentCultureIgnoreCase) >= 0";
@@ -86,7 +97,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     {
                         var col = plan.ColumnFilters[i];
                         var term = "term" + i;
-                        var read = "Get" + ColumnFilterName(i, col.Kind) + "(list)";
+                        var read = "Get" + ColumnFilterName(i, col) + "(list)";
                         switch (col.Kind)
                         {
                             case WpfNativeColumnFilterKind.StringContains:
@@ -111,9 +122,39 @@ internal static partial class WpfNativeControlBehaviorEmitter
                                 break;
                         }
                     }
-                    factories.AppendLine($"    private static global::System.Predicate<object> Filter{plan.Id}({string.Join(", ", parameters)}) =>");
-                    factories.AppendLine($"        item => {predicate} && {string.Join(" && ", conditions)};");
+                    // Header controls alone should not make WPF copy an entire list
+                    // before the first filter, or after clearing it.
+                    // Existing search and bound filters retain their typed-row predicate.
+                    bool headersOnly = HeadersOnly(plan);
+                    if (headersOnly)
+                    {
+                        parameters.Add("global::System.Collections.IEnumerable source");
+                        arguments.Add("GetQuerySource(list)");
+                    }
+                    factories.AppendLine($"    private static global::System.Predicate<object> Filter{plan.Id}({string.Join(", ", parameters)})");
+                    factories.AppendLine("    {");
+                    if (headersOnly)
+                    {
+                        var inactive = plan.ColumnFilters.Select((f, i) => f.Kind == WpfNativeColumnFilterKind.StringContains
+                            ? $"string.IsNullOrEmpty(term{i})" : $"!term{i}.HasValue");
+                        factories.AppendLine($"        if ({string.Join(" && ", inactive)} && CanShowUnfiltered(source)) return null;");
+                    }
+                    var matchRow = predicate + " && " + string.Join(" && ", conditions);
+                    if (plan.DeferFilterRefresh || plan.ColumnFilters.Any(f => f.HeaderSlot >= 0))
+                    {
+                        // A bad row must not turn typing into an unhandled dispatcher
+                        // exception. Keep WPF view operations outside this recovery.
+                        factories.AppendLine("        return item =>");
+                        factories.AppendLine("        {");
+                        factories.AppendLine($"            try {{ return {matchRow}; }}");
+                        factories.AppendLine("            " + RecoverableFilterFailure);
+                        factories.AppendLine("        };");
+                    }
+                    else factories.AppendLine($"        return item => {matchRow};");
+                    factories.AppendLine("    }");
                     configure.AppendLine($"                    query.ReadFilter = () => Filter{plan.Id}({string.Join(", ", arguments)});");
+                    if (plan.DeferFilterRefresh)
+                        configure.AppendLine("                    query.DeferFilterRefresh = true;");
                     configure.AppendLine("                    query.Update();");
                 }
                 else configure.AppendLine($"                    if (view.CanFilter) view.Filter = item => {predicate};");
@@ -150,6 +191,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
         {{Property("QuerySource", "global::System.Collections.IEnumerable", "null", "OnQueryChanged")}}
         {{(search ? Property("Search", "string", "null", "OnSearchChanged") : "")}}
         {{string.Concat(slots.Select(slot => Property(slot.Name, slot.Text ? "string" : "object", "null", slot.Text ? "OnSearchChanged" : "OnFilterChanged")))}}
+        {{EmitFilterHeaders(owner, plans)}}
         {{factories}}
             private static readonly global::System.Windows.DependencyProperty QueryStateProperty =
                 global::System.Windows.DependencyProperty.RegisterAttached("QueryState", typeof(QueryState), typeof({{owner}}));
@@ -264,7 +306,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 // Treat null, empty, and differences in outer whitespace as the same term.
                 var oldTerm = (args.OldValue as string)?.Trim() ?? string.Empty;
                 var newTerm = (args.NewValue as string)?.Trim() ?? string.Empty;
-                if (oldTerm != newTerm) query.Update();
+                if (oldTerm != newTerm) query.FilterChanged();
             }
         """;
 
@@ -279,12 +321,13 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     var newText = args.NewValue as string;
                     if (string.IsNullOrWhiteSpace(oldText) && string.IsNullOrWhiteSpace(newText)) return;
                 }
-                if (!object.Equals(args.OldValue, args.NewValue)) query.Update();
+                if (!object.Equals(args.OldValue, args.NewValue)) query.FilterChanged();
             }
         """;
 
     private const string QuerySearch = """
                 internal global::System.Func<global::System.Predicate<object>> ReadFilter;
+                internal bool DeferFilterRefresh { get; set; }
                 private bool pending;
                 private bool detached;
                 private global::System.ComponentModel.INotifyPropertyChanged subscribedView;
@@ -301,6 +344,14 @@ internal static partial class WpfNativeControlBehaviorEmitter
                         global::System.ComponentModel.PropertyChangedEventManager.RemoveHandler(subscribedView, EditChanged, string.Empty);
                         subscribedView = null;
                     }
+                }
+
+                internal void FilterChanged()
+                {
+                    if (!DeferFilterRefresh) { Update(); return; }
+                    if (detached || pending) return;
+                    pending = true;
+                    QueueRefresh();
                 }
 
                 internal void Update()
@@ -321,7 +372,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
                         }
                         return;
                     }
-                    view.Filter = ReadFilter();
+                    var next = ReadFilter();
+                    if (next != null || view.Filter != null) view.Filter = next;
                 }
 
                 private void EditChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)

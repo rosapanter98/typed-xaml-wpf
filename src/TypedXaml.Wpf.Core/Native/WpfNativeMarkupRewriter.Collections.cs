@@ -21,7 +21,7 @@ internal enum WpfNativeColumnFilterKind
 }
 
 internal sealed record WpfNativeColumnFilter(string Member, string Read, WpfNativeColumnFilterKind Kind,
-    string ValueType, bool RowIsNullable);
+    string ValueType, bool RowIsNullable, int HeaderSlot = -1);
 
 internal sealed record WpfNativeSearchMember(string Member, string Read, int LookupId = -1,
     string? LookupType = null, string? KeyType = null);
@@ -29,7 +29,7 @@ internal sealed record WpfNativeSearchMember(string Member, string Read, int Loo
 internal sealed record WpfNativeCollectionPlan(int Id, string RowType, IReadOnlyList<WpfNativeSearchMember> SearchMembers,
     IReadOnlyList<WpfNativeColumnFilter> ColumnFilters,
     string? Filter, IReadOnlyList<(string Name, bool Descending)> SortBy, IReadOnlyList<string> GroupBy,
-    bool LiveSorting, bool LiveGrouping, bool LiveFiltering);
+    bool LiveSorting, bool LiveGrouping, bool LiveFiltering, bool DeferFilterRefresh);
 
 internal sealed partial class WpfNativeMarkupRewriter
 {
@@ -37,7 +37,8 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     internal static bool IsCollectionQuery(string name) =>
         name is "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.SortBy" or "Items.GroupBy"
-            or "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering";
+            or "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering"
+            or "DataGrid.FilterHeaders" or "DataGrid.DeferFilterRefresh";
 
     // Keep inference, column checking and template checking on the authored ItemsSource.
     // Redirect its binding to the private view only after WPF has proved the row type.
@@ -148,6 +149,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                     if (!Member(option, value, option.Value.Length - option.Value.TrimStart().Length)) return;
                     filter = value;
                     break;
+                case "DataGrid.FilterHeaders":
+                case "DataGrid.DeferFilterRefresh":
+                    if (list)
+                    {
+                        Fail(option, "requires a stock DataGrid.");
+                        return;
+                    }
+                    goto case "Items.LiveFiltering";
                 case "Items.LiveSorting":
                 case "Items.LiveGrouping":
                 case "Items.LiveFiltering":
@@ -162,8 +171,10 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
         var grid = attributes[(source!.Line, source.Column)].Single().Parent!;
         var filters = new List<WpfNativeColumnFilter>();
-        if (columns is not null && !AddColumnQueries(columns, options, host!, row!, context, bindings, sort, members, filters, grid))
+        var pendingHeaders = new List<ColumnFilterHeader>();
+        if (columns is not null && !AddColumnQueries(columns, options, host!, row!, context, bindings, sort, members, filters, pendingHeaders, grid))
             return;
+        var hasHeader = pendingHeaders.Count != 0;
 
         if ((search is null) != (members.Count == 0))
         {
@@ -179,6 +190,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                 "Items.LiveSorting" when sort.Count == 0 => "SortBy",
                 "Items.LiveGrouping" when group.Count == 0 => "GroupBy",
                 "Items.LiveFiltering" when filter is null && search is null && filters.Count == 0 => "Filter or Search",
+                "DataGrid.FilterHeaders" when !hasHeader => "a compact text, enum or Boolean column without Lookup or a bound Filter",
+                "DataGrid.DeferFilterRefresh" when search is null && filters.Count == 0 => "Search, a bound column Filter or a filter header",
                 _ => null
             };
             if (missing is null) continue;
@@ -197,7 +210,14 @@ internal sealed partial class WpfNativeMarkupRewriter
         var id = collectionPlans.Count;
         collectionPlans.Add(new WpfNativeCollectionPlan(id, row!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             members, filters, filter, sort, group, live.Contains("Items.LiveSorting"), live.Contains("Items.LiveGrouping"),
-            live.Contains("Items.LiveFiltering")));
+            live.Contains("Items.LiveFiltering"), names.Contains("DataGrid.DeferFilterRefresh")
+                ? live.Contains("DataGrid.DeferFilterRefresh") : hasHeader));
+        if (hasHeader)
+        {
+            columnFilterHeaders ??= new();
+            foreach (var header in pendingHeaders)
+                columnFilterHeaders.Add(header.Column, header);
+        }
         behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         behaviors |= WpfControlBehavior.CollectionQuery;
 

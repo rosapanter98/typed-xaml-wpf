@@ -220,6 +220,12 @@
       <TypedXamlReadyToRun Condition="'$(TypedXamlReadyToRun)' == ''">true</TypedXamlReadyToRun>
     </PropertyGroup>
     <!-- Resolve opt-in after Directory.Build.targets. WPF temporary projects inherit parent defines. -->
+    <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlBindingProfiler)' == 'true' and
+                              '$(Configuration)' == 'Debug' and '$(TargetFrameworkIdentifier)' == '.NETCoreApp' and
+                              $([MSBuild]::VersionGreaterThanOrEquals('$(TargetFrameworkVersion)', '8.0')) and
+                              $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])DEBUG($|[;,\s])'))">
+      <DefineConstants>$(DefineConstants);TYPEDXAML_WPF_BINDING_PROFILER</DefineConstants>
+    </PropertyGroup>
     <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlBatchWorkerText)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_BATCH_WORKER_TEXT($|[;,\s])'))">
       <DefineConstants>$(DefineConstants);TYPEDXAML_WPF_BATCH_WORKER_TEXT</DefineConstants>
     </PropertyGroup>
@@ -279,6 +285,8 @@
       <_TypedXamlSupportsEditor36>true</_TypedXamlSupportsEditor36>
       <_TypedXamlSupportsGrid37>true</_TypedXamlSupportsGrid37>
       <_TypedXamlSupportsEditor37>true</_TypedXamlSupportsEditor37>
+      <_TypedXamlSupportsGrid38>true</_TypedXamlSupportsGrid38>
+      <_TypedXamlSupportsEditor38>true</_TypedXamlSupportsEditor38>
       <_TypedXamlSupportsColumnEditors>true</_TypedXamlSupportsColumnEditors>
       <_TypedXamlSupportsEditableColumns>true</_TypedXamlSupportsEditableColumns>
       <_TypedXamlSupportsButtonStyles>true</_TypedXamlSupportsButtonStyles>
@@ -289,6 +297,7 @@
     <ItemGroup>
       <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews;_TypedXamlSupportsCollections25;_TypedXamlSupportsGrid34;_TypedXamlSupportsGrid35;_TypedXamlSupportsEditor36;_TypedXamlSupportsColumnEditors;_TypedXamlSupportsEditableColumns;_TypedXamlSupportsButtonStyles" />
       <CompilerVisibleProperty Include="_TypedXamlSupportsGrid37;_TypedXamlSupportsEditor37" />
+      <CompilerVisibleProperty Include="_TypedXamlSupportsGrid38;_TypedXamlSupportsEditor38" />
       <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlAutomaticSelection" Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />

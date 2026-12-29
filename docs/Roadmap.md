@@ -1,8 +1,30 @@
 # Typed XAML for WPF roadmap
 
-Read the [3.7 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
+Read the [3.8 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
+
+## 3.8.0 · Migration, editing and runtime diagnostics
+
+1. [Type a view](Migration.md#choose-a-runtime-model-38) from a
+   constructor assignment or a confirmed model. Preserve supported formats
+   and Boolean converter behavior. Use [CI baselines](Migration.md#fail-ci-only-for-new-broken-bindings-38)
+   to flag regressions as existing views are migrated.
+2. [Save before switching records](Forms.md#protect-a-draft-when-switching-rows)
+   and revert individual fields. Use reactive Boolean guards and check
+   enum cases in [conditional content](ControlFlow.md).
+3. [Filter from the column headers](GridEditing.md#filter-from-the-column-headers)
+   and [paste a block of cells](GridPaste.md) with a single application
+   transaction. Check filter refreshes, replacement summaries, edits and
+   paste in the 250,000-row Checkout workload.
+4. In an opt-in Debug build, [inspect binding updates](BindingProfiler.md)
+   at their XAML locations. Keep the capture local and exclude application values.
+5. [Experiment with compiled expression Hot Reload](ExpressionHotReload.md)
+   for saved changes that keep the same inputs. Unsupported changes require a rebuild.
+
+Visual Studio 2026 is the primary editor. Keep the Visual Studio 2022
+compatibility checks. Core emission remains independent of the optional
+Controls package.
 
 ## 3.7.0 · Checkout workflows and editor assistance
 
@@ -1195,7 +1217,7 @@ Checkout now loads the initial rows while WPF constructs the view. The dispatche
 | First populated layout, 12 pairs, before and after review | 747 ms | 550 ms |
 | First ContentRendered, 8 pairs, same reviewed package | 736 ms | 546 ms |
 
-These separate probes start immediately before application creation. The first uses a hidden presentation source. The second opens a real 1180 × 750 WPF window on a private desktop and checks the grid, selected detail and populated editor. With overlapping startup in both runs, swapping the 2.7 packages alone measured 547 ms versus 546 ms over six pairs. The measured gain comes from Checkout scheduling. MySQL and physical monitor changes remain unmeasured.
+These separate probes start immediately before application creation. The first uses a hidden presentation source. The second opens a real 1180 × 750 WPF window on a private desktop and checks the grid, selected detail and populated editor. With overlapping startup in both runs, swapping the 2.7 packages alone measured 547 ms versus 546 ms over six pairs. The measured gain comes from Checkout scheduling. These measurements cover local SQLite storage and exclude physical monitor changes.
 
 ## 2.6 — Forms and editing (included in 2.8)
 

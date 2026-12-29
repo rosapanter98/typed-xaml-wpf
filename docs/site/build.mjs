@@ -19,8 +19,8 @@ const gallery = [
   'vsix-showcase.jpg'
 ]
 const tutorials = [
-  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.7',
-    description: 'Upgrade to TypedXaml.Wpf 3.7 for nested grid filters, lookup search, calculated totals, protected drafts, localized messages and Visual Studio migration previews.' },
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.8',
+    description: 'Upgrade to TypedXaml.Wpf 3.8 for checked migration, saved drafts, grid filters and paste, runtime profiling and experimental expression updates.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',
@@ -29,6 +29,8 @@ const tutorials = [
     description: 'Search, filter, sort, and group WPF ListBox, ListView, and DataGrid collections with compile-time checked paths and column formats.' },
   { source: 'docs/GridEditing.md', file: 'grid-editing.html', label: 'DataGrid editing',
     description: 'Edit formatted numbers and nested values, bind lookup lists, summarize filtered rows and save WPF DataGrid layouts.' },
+  { source: 'docs/GridPaste.md', file: 'grid-paste.html', label: 'Paste cells',
+    description: 'Validate a rectangular paste and commit the proposed cells together in a WPF application.' },
   { source: 'docs/Details25.md', file: 'details.html', label: 'Selection & conditions',
     description: 'Show the selected row with DetailOf and apply inline conditional setters with When.' },
   { source: 'docs/Controls.md', file: 'controls.html', label: 'Controls overview',
@@ -80,6 +82,10 @@ const guides = [
     description: 'Typed XAML coverage for WPF templates, styles, DataGrid columns, resources, and binding sources.' },
   { source: 'docs/Diagnostics.md', file: 'diagnostics.html', label: 'Diagnostics',
     description: 'Look up a Typed XAML build diagnostic and see how to correct it in WPF.' },
+  { source: 'docs/BindingProfiler.md', file: 'binding-profiler.html', label: 'Binding profiler',
+    description: 'Measure notifications, evaluations, writes and failures at authored WPF binding sites in a Debug build.' },
+  { source: 'docs/ExpressionHotReload.md', file: 'expression-hot-reload.html', label: 'Expression Hot Reload',
+    description: 'Try a saved expression edit in a running WPF app using the experimental .NET watch driver.' },
   { source: 'docs/Migration.md', file: 'migration.html', label: 'Migration',
     description: 'Audit WPF bindings and template performance (--perf), introduce Typed XAML one page at a time, or remove the package and keep your views.' },
   { source: 'docs/SourceGen.md', file: 'sourcegen.html', label: 'Retired backends',
@@ -281,9 +287,9 @@ markdown.renderer.rules.th_open = (tokens, index, options, page, renderer) => {
 
 const sidebarGroups = [
   { heading: 'Overview', files: ['index.html', 'getting-started.html', 'checkout.html', 'migration.html'] },
-  { heading: 'Reference', files: ['syntax.html', 'xaml.html', 'diagnostics.html', 'compatibility.html', 'comparison.html'] },
+  { heading: 'Reference', files: ['syntax.html', 'xaml.html', 'diagnostics.html', 'binding-profiler.html', 'expression-hot-reload.html', 'compatibility.html', 'comparison.html'] },
   { heading: 'Controls', collapsible: true, files: ['controls.html', 'inputs.html', 'specialized.html', 'layout.html', 'feedback.html'] },
-  { heading: 'Data and editing', collapsible: true, files: ['editing-forms.html', 'collections.html', 'details.html', 'async-state.html'] },
+  { heading: 'Data and editing', collapsible: true, files: ['editing-forms.html', 'grid-editing.html', 'grid-paste.html', 'collections.html', 'details.html', 'async-state.html'] },
   { heading: 'Upgrades & Components', collapsible: true, files: ['upgrade-3.html', 'upgrade-2.html', 'forms.html', 'components.html', 'control-flow.html', 'compact-settings.html'] },
   {
     heading: 'Guides',

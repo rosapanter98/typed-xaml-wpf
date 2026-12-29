@@ -1,5 +1,50 @@
 # Changelog
 
+## [3.8.0]
+
+### Migrate existing views
+
+- **Type this view…** can use an unambiguous constructor assignment or
+  a model you select. Confirm the evidence and preview the changes
+  before applying them in one Undo step.
+- Preserve supported one-way numeric and date formats. Convert a proven
+  WPF Boolean visibility converter to `Visible` for a non-nullable Boolean
+  and retain the converter on a nullable Boolean.
+- Use `analyze --write-baseline` and `--baseline … --fail-on-new-broken`
+  to compare binding errors by member and framework across builds.
+
+### Protect edits
+
+- An optional Controls `Form.SaveHandler` can await persistence before
+  switching records. Resolve a refreshed destination by `SelectionKeyPath`.
+  Enable `ChangeSummary.AllowRevert` to restore one field.
+- Use reactive Boolean expressions with `tx:If` and `tx:Load`. Request
+  missing enum cases with `Exhaustive="True"` on `tx:Switch` and add the
+  missing branches with a Visual Studio Quick Action.
+
+### Work with grids
+
+- Add filter editors to supported headers and combine multiple filter
+  changes into one refresh. Update summaries for same-index replacements
+  without a full view scan when WPF supplies stable positions.
+- Generated Boolean checkboxes center vertically, including in edit mode.
+  Standard WPF columns retain their own styles.
+- Use the optional Controls `GridPaste.Handler` to validate and commit
+  a rectangular set of proposed cells as one application transaction.
+
+### Inspect a running view
+
+- Opt into Debug counters on generated direct binding sites, then run
+  `dotnet typed-xaml profile bindings.json` to inspect activity and failures.
+- The experimental .NET 10 watch driver can update eligible saved
+  `TextBlock.Text` expressions while retaining their original inputs.
+  See [supported edits and limits](docs/ExpressionHotReload.md).
+
+### Run Equipment Checkout
+
+- The sample now uses only local SQLite. Its Windows x64 `Standalone`
+  profile bundles SQLite and the .NET desktop runtime in one executable.
+
 ## [3.7.0]
 
 ### Search and total the same grid

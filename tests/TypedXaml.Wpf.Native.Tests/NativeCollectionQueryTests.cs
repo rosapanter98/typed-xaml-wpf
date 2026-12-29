@@ -780,6 +780,7 @@ public sealed partial class NativeCollectionQueryTests
               <Column Bind="Status" Filter="{Bind SelectedStatus}" />
               <Column Bind="SecondaryStatus" Filter="{Bind RequiredStatus}" />
               <Column Bind="IsUrgent" Filter="{Bind SelectedUrgent}" />
+              <Column Bind="IsApproved" FilterHeader="True" />
               <Column Bind="DepartmentId" Lookup="{Bind Departments}" SelectedValuePath="Id" DisplayMemberPath="Name"
                       Filter="{Bind SelectedDepartmentId}" />
               <Column Bind="RegionCode" Lookup="{Bind Regions}" SelectedValuePath="Code" DisplayMemberPath="Label"
@@ -787,7 +788,7 @@ public sealed partial class NativeCollectionQueryTests
               <Column Bind="TenantId" Filter="{Bind SelectedTenantId}" />
             </DataGrid>
             """);
-        fixture.AssertSuccess(18);
+        fixture.AssertSuccess(19);
         var parse9 = new CSharpParseOptions(LanguageVersion.CSharp9);
         NativeFixture.AssertCompiles(CSharpCompilation.Create(
             "Query9_" + Guid.NewGuid().ToString("N"),

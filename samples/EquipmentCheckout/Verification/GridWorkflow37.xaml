@@ -1,0 +1,10 @@
+<DataGrid x:Class="EquipmentCheckout.Verification.GridWorkflowBindings"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:verify="clr-namespace:EquipmentCheckout.Verification"
+          x:DataType="verify:WorkflowLoans" ItemsSource="{Bind Rows}">
+  <Column Bind="Equipment" Filter="{Bind EquipmentFilter}" />
+  <Column Bind="Status" Filter="{Bind StatusFilter}" />
+  <Column Bind="Quantity" Editable="True" />
+  <Column Bind="Hours" Editable="True" />
+</DataGrid>

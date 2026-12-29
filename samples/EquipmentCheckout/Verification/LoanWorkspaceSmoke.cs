@@ -3,6 +3,11 @@ using System.Windows;
 using System.Windows.Controls;
 using EquipmentCheckout.Data;
 using EquipmentCheckout.Views;
+#if CHECKOUT_CONTROLS_38
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+#endif
 using TypedXaml.Wpf.Controls;
 
 namespace EquipmentCheckout.Verification;
@@ -11,7 +16,7 @@ internal static class LoanWorkspaceSmoke
 {
     internal static async Task VerifyAsync(string output)
     {
-        // Exercise the real save command against a private database, even in MySQL verification runs.
+        // Workspace edits must not change the records used by the other probes.
         string path = Path.Combine(output, "controls-" + Guid.NewGuid().ToString("N") + ".sqlite");
         var repository = CheckoutRepository.ForSqlite(path);
 #if CHECKOUT_CONTROLS_27
@@ -215,9 +220,14 @@ internal static class LoanWorkspaceSmoke
         AppSmoke.SetText((TextBox)view.Borrower.Editor!, "Casey Berg");
         ((NumberBox)view.Quantity.Editor!).SetCurrentValue(NumberBox.ValueProperty, 8m);
         HeadlessWindow.Pump();
+#if CHECKOUT_CONTROLS_38
+        if (form.SaveHandler == null || !view.Unsaved.AllowRevert || !await form.TrySaveAsync())
+            throw new InvalidOperationException("The guarded form must await the real save and support field reversion.");
+#else
         if (!await form.TrySaveAsync() || model.SaveCommand.ExecutionTask is not { } write)
             throw new InvalidOperationException("Validated save was not dispatched.");
         await write;
+#endif
         if (form.HasErrors || form.IsDirty) throw new InvalidOperationException("Save did not reset the form.");
 #else
         if (view.Save.Command is not CommunityToolkit.Mvvm.Input.IAsyncRelayCommand save ||
@@ -233,12 +243,32 @@ internal static class LoanWorkspaceSmoke
 #if CHECKOUT_FORMS_26
         AppSmoke.SetText((TextBox)view.Borrower.Editor!, "Casey Berg ");
         if (!await form.TrySaveAsync()) throw new InvalidOperationException("Trimmed save did not dispatch.");
+#if !CHECKOUT_CONTROLS_38
         await model.SaveCommand.ExecutionTask!;
+#endif
         HeadlessWindow.Pump();
         if (form.IsDirty || model.IsDirty || model.Draft.Borrower != "Casey Berg")
             throw new InvalidOperationException("Normalized save should reset the draft.");
         if (!Equals(view.Loans.SelectedItem, saved) || !Equals(view.Details.Content, saved))
             throw new InvalidOperationException("Normalized save dropped the selected loan or its details.");
+#if CHECKOUT_CONTROLS_38
+        var target = view.Loans.Items.Cast<Checkout>().First(row => row.Id != saved.Id);
+        AppSmoke.SetText((TextBox)view.Borrower.Editor!, "Robin Berg");
+        form.SelectionPrompt = () => FormSelectionChoice.Save;
+        view.Loans.SelectedItem = target;
+        HeadlessWindow.Pump();
+        for (int i = 0; i < 200 && model.Selection?.Id != target.Id && !form.HasErrors; i++)
+        {
+            await Task.Delay(25);
+            HeadlessWindow.Pump();
+        }
+        form.SelectionPrompt = null;
+        if ((await repository.FindAsync(saved.Id, default))?.Borrower != "Robin Berg")
+            throw new InvalidOperationException($"Guarded selection did not persist the write. Dirty {form.IsDirty}, errors {form.HasErrors}, status {model.Status}.");
+        if (form.IsDirty || form.HasErrors || model.Selection?.Id != target.Id || ReferenceEquals(model.Selection, target) ||
+            !ReferenceEquals(model.Selection, view.Loans.SelectedItem) || !ReferenceEquals(view.Details.Content, model.Selection))
+            throw new InvalidOperationException($"Save and switch must resolve to the freshly loaded loan {target.Id}. Got {model.Selection?.Id}.");
+#endif
 #endif
         model.NewCheckoutCommand.Execute(null);
         HeadlessWindow.Pump();
@@ -261,6 +291,61 @@ internal static class LoanWorkspaceSmoke
         if (model.Selection == null || form.IsDirty || model.Draft.Borrower != model.Selection.Borrower)
             throw new InvalidOperationException("Confirmed navigation must start a fresh draft.");
 #endif
+#if CHECKOUT_CONTROLS_38
+        await RetryInterruptedInsert(path);
+        Console.WriteLine("PASS  Save before switching and retry after an interrupted insert.");
+#endif
         Console.WriteLine("Controls workspace smoke passed.");
     }
+
+#if CHECKOUT_CONTROLS_38
+    private static async Task RetryInterruptedInsert(string path)
+    {
+        using var cancel = new CancellationTokenSource();
+        var observer = new AfterWrite();
+        var connection = new SqliteConnectionStringBuilder { DataSource = path };
+        var repository = new CheckoutRepository(new DbContextOptionsBuilder<CheckoutDb>()
+            .UseSqlite(connection.ToString()).AddInterceptors(observer).Options);
+        var model = new CheckoutViewModel(repository);
+        var draft = model.Draft;
+        draft.Equipment = "Spare lens";
+        draft.Borrower = "Morgan";
+        var count = (await repository.ListAsync()).Count;
+        try
+        {
+            await model.SaveLoanAsync(draft, new CancellationToken(canceled: true));
+            throw new InvalidOperationException("The save should have been cancelled before submission.");
+        }
+        catch (OperationCanceledException) { }
+        if ((await repository.ListAsync()).Count != count)
+            throw new InvalidOperationException("A pre-cancelled loan reached the database.");
+
+        // Interrupt after the actual insert, before the new row can become the selection.
+        observer.OnSaved = () => { draft.Borrower = "Revised"; cancel.Cancel(); };
+        var interrupted = await model.SaveLoanAsync(draft, cancel.Token);
+        var inserted = (await repository.ListAsync()).Single(row => row.Equipment == "Spare lens");
+        if (interrupted.Succeeded || !ReferenceEquals(draft, model.Draft) || model.Selection != null ||
+            inserted.Borrower != "Morgan" || draft.Borrower != "Revised")
+            throw new InvalidOperationException("A late cancellation replaced newer input.");
+        if ((await model.ValidateLoanAsync(draft, default)).Any())
+            throw new InvalidOperationException("Retrying a committed insert reported a false conflict.");
+        var retried = await model.SaveLoanAsync(draft, default);
+        var rows = await repository.ListAsync();
+        if (!retried.Succeeded || model.Selection?.Id != inserted.Id || rows.Count != count + 1 ||
+            rows.Single(row => row.Id == inserted.Id).Borrower != "Revised")
+            throw new InvalidOperationException("Retry must update the committed row exactly once.");
+    }
+
+    private sealed class AfterWrite : SaveChangesInterceptor
+    {
+        public Action? OnSaved { get; set; }
+        public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result,
+            CancellationToken cancellationToken = default)
+        {
+            OnSaved?.Invoke();
+            OnSaved = null;
+            return ValueTask.FromResult(result);
+        }
+    }
+#endif
 }

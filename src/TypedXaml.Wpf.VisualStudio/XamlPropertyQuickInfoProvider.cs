@@ -57,7 +57,7 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 detail ??= XamlFormProperties.Hover(project, page.Input, page.Compilation, page.Options, position, token);
             if (position >= 0 && XamlBindingQuickFixProvider.SupportsEditor36(project))
                 detail ??= WpfTypedXamlSyntaxCompletion.TryHover(page.Input, page.Compilation,
-                    page.Options, position, token);
+                    page.Options, position, token, XamlBindingQuickFixProvider.SupportsEditor38(project));
             if (detail is { } info)
             {
                 if (common is { } prior && prior != info) return null;

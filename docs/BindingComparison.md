@@ -43,6 +43,20 @@ TypedXaml.Wpf also checks resource keys and value types, infers template and `Da
 
 ## Performance measurements
 
+### Grid filters and summaries in 3.8
+
+In the [Checkout workflow replay](../samples/EquipmentCheckout/README.md#compare-37-and-38-grid-interactions),
+replacing one of 250,000 rows with `Count`, `Sum` and `Max` summaries
+took 3.16 ms in 3.7 and 0.50 ms in the local 3.8 build. These are medians
+across six balanced rounds. The same operation with a filter keeping every
+other row took 5.47 ms and 3.87 ms. Both scenarios kept the replacement
+at the same view index. A view reset still requires a scan.
+
+Batching two bound filter changes saved about 2 MB per operation. The p95
+time for clearing them rose from 86.13 to 109.32 ms in the 32-iteration run,
+then fell from 75.83 to 72.94 ms in a separate 64-iteration check without
+stock WPF. The replay also covers header inputs, numeric edits and paste.
+
 ### Visible direct grids in 3.7
 
 The [Checkout grid](../samples/EquipmentCheckout/Verification/GridStressLiveColumns.xaml)

@@ -106,6 +106,8 @@ internal static class PropertyDescriptorEmitter
         builder.AppendLine();
         foreach (var line in new[]
         {
+            "[global::System.CodeDom.Compiler.GeneratedCodeAttribute(\"TypedXaml.Wpf.WritableProperty\", \"" +
+                typeof(PropertyDescriptorEmitter).Assembly.GetName().Version + "\")]",
             visibility + "sealed class __WXSG_WritableProperty<TSource, TValue> : __WXSG_ObservedProperty<TSource, TValue>",
             "{",
             "    private readonly global::System.Action<TSource, TValue> write;",

@@ -260,15 +260,12 @@ internal static class Program
                 return 2;
         }
 
-        string? mySql = Environment.GetEnvironmentVariable("CHECKOUT_MYSQL");
         var app = CreateApplication();
         app.Dispatcher.InvokeAsync(async () =>
         {
             try
             {
-                var repository = string.IsNullOrWhiteSpace(mySql)
-                    ? CheckoutRepository.ForSqlite(Path.Combine(verificationOutput ?? LocalDataDirectory(), "checkout.sqlite"))
-                    : CheckoutRepository.ForMySql(mySql);
+                var repository = CreateRepository(verificationOutput);
 #if CHECKOUT_CONTROLS_27
                 if (args is ["--controls"])
                 {
@@ -281,8 +278,6 @@ internal static class Program
                 if (verificationOutput is not null)
                 {
                     await AppSmoke.RunAsync(repository, verificationOutput);
-                    if (!string.IsNullOrWhiteSpace(mySql))
-                        await BusyWriteSmoke.RunAsync(repository, mySql, verificationOutput);
                     if (args[0] == "--verify-workflow")
                     {
                         app.Shutdown(0);
@@ -384,6 +379,10 @@ internal static class Program
         return app;
     }
 
-    internal static string LocalDataDirectory() =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TypedXaml", "EquipmentCheckout");
+    internal static CheckoutRepository CreateRepository(string? verificationOutput)
+    {
+        var folder = verificationOutput ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TypedXaml", "EquipmentCheckout");
+        return CheckoutRepository.ForSqlite(Path.Combine(folder, "checkout.sqlite"));
+    }
 }

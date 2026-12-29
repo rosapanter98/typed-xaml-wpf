@@ -117,9 +117,6 @@ $probes = if ($Probe -eq 'Suite') {
 } else {
     $Probe
 }
-if ('Extended' -in $probes -and $env:CHECKOUT_MYSQL) {
-    throw 'Clear CHECKOUT_MYSQL to run the extended suite with a private SQLite database.'
-}
 $cases = switch ($probes) {
     'Extended' { @{ Argument = '--verify "' + (Join-Path $directory 'workflow') + '"'; Log = 'extended.log' } }
     'Stress' {

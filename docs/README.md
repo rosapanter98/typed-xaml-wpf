@@ -2,7 +2,7 @@
 
 Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
-The [3.7 upgrade guide](Upgrade3.md) covers [grid search and summaries, drafts, shortcuts, localization and editor changes](Upgrade3.md#whats-new-in-37). It also explains [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
+The [3.8 upgrade guide](Upgrade3.md#whats-new-in-38) covers migration previews, save and switch, grid filters and paste, Debug profiling and experimental expression Hot Reload. It also explains [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
 
 ## Compact syntax
 
@@ -11,7 +11,9 @@ forms below still work.
 
 | Task | Guide |
 | --- | --- |
-| Upgrade an existing app | [Check 3.7 features, defaults and rollback](Upgrade3.md) · [Preview a whole view](Migration.md#type-this-view-in-visual-studio-37) · [Visual Studio settings](EditorCompatibility.md) |
+| Upgrade an existing app | [Check 3.8 features, defaults and rollback](Upgrade3.md) · [Preview a whole view](Migration.md#type-this-view-in-visual-studio-37) · [Visual Studio settings](EditorCompatibility.md) |
+| Work with many rows | [Filter from column headers](GridEditing.md#filter-from-the-column-headers) · [Validate a paste](GridPaste.md) |
+| Investigate a view | [Compare against a CI baseline](Migration.md#fail-ci-only-for-new-broken-bindings-38) · [Profile runtime updates](BindingProfiler.md) · [Try expression Hot Reload](ExpressionHotReload.md) |
 | Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
 | Browse records (2.5) | [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) · [Defer thumbnails](SimpleXaml.md#defer-thumbnail-bindings) · [Checkout example](../samples/EquipmentCheckout/Views/LoanBrowser.xaml) |
 | Protect a draft or edit a grid cell | [Form, Section, FormActions, ValidationSummary, ConfirmButton, Lookup and Editor](Forms.md) |

@@ -23,7 +23,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     // Import edits and replacement spans always belong to the current snapshot.
     private sealed record Probe(XamlFileInput Input, int Start, GeneratorOptions Options, bool Dictionary,
         bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, bool SupportsGrid35, bool SupportsEditor36,
-        bool SupportsGrid37, bool SupportsEditor37, WpfBindingMigrationEdit? Import);
+        bool SupportsGrid37, bool SupportsEditor37, bool SupportsGrid38, bool SupportsEditor38, WpfBindingMigrationEdit? Import);
     private sealed record Candidates(Probe Probe, string Prefix, ImmutableArray<string> Members);
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Candidates?>> LastProbe = new();
 
@@ -60,7 +60,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     internal static WpfBindingMemberCompletion? Find(XamlFileInput input, Compilation compilation, GeneratorOptions options,
         bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
         bool implicitExtensions, bool supportsGrid35, bool supportsEditor36 = true,
-        bool supportsGrid37 = true, bool supportsEditor37 = true)
+        bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsGrid38 = true, bool supportsEditor38 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || caret < 0 || caret > input.Text.Length ||
@@ -68,7 +68,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             return null;
 
         if (attributeName && supportsEditor36 && WpfTypedXamlSyntaxCompletion.TryComplete(input, compilation, options, namespaceOnly,
-                caret, cancellationToken) is { } syntaxCompletion)
+                caret, cancellationToken, supportsEditor38) is { } syntaxCompletion)
             return syntaxCompletion;
 
         var start = caret;
@@ -87,7 +87,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             options, supportsEditor36, supportsEditor37);
         var key = new Probe(input with { Text = input.Text.Remove(start, span.Length) }, start, options,
             namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, supportsEditor36,
-            supportsGrid37, supportsEditor37, import?.Edits[0]);
+            supportsGrid37, supportsEditor37, supportsGrid38, supportsEditor38, import?.Edits[0]);
         var slot = LastProbe.GetOrCreateValue(compilation);
         var candidates = Volatile.Read(ref slot.Value);
         if (candidates?.Probe != key || !prefix.StartsWith(candidates.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -110,6 +110,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 ProbeMember = marker, Prefix = prefix, Members = members, SupportsGrid35 = supportsGrid35,
                 SupportsEditor36 = supportsEditor36,
                 SupportsGrid37 = supportsGrid35 && supportsGrid37,
+                SupportsGrid38 = supportsGrid38,
+                SupportsEditor38 = supportsEditor38,
                 SupportsEditor37 = supportsEditor36 && supportsEditor37
             };
             WpfNativeBindingCompiler.CollectPathMembers(input with { Text = text }, compilation, options, namespaceOnly,
@@ -385,11 +387,14 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                     !(column.Name.LocalName == "Column" && column.Name.Namespace == owner.Name.Namespace))
                     continue;
                 if (column.Attribute(key) is { } attr &&
-                    (key != "Searchable" || !bool.TryParse(attr.Value, out var enabled) || enabled))
+                    (key is not ("Searchable" or "FilterHeader") || !bool.TryParse(attr.Value, out var enabled) || enabled))
                     return true;
             }
             return false;
         }
+        bool HasHeaderFilters() => query.SupportsGrid38 &&
+            (bool.TryParse((owner.Attribute("FilterHeaders") ?? owner.Attribute(tx + "DataGrid.FilterHeaders"))?.Value, out var enabled) &&
+                enabled || HasColumnOption("FilterHeader"));
         bool CanQuery()
         {
             if (!context.Document.IsClassBacked || owner.Attribute("ItemsSource") is not { } source) return false;
@@ -450,7 +455,11 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
                 "LiveSorting" => (HasQueryOption("SortBy") || HasColumnOption("Sort")) && (typedSource ??= CanQuery()),
                 "LiveGrouping" => HasQueryOption("GroupBy") && (typedSource ??= CanQuery()),
-                "LiveFiltering" => (HasQueryOption("Search") || HasQueryOption("Filter") || HasColumnOption("Filter")) && (typedSource ??= CanQuery()),
+                "LiveFiltering" => (HasQueryOption("Search") || HasQueryOption("Filter") || HasColumnOption("Filter") || HasHeaderFilters()) &&
+                    (typedSource ??= CanQuery()),
+                "FilterHeaders" => query.SupportsGrid38 && (typedSource ??= CanQuery()),
+                "DeferFilterRefresh" => query.SupportsGrid38 &&
+                    (HasQueryOption("Search") || HasColumnOption("Filter") || HasHeaderFilters()) && (typedSource ??= CanQuery()),
                 "SortBy" => !HasColumnOption("Sort") && (typedSource ??= CanQuery()),
                 "SearchMembers" => !HasColumnOption("Searchable") && (typedSource ??= CanQuery()),
                 "Search" or "GroupBy" or "Filter" =>

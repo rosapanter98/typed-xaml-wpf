@@ -237,39 +237,73 @@ internal sealed partial class WpfNativeMarkupRewriter
             expression));
     }
 
-    private void ApplyColumnSummary(XElement column, XElement grid)
+    private void ApplyColumnHeader(XElement column, XElement grid)
     {
         column.Attribute("Summary")?.Remove();
-        if (IsDesignerPreview || columnSummaries is null || !columnSummaries.TryGetValue(column, out var summary))
-            return;
-
-        var owner = columnSummaryOwner!;
-        var ownerPrefix = Qualify(owner.NamespaceName);
-        grid.SetAttributeValue(owner.Namespace + (owner.LocalName + ".Enabled"), "True");
-        column.SetAttributeValue(owner.Namespace + (owner.LocalName + ".Slot"),
-            summary.Slot.ToString(CultureInfo.InvariantCulture));
+        if (IsDesignerPreview) return;
+        ColumnSummary? summary = null;
+        columnSummaries?.TryGetValue(column, out summary);
+        var hasFilter = columnFilterHeaders?.ContainsKey(column) == true;
+        if (summary is null && !hasFilter) return;
 
         XNamespace wpf = WpfXmlNamespaces.Presentation;
         var wpfPrefix = column.GetPrefixOfNamespace(wpf);
         var wpfQual = string.IsNullOrEmpty(wpfPrefix) ? string.Empty : wpfPrefix + ":";
-        var xPrefix = column.GetPrefixOfNamespace(WpfXmlNamespaces.Xaml) ?? Qualify(WpfXmlNamespaces.Xaml);
-        var summaryBinding = "{" + wpfQual + "Binding Path=Column.(" + ownerPrefix + ":" + owner.LocalName +
-            ".Text), RelativeSource={" + wpfQual + "RelativeSource AncestorType={" + xPrefix + ":Type " +
-            wpfQual + "DataGridColumnHeader}}}";
-        var automationName = string.IsNullOrEmpty(wpfPrefix)
-            ? XName.Get("AutomationProperties.Name")
-            : wpf + "AutomationProperties.Name";
-
+        var title = new XElement(wpf + "ContentPresenter", new XAttribute("Content", "{" + wpfQual + "Binding}"));
+        var content = new XElement(wpf + "StackPanel");
+        var heading = hasFilter && summary is not null ? new XElement(wpf + "DockPanel") : content;
+        if (heading != content) content.Add(heading);
+        heading.Add(title);
+        if (summary is not null)
+        {
+            var owner = columnSummaryOwner!;
+            var ownerPrefix = Qualify(owner.NamespaceName);
+            grid.SetAttributeValue(owner.Namespace + (owner.LocalName + ".Enabled"), "True");
+            column.SetAttributeValue(owner.Namespace + (owner.LocalName + ".Slot"),
+                summary.Slot.ToString(CultureInfo.InvariantCulture));
+            var xPrefix = column.GetPrefixOfNamespace(WpfXmlNamespaces.Xaml) ?? Qualify(WpfXmlNamespaces.Xaml);
+            var summaryBinding = "{" + wpfQual + "Binding Path=Column.(" + ownerPrefix + ":" + owner.LocalName +
+                ".Text), RelativeSource={" + wpfQual + "RelativeSource AncestorType={" + xPrefix + ":Type " +
+                wpfQual + "DataGridColumnHeader}}}";
+            var automationName = string.IsNullOrEmpty(wpfPrefix)
+                ? XName.Get("AutomationProperties.Name")
+                : wpf + "AutomationProperties.Name";
+            // Keep filter controls on the same baseline even if only some columns have summaries.
+            heading.Add(new XElement(wpf + "TextBlock",
+                hasFilter ? new XAttribute("Margin", "8,0,0,0") : null,
+                hasFilter ? new XAttribute("HorizontalAlignment", "Right") : null,
+                new XAttribute(owner.Namespace + (owner.LocalName + ".Enabled"), "True"),
+                new XAttribute("Text", summaryBinding),
+                new XAttribute("Opacity", "0.72"),
+                new XAttribute("FontWeight", "Normal"),
+                new XAttribute(automationName, summaryBinding)));
+        }
+        if (columnFilterHeaders is not null && columnFilterHeaders.TryGetValue(column, out var header))
+            content.Add(FilterHeaderPanel(header, wpf, wpfQual));
         column.Add(new XElement(wpf + "DataGridColumn.HeaderTemplate",
-            new XElement(wpf + "DataTemplate",
-                new XElement(wpf + "StackPanel",
-                    new XElement(wpf + "ContentPresenter", new XAttribute("Content", "{" + wpfQual + "Binding}")),
-                    new XElement(wpf + "TextBlock",
-                        new XAttribute(owner.Namespace + (owner.LocalName + ".Enabled"), "True"),
-                        new XAttribute("Text", summaryBinding),
-                        new XAttribute("Opacity", "0.72"),
-                        new XAttribute("FontWeight", "Normal"),
-                        new XAttribute(automationName, summaryBinding))))));
+            new XElement(wpf + "DataTemplate", content)));
+    }
+
+    private static XElement FilterHeaderPanel(ColumnFilterHeader header, XNamespace wpf, string wpfQual)
+    {
+        XName Attached(string name) => wpfQual.Length == 0 ? XName.Get(name) : wpf + name;
+        const string help = "Filter this column. Esc clears this filter. Ctrl+Shift+Delete clears all header filters.";
+        var input = new XElement(wpf + (header.Text ? "TextBox" : "ComboBox"),
+            new XAttribute("MinHeight", 24), new XAttribute("MinWidth", 64),
+            new XAttribute("FontWeight", "Normal"), new XAttribute("TabIndex", 0),
+            new XAttribute("ToolTip", help), new XAttribute(Attached("AutomationProperties.HelpText"), help),
+            header.Text ? new XAttribute("VerticalContentAlignment", "Center") : new XAttribute("IsSynchronizedWithCurrentItem", "False"));
+        var clear = new XElement(wpf + "Button", new XAttribute(Attached("DockPanel.Dock"), "Right"),
+            new XAttribute("Content", "×"), new XAttribute("MinWidth", 22), new XAttribute("TabIndex", 1),
+            new XAttribute("Padding", "2,0,2,0"), new XAttribute("Margin", "2,0,0,0"),
+            new XAttribute("Visibility", "Hidden"),
+            new XAttribute("ToolTip", "Clear filter (Esc). Right-click for all header filters."),
+            new XElement(wpf + "Button.ContextMenu", new XElement(wpf + "ContextMenu",
+                new XElement(wpf + "MenuItem", new XAttribute("Header", "Clear all header filters"),
+                    new XAttribute("InputGestureText", "Ctrl+Shift+Delete")))));
+        return new XElement(wpf + "DockPanel", new XAttribute(header.Property, header.Slot),
+            new XAttribute("Margin", "0,3,0,2"), new XAttribute(Attached("KeyboardNavigation.TabNavigation"), "Local"),
+            clear, input);
     }
 
     private string EmitColumnSummaries()
@@ -569,6 +603,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     private volatile bool[] activeSlots;
                     private bool observesRows;
                     private global::System.Collections.Generic.HashSet<object> removedRows;
+                    private global::System.Collections.Generic.Dictionary<int, object> replacements;
                     private int unchangedPrefix = -1;
                     private int expectedCount;
                     private bool rebuild;
@@ -617,6 +652,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         attached = false;
                         activeSlots = null;
                         removedRows = null;
+                        replacements = null;
                         unchangedPrefix = -1;
                         ClearBlocks();
                         global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
@@ -650,6 +686,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     {
                         if (!attached) return;
                         removedRows = null;
+                        replacements = null;
                         unchangedPrefix = -1;
                         recalculateAll = rebuild = true;
                         ScheduleUpdate();
@@ -694,15 +731,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                         if (removedRows != null && args.NewItems != null)
                             foreach (var row in args.NewItems)
                                 if (removedRows.Contains(row)) { InvalidateAll(); return; }
-                        TrackTail(args);
+                        TrackChanges(args);
                         rebuild = true;
                         ScheduleUpdate();
                     }
 
-                    // Only a contiguous sequence at the end of the *view* can leave
-                    // its prefix unchanged. Unknown indices, moves, replacements and
-                    // inserts before a new-item placeholder use the ordinary scan.
-                    private void TrackTail(global::System.Collections.Specialized.NotifyCollectionChangedEventArgs args)
+                    // Positions in the prefix are stable across tail edits and same-position
+                    // replacements. Indices belong to the view, never the source collection.
+                    private void TrackChanges(global::System.Collections.Specialized.NotifyCollectionChangedEventArgs args)
                     {
                         if (!rebuild)
                         {
@@ -720,6 +756,21 @@ internal sealed partial class WpfNativeMarkupRewriter
                         {
                             expectedCount = args.OldStartingIndex;
                             unchangedPrefix = global::System.Math.Min(unchangedPrefix, expectedCount);
+                        }
+                        else if (args.Action == global::System.Collections.Specialized.NotifyCollectionChangedAction.Replace &&
+                            args.OldStartingIndex >= 0 && args.OldStartingIndex == args.NewStartingIndex &&
+                            args.OldItems != null && args.NewItems != null && args.OldItems.Count == args.NewItems.Count &&
+                            args.OldStartingIndex <= expectedCount - args.OldItems.Count)
+                        {
+                            for (int n = 0; n < args.OldItems.Count; n++)
+                            {
+                                int index = args.OldStartingIndex + n;
+                                if (index >= unchangedPrefix) break; // Already covered by the tail scan.
+                                if (replacements == null) replacements = new global::System.Collections.Generic.Dictionary<int, object>();
+                                if (!replacements.TryGetValue(index, out var old)) old = blocks[index / 64].Rows[index % 64];
+                                if (!global::System.Object.ReferenceEquals(old, args.OldItems[n])) { unchangedPrefix = -1; return; }
+                                replacements[index] = args.NewItems[n];
+                            }
                         }
                         else unchangedPrefix = -1;
                     }
@@ -807,8 +858,23 @@ internal sealed partial class WpfNativeMarkupRewriter
                         global::System.Collections.Generic.List<object> rows = null;
                         int prefix = unchangedPrefix;
                         int end = expectedCount;
+                        var pending = replacements;
+                        replacements = null;
                         unchangedPrefix = -1;
-                        if (prefix > 0 && grid.Items.Count == end)
+                        if (prefix > 0 && grid.Items.Count != end) prefix = -1;
+                        if (prefix > 0 && pending != null)
+                        {
+                            foreach (var change in pending)
+                            {
+                                int index = change.Key;
+                                if (index >= prefix) continue; // A subsequent removal shortened the prefix.
+                                if (!global::System.Object.ReferenceEquals(grid.Items[index], change.Value)) { prefix = -1; break; }
+                                var changed = blocks[index / 64];
+                                changed.Rows[index % 64] = change.Value;
+                                changed.Invalidate();
+                            }
+                        }
+                        if (prefix > 0)
                         {
                             count = prefix;
                             for (int i = prefix; i < end; i++) Sync(grid.Items[i]);

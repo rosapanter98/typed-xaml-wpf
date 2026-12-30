@@ -1384,6 +1384,18 @@ Here `$run` is a fresh output directory and `$verified` contains the receipt.
 ./eng/Measure-WpfBindings.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run 'direct-templates') -DirectTemplates -RowCount 250000 -Repetitions 12
 ~~~
 
+The [3.10 comparison](BindingComparison.md#templates-and-read-only-grids-in-310)
+used eight pairs per workload. With `$verified` pointing to a verified
+3.10 package, run both commands below in a fresh directory to compare
+the standard direct cells with the optional renderer. The
+`-DirectRenderCells` switch includes `-DirectTemplates`. Each run also
+measures stock WPF.
+
+~~~powershell
+./eng/Measure-WpfBindings.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run 'direct') -DirectTemplates -RowCount 250000 -Repetitions 8
+./eng/Measure-WpfBindings.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run 'render') -DirectRenderCells -RowCount 250000 -Repetitions 8
+~~~
+
 This mode builds separate stock and direct BAML views. Each pair exercises
 one column in a detached, recycling DataGrid. Before timing, the fixture
 checks the binding or trigger type and the output at every scroll position.
@@ -1403,6 +1415,13 @@ All measurements include layout and dispatcher processing.
 - **Repeated notifications** use the same decimal column in `SameAmount`.
   Scrolling still visits distinct prices. During updates the price stays
   constant, so the fixture checks the getter count for each visible row.
+- **Distinct values** use `UniqueAmount` to change every visible price to a
+  new number each sweep. `Date` alternates dates formatted as `yyyy-MM-dd`.
+- **Cards** exercise recycling a two-label template. The result records
+  whether the compiler generated a visual tree. This measures warm recycling.
+- **Drawing** in `DrawAmount` includes clearing and rendering a WPF bitmap
+  in each update. The fixture checks that price pixels changed. This includes
+  software rasterization and excludes display composition and monitor latency.
 
 Each workload discards seven warm-up pairs. An even number of measured
 pairs balances which implementation goes first. Use a multiple of four

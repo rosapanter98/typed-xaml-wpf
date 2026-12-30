@@ -5,6 +5,8 @@ namespace TypedXaml.Wpf.Tool;
 
 internal static partial class Program
 {
+    private const string EjectedBindingBatch = "TypedXaml.Ejected.BindingBatch.cs";
+
     private static async Task EjectAsync(string project, string scratch, bool apply, CancellationToken token)
     {
         var root = Path.GetDirectoryName(project)!;
@@ -46,7 +48,7 @@ internal static partial class Program
         await graph.CheckExclusivePageOwnersAsync(plan.Values.Where(change => change.Original is not null)
             .Select(change => change.File), token);
 
-        var pagesByFramework = exports.ToDictionary(export => export.Framework, export => export.Pages, StringComparer.OrdinalIgnoreCase);
+        var byFramework = exports.ToDictionary(export => export.Framework, StringComparer.OrdinalIgnoreCase);
         var projectEdit = new PreparedMigration(project, authoredProject.Bytes, authoredProject.Encode(stockProject));
         CheckCurrent(projectEdit);
         var migrations = plan.Values.OrderBy(change => change.File, StringComparer.OrdinalIgnoreCase).Append(projectEdit).ToArray();
@@ -63,7 +65,7 @@ internal static partial class Program
             var stockBuild = Path.Combine(run.Workspace, "stock-build");
             (string Configuration, string Framework, string Artifacts)[] targets = [];
             string? defaultConfiguration = null;
-            if (exports.Any(export => export.Pages.Count > 0))
+            if (exports.Any(export => export.Pages.Count > 0 || export.IncludeBindingBatch))
             {
                 var configurations = await graph.ReadEjectionConfigurationsAsync(stockBuild, verificationToken);
                 defaultConfiguration = configurations[0];
@@ -78,7 +80,7 @@ internal static partial class Program
                 foreach (var target in targets)
                 {
                     var missing = await graph.FindMissingCompileItemsAsync(target.Artifacts, target.Configuration, target.Framework,
-                        pagesByFramework[target.Framework], target.Configuration == defaultConfiguration, verificationToken);
+                        byFramework[target.Framework], target.Configuration == defaultConfiguration, verificationToken);
                     if (missing.Length > 0)
                         required.Add(new EjectedCompileItems(target.Configuration, frameworks.Count == 1 ? null : target.Framework, missing));
                 }
@@ -98,7 +100,7 @@ internal static partial class Program
             foreach (var target in targets)
             {
                 var missing = await graph.FindMissingCompileItemsAsync(target.Artifacts, target.Configuration, target.Framework,
-                    pagesByFramework[target.Framework], target.Configuration == defaultConfiguration, verificationToken);
+                    byFramework[target.Framework], target.Configuration == defaultConfiguration, verificationToken);
                 if (missing.Length > 0)
                     throw new InvalidDataException($"The ejected project's Compile items are missing {string.Join(", ", missing)} " +
                         $"[{target.Configuration}, {target.Framework}].");
@@ -112,6 +114,17 @@ internal static partial class Program
         Dictionary<string, PreparedMigration> ReadPlan(EjectionExport export)
         {
             var changes = new Dictionary<string, PreparedMigration>(StringComparer.OrdinalIgnoreCase);
+            if (export.IncludeBindingBatch)
+            {
+                // Preserve authored Begin calls. With no generated queue, the partial calls
+                // disappear and the stock WPF bindings continue to refresh synchronously.
+                using var reader = new StreamReader(typeof(Program).Assembly.GetManifestResourceStream("TypedXaml.Wpf.BindingBatch.cs")
+                    ?? throw new InvalidDataException("The tool is missing its BindingBatch source."));
+                var source = "#define TYPEDXAML_WPF_BINDING_BATCH_API" + Environment.NewLine + reader.ReadToEnd();
+                var edit = new PreparedMigration(Path.Combine(root, EjectedBindingBatch), null, System.Text.Encoding.UTF8.GetBytes(source));
+                CheckCurrent(edit);
+                changes.Add(edit.File, edit);
+            }
             foreach (var page in export.Pages)
             {
                 token.ThrowIfCancellationRequested();

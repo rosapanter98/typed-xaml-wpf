@@ -186,6 +186,16 @@ order and requires exactly one visual child:
   same branch, the existing visual is reused and its `DataContext` is updated
   in place without re-instantiating the template.
 
+In 3.10, a match host can also keep one inactive display tree per eligible
+branch. A simple panel with bound text can be reused when you switch back.
+An editor, custom control or styled tree takes the regular WPF path.
+Switching to a different branch discards an editor. Unloading and reloading
+the active view with the same data context keeps it.
+
+Bind draft text to the record if it needs to follow a particular record.
+Switching between two records of the same type can keep the active control,
+and removing a parent can clear an inherited data context.
+
 `<tx:Match>` requires an inline child of a class-backed WPF view and compiles
 to a stock `ContentControl` with keyed `DataTemplate` resources (zero runtime
 DLLs). Use `<tx:Switch>` when matching enum or scalar values, and

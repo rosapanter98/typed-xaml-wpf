@@ -65,6 +65,8 @@
           Pack="true" PackagePath="build\" />
     <None Include="..\TypedXaml.Wpf.Build\buildTransitive\TypedXaml.Wpf.Verification.cs"
           Pack="true" PackagePath="build\" />
+    <None Include="..\TypedXaml.Wpf.Build\buildTransitive\TypedXaml.Wpf.BindingBatch.cs"
+          Pack="true" PackagePath="build\" />
   </ItemGroup>
   <!-- Package documentation and license notices. -->
   <ItemGroup>

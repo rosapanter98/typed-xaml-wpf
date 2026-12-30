@@ -51,7 +51,7 @@ internal static partial class WpfNativeDirectBindingEmitter
     // the source during notification. Writers retain their independent lifetimes.
     private static Dictionary<string, string>? EmitSharedHops(
         StringBuilder sb, string indent, string observation, List<Hop> hops,
-        IReadOnlyList<WpfNativeDirectBindingPlanner.DirectEntry> entries)
+        IReadOnlyList<WpfNativeDirectBindingPlanner.DirectEntry> entries, HashSet<string> twoWaySelectors)
     {
         if (hops.Count < 2) return null;
         Dictionary<string, string>? setters = null;
@@ -61,7 +61,12 @@ internal static partial class WpfNativeDirectBindingEmitter
             var setter = "Set" + first;
             var handler = "Changed" + first;
             var names = group.Select(hop => hop.NextProperty).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            EmitBindingQueue(sb, indent, observation, "_queue" + first, handler, names);
+            int Route(Hop hop) => Array.FindIndex(names,
+                name => string.Equals(name, hop.NextProperty, StringComparison.OrdinalIgnoreCase));
+            EmitBindingQueue(sb, indent, observation, "_queue" + first, handler, names,
+                twoWaySelectors.Count == 0 ? null : group
+                    .Where(hop => RequiresSynchronousUpdate(hop.Entry, twoWaySelectors))
+                    .Select(Route).Distinct().ToArray(), group.Count);
             setters ??= new(StringComparer.Ordinal);
             sb.Append(indent).Append("private void ").Append(setter).Append("(ref ").Append(observation)
                 .AppendLine("? slot, global::System.ComponentModel.INotifyPropertyChanged? next)");
@@ -95,12 +100,16 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("    if (session.source is null) return;");
             sb.Append(indent).Append("    if (args != null) route = _queue").Append(first).AppendLine(".Match(args.PropertyName);");
             sb.Append(indent).Append("    bool all = route == ").Append(observation).AppendLine(".BindingQueue.All;");
+            var ordinal = 0;
             foreach (var hop in group.OrderBy(h => h.Entry.TargetPropertyName == "ItemsSource" ? 0 : 1))
             {
                 sb.Append(indent).Append("    if (ReferenceEquals(registration, session.").Append(hop.FieldName)
-                    .Append(") && (all || route == ").Append(Array.FindIndex(names,
-                        name => string.Equals(name, hop.NextProperty, StringComparison.OrdinalIgnoreCase)))
-                    .Append(")) ");
+                    .Append(") && (all || route == ").Append(Route(hop)).AppendLine();
+                sb.AppendLine("#if " + SharedDispatcherQueueSymbol);
+                sb.Append(indent).Append("        || route == ").Append(observation)
+                    .Append(".BindingQueue.BatchFirst - ").Append(ordinal++).AppendLine();
+                sb.AppendLine("#endif");
+                sb.Append(indent).Append("        )) ");
                 EmitNotification(sb, hop.Entry, hop.EntryIndex);
             }
             sb.Append(indent).AppendLine("}");

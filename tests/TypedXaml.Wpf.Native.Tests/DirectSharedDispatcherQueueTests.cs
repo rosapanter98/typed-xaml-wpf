@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using TypedXaml.Wpf.Core.Emission;
 using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
@@ -637,8 +639,8 @@ public sealed partial class DirectBindingTests
         {
             xamlLines.Append("    <TextBlock x:Name=\"L").Append(i).Append("\" Text=\"{Bind P").Append(i).AppendLine(", Mode=OneWay}\" />");
             vmProps.Append("    private string p").Append(i).Append(" = \"init").Append(i).AppendLine("\";");
-            vmProps.Append("    public string P").Append(i).Append(" { get => Volatile.Read(ref p").Append(i)
-                .Append("); set { Volatile.Write(ref p").Append(i).Append(", value); PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(P")
+            vmProps.Append("    public string P").Append(i).Append(" { get { Reads++; return Volatile.Read(ref p").Append(i)
+                .Append("); } set { Volatile.Write(ref p").Append(i).Append(", value); PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(P")
                 .Append(i).AppendLine("))); } }");
         }
         xamlLines.Append("</StackPanel>");
@@ -650,6 +652,8 @@ public sealed partial class DirectBindingTests
         public sealed class WideVm : INotifyPropertyChanged
         {
             public event PropertyChangedEventHandler? PropertyChanged;
+            public int Reads;
+            public void Refresh() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         {{vmProps}}
         }
         """, implicitProperties: true, implicitExtensions: true, directBindings: true);
@@ -689,6 +693,30 @@ public sealed partial class DirectBindingTests
             Assert.Equal("sixty-three", ((TextBlock)view.FindName("L63")).Text);
             Assert.Equal("sixty-four", ((TextBlock)view.FindName("L64")).Text);
             Assert.Equal("sixty-five", ((TextBlock)view.FindName("L65")).Text);
+
+            var begin = ResolveBeginBatch(asm);
+            vm.Reads = 0;
+            using (begin(dispatcher))
+            {
+                for (int i = 0; i < 500; i++)
+                {
+                    vm.P63 = "a" + i;
+                    vm.P65 = "b" + i;
+                }
+                Assert.Equal(0, (int)vm.Reads);
+            }
+            Assert.Equal(2, (int)vm.Reads);
+            Assert.Equal("a499", ((TextBlock)view.FindName("L63")).Text);
+            Assert.Equal("b499", ((TextBlock)view.FindName("L65")).Text);
+            vm.Reads = 0;
+            using (begin(dispatcher))
+            {
+                vm.P63 = "before";
+                vm.Refresh();
+                vm.P65 = "after";
+            }
+            Assert.Equal(66, (int)vm.Reads);
+            Assert.Equal("after", ((TextBlock)view.FindName("L65")).Text);
         });
     }
 
@@ -1049,5 +1077,572 @@ public sealed partial class DirectBindingTests
         Assert.Null(error2);
         Assert.Equal("D1-49:49", result1);
         Assert.Equal("D2-49:49", result2);
+    }
+
+    private static Func<Dispatcher, IDisposable> ResolveBeginBatch(System.Reflection.Assembly assembly)
+    {
+        var applicationType = assembly.GetType("TypedXaml.Wpf.BindingBatch");
+        var sessionType = applicationType
+            ?? assembly.GetTypes().Single(t => t.Name == "DirectSession");
+        var method = sessionType.GetMethod(
+            applicationType != null ? "Begin" : "BeginBatch",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+        Assert.NotNull(method);
+        Assert.True(method.ReturnType.IsValueType, "BatchScope must be a value type for zero-allocation batching.");
+        return dispatcher =>
+        {
+            try { return (IDisposable)method.Invoke(null, new object[] { dispatcher })!; }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        };
+    }
+
+    private const string BatchApi = "TYPEDXAML_WPF_BINDING_BATCH_API";
+
+    private static string ReadBatchApi()
+    {
+        using var input = typeof(DirectBindingTests).Assembly.GetManifestResourceStream("BindingBatch.cs");
+        using var reader = new StreamReader(input!);
+        return reader.ReadToEnd();
+    }
+
+    private static NativeFixture PrepareBatchApplication(string caller = "", NativeFixture? model = null)
+    {
+        var fixture = model ?? PrepareSharedDispatcherQueue();
+        return PrepareQueuedTargets(fixture with
+        {
+            Compilation = fixture.Compilation.AddSyntaxTrees(
+                CSharpSyntaxTree.ParseText(ReadBatchApi()), CSharpSyntaxTree.ParseText(caller))
+        }, true, WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol, BatchApi);
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_ui_batch_compiles_without_direct_sites_in_stock_and_markup_builds()
+    {
+        const string caller = """
+            using TypedXaml.Wpf;
+            public class Host : System.Windows.Controls.UserControl
+            {
+                public void Update()
+                {
+                    using (BindingBatch.Begin(Dispatcher)) { }
+                }
+            }
+            """;
+        var parse = new CSharpParseOptions(LanguageVersion.CSharp7_3).WithPreprocessorSymbols(BatchApi);
+        var compilation = CSharpCompilation.Create("StockFallback",
+            [CSharpSyntaxTree.ParseText(ReadBatchApi(), parse), CSharpSyntaxTree.ParseText(caller, parse)],
+            PrepareSharedDispatcherQueue().Compilation.References,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, generalDiagnosticOption: ReportDiagnostic.Error));
+        NativeFixture.AssertCompiles(compilation);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_dispatcher_queue_ui_batch_coalesces_500_mutations_into_single_update(bool shared)
+    {
+        var fixture = shared ? PrepareBatchApplication() : PrepareSharedDispatcherQueue();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var beginBatch = ResolveBeginBatch(asm);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SharedQueueVm", true)!)!;
+            view.DataContext = vm;
+            var titleLabel = (TextBlock)view.FindName("TitleLabel");
+            var countLabel = (TextBlock)view.FindName("CountLabel");
+            var dispatcher = view.Dispatcher;
+
+            int titleReads = 0, countReads = 0;
+            vm.OnRead = new Action<string>(prop =>
+            {
+                if (prop == "Title") titleReads++;
+                else if (prop == "Count") countReads++;
+            });
+
+            // Outside a batch, UI-thread updates remain immediately synchronous.
+            vm.Title = "sync-before";
+            Assert.Equal("sync-before", titleLabel.Text);
+            Assert.Equal(1, titleReads);
+            Assert.Equal(0, countReads);
+
+            titleReads = 0;
+            countReads = 0;
+
+            using (beginBatch(dispatcher))
+            {
+                for (int i = 1; i <= 500; i++)
+                {
+                    vm.Title = "burst-" + i;
+                    vm.Count = i;
+                }
+
+                Assert.Equal(0, titleReads);
+                Assert.Equal(0, countReads);
+                Assert.Equal("sync-before", titleLabel.Text);
+                Assert.Equal("0", countLabel.Text);
+            }
+
+            Assert.Equal(1, titleReads);
+            Assert.Equal(1, countReads);
+            Assert.Equal("burst-500", titleLabel.Text);
+            Assert.Equal("500", countLabel.Text);
+
+            // A second batch reuses the buffer cleanly and normal UI updates stay synchronous afterward.
+            titleReads = 0;
+            countReads = 0;
+            using (beginBatch(dispatcher))
+            {
+                for (int i = 1; i <= 50; i++) vm.Title = "second-" + i;
+                Assert.Equal(0, titleReads);
+            }
+            Assert.Equal(1, titleReads);
+            Assert.Equal("second-50", titleLabel.Text);
+
+            titleReads = 0;
+            vm.Title = "sync-after";
+            Assert.Equal("sync-after", titleLabel.Text);
+            Assert.Equal(1, titleReads);
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_ui_batch_nested_scopes_flush_only_on_outermost_dispose()
+    {
+        var fixture = PrepareBatchApplication("""
+                using System;
+                using System.Windows.Threading;
+                using TypedXaml.Wpf;
+                namespace NativePrepareFixture;
+                public static class DirectBatchCaller
+                {
+                    public static void RunNested(SharedQueueVm vm, Dispatcher dispatcher, Action assertInnerUnflushed)
+                    {
+                        using var outer = BindingBatch.Begin(dispatcher);
+                        vm.Title = "outer-1";
+                        using (var inner = BindingBatch.Begin(dispatcher))
+                        {
+                            for (int i = 1; i <= 100; i++)
+                                vm.Title = "inner-" + i;
+                            vm.Count = 42;
+                            inner.Dispose();
+                        }
+                        assertInnerUnflushed();
+                        vm.Title = "outer-final";
+                        outer.Dispose();
+                    }
+                }
+                """);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SharedQueueVm", true)!)!;
+            view.DataContext = vm;
+            var titleLabel = (TextBlock)view.FindName("TitleLabel");
+            var countLabel = (TextBlock)view.FindName("CountLabel");
+            var dispatcher = view.Dispatcher;
+
+            int titleReads = 0, countReads = 0;
+            vm.OnRead = new Action<string>(prop =>
+            {
+                if (prop == "Title") titleReads++;
+                else if (prop == "Count") countReads++;
+            });
+
+            bool checkedInner = false;
+            var callerType = asm.GetType("NativePrepareFixture.DirectBatchCaller", true)!;
+            var runNested = callerType.GetMethod("RunNested")!;
+            runNested.Invoke(null, new object[]
+            {
+                (object)vm,
+                dispatcher,
+                new Action(() =>
+                {
+                    checkedInner = true;
+                    Assert.Equal(0, titleReads);
+                    Assert.Equal(0, countReads);
+                    Assert.Equal("init", titleLabel.Text);
+                    Assert.Equal("0", countLabel.Text);
+                })
+            });
+
+            Assert.True(checkedInner);
+            Assert.Equal(1, titleReads);
+            Assert.Equal(1, countReads);
+            Assert.Equal("outer-final", titleLabel.Text);
+            Assert.Equal("42", countLabel.Text);
+
+            titleReads = 0;
+            vm.Title = "post-nested-sync";
+            Assert.Equal(1, titleReads);
+            Assert.Equal("post-nested-sync", titleLabel.Text);
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_ui_batch_exception_restores_depth_and_flushes_cleanly()
+    {
+        var fixture = PrepareBatchApplication();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var beginBatch = ResolveBeginBatch(asm);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SharedQueueVm", true)!)!;
+            view.DataContext = vm;
+            var titleLabel = (TextBlock)view.FindName("TitleLabel");
+            var dispatcher = view.Dispatcher;
+
+            int titleReads = 0;
+            vm.OnRead = new Action<string>(prop =>
+            {
+                if (prop == "Title") titleReads++;
+            });
+
+            // Exception inside outermost batch still decrements batchDepth to 0 and flushes coalesced updates.
+            Assert.Throws<InvalidOperationException>((Action)(() =>
+            {
+                using (beginBatch(dispatcher))
+                {
+                    for (int i = 1; i <= 50; i++) vm.Title = "before-throw-" + i;
+                    throw new InvalidOperationException("simulated batch failure");
+                }
+            }));
+
+            Assert.Equal(1, titleReads);
+            Assert.Equal("before-throw-50", titleLabel.Text);
+
+            // Subsequent synchronous UI update is NOT wedged.
+            titleReads = 0;
+            vm.Title = "after-throw-sync";
+            Assert.Equal(1, titleReads);
+            Assert.Equal("after-throw-sync", titleLabel.Text);
+
+            // Exception inside a nested inner batch unwinds only the inner depth; outer still batches and flushes once.
+            titleReads = 0;
+            using (beginBatch(dispatcher))
+            {
+                vm.Title = "outer-start";
+                Assert.Throws<InvalidOperationException>((Action)(() =>
+                {
+                    using (beginBatch(dispatcher))
+                    {
+                        vm.Title = "inner-throw";
+                        throw new InvalidOperationException("simulated inner failure");
+                    }
+                }));
+
+                Assert.Equal(0, titleReads);
+                Assert.Equal("after-throw-sync", titleLabel.Text);
+                vm.Title = "outer-after-inner-throw";
+            }
+
+            Assert.Equal(1, titleReads);
+            Assert.Equal("outer-after-inner-throw", titleLabel.Text);
+
+            titleReads = 0;
+            vm.Title = "sync-final";
+            Assert.Equal(1, titleReads);
+            Assert.Equal("sync-final", titleLabel.Text);
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_ui_batch_ignores_superseded_models_and_disposed_scope_copies()
+    {
+        var fixture = PrepareBatchApplication();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var begin = ResolveBeginBatch(asm);
+            var type = asm.GetType("NativePrepareFixture.SharedQueueVm", true)!;
+            dynamic first = Activator.CreateInstance(type)!;
+            dynamic second = Activator.CreateInstance(type)!;
+            second.Title = "second";
+            view.DataContext = first;
+            var label = (TextBlock)view.FindName("TitleLabel");
+            var outer = begin(view.Dispatcher);
+            var original = begin(view.Dispatcher);
+            first.Title = "stale";
+            original.Dispose();
+            view.DataContext = second;
+            first.OnRead = new Action<string>(_ => throw new OperationCanceledException("Read a detached model"));
+            var next = begin(view.Dispatcher);
+            second.Title = "latest";
+            original.Dispose();
+            outer.Dispose();
+            Assert.Equal("second", label.Text);
+            next.Dispose();
+            Assert.Equal("latest", label.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_dispatcher_queue_ui_batch_flushes_other_routes_when_a_getter_throws(bool wildcard)
+    {
+        var fixture = PrepareBatchApplication();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var begin = ResolveBeginBatch(asm);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SharedQueueVm", true)!)!;
+            view.DataContext = vm;
+            int failedReads = 0, countReads = 0;
+            vm.OnRead = new Action<string>(name =>
+            {
+                if (name == "Title")
+                {
+                    failedReads++;
+                    throw new OperationCanceledException("Canceled");
+                }
+                countReads++;
+            });
+            var update = begin(view.Dispatcher);
+            vm.Title = "canceled";
+            vm.Count = 17;
+            if (wildcard) vm.Wildcard("still canceled", 17);
+            Assert.Throws<OperationCanceledException>(() => update.Dispose());
+            Assert.Equal("17", ((TextBlock)view.FindName("CountLabel")).Text);
+            Assert.Equal(1, failedReads);
+            Assert.Equal(1, countReads);
+            vm.OnRead = null;
+            using (begin(view.Dispatcher))
+            {
+                vm.Title = "recovered";
+                vm.Count = 42;
+            }
+            Assert.Equal("recovered", ((TextBlock)view.FindName("TitleLabel")).Text);
+            Assert.Equal("42", ((TextBlock)view.FindName("CountLabel")).Text);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_dispatcher_queue_ui_batch_drains_reentrant_scopes_without_recursing_through_views(bool writesDuringFlush)
+    {
+        var fixture = PrepareBatchApplication();
+        RunOnSta(() =>
+        {
+            var (asm, first) = LoadLiveView(fixture);
+            var begin = ResolveBeginBatch(asm);
+            var type = asm.GetType("NativePrepareFixture.SharedQueueVm", true)!;
+            int depth = 0, maxDepth = 0;
+            var views = new List<UserControl>();
+            using (begin(first.Dispatcher))
+            {
+                for (int i = 0; i < 40; i++)
+                {
+                    var view = i == 0 ? first : ParseLiveView(asm, fixture.Result.PreparedXaml);
+                    views.Add(view);
+                    dynamic row = Activator.CreateInstance(type)!;
+                    view.DataContext = row;
+                    row.OnRead = new Action<string>(name =>
+                    {
+                        if (name != "Title") return;
+                        maxDepth = Math.Max(maxDepth, ++depth);
+                        using (begin(first.Dispatcher))
+                        {
+                            if (writesDuringFlush) row.Count = 77;
+                        }
+                        --depth;
+                    });
+                    row.Title = "updated";
+                }
+            }
+            Assert.Equal(1, maxDepth);
+            foreach (var view in views)
+            {
+                Assert.Equal("updated", ((TextBlock)view.FindName("TitleLabel")).Text);
+                Assert.Equal(writesDuringFlush ? "77" : "0", ((TextBlock)view.FindName("CountLabel")).Text);
+            }
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_ui_batch_keeps_editor_writes_synchronous_in_a_mixed_view()
+    {
+        var fixture = PrepareBatchApplication(model: NativeTestSchema.Prepare("""
+            <StackPanel>
+                <TextBox x:Name="Editor" Text="{Bind Code, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock x:Name="Preview" Text="{Bind Title, Mode=OneWay}" />
+            </StackPanel>
+            """, dataType: "local:Draft", extraSource: """
+                using System.ComponentModel;
+                namespace NativePrepareFixture;
+                public sealed class Draft : INotifyPropertyChanged
+                {
+                    public event PropertyChangedEventHandler? PropertyChanged;
+                    private string code = "initial";
+                    private string title = "before";
+                    public string Code
+                    {
+                        get => code;
+                        set
+                        {
+                            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Code)));
+                            if (value == "invalid") throw new System.ArgumentException();
+                            code = value;
+                        }
+                    }
+                    public string Title
+                    {
+                        get => title;
+                        set { title = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Title))); }
+                    }
+                }
+                """, implicitProperties: true, implicitExtensions: true, directBindings: true));
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var begin = ResolveBeginBatch(asm);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.Draft", true)!)!;
+            view.DataContext = vm;
+            var editor = (TextBox)view.FindName("Editor");
+            var preview = (TextBlock)view.FindName("Preview");
+            Assert.Null(editor.GetBindingExpression(TextBox.TextProperty));
+            using (begin(view.Dispatcher))
+            {
+                vm.Title = "after";
+                editor.Text = "invalid";
+                Assert.Equal("before", preview.Text);
+            }
+            Assert.Equal("initial", (string)vm.Code);
+            Assert.Equal("invalid", editor.Text);
+            Assert.Equal("after", preview.Text);
+            editor.Text = "accepted";
+            Assert.Equal("accepted", (string)vm.Code);
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_ui_batch_keeps_shared_nested_lists_synchronous_with_selection()
+    {
+        var fixture = PrepareBatchApplication(model: NativeTestSchema.Prepare("""
+            <StackPanel>
+                <TextBlock Text="{Bind Options.Listeners}" />
+                <ComboBox x:Name="Picker" ItemsSource="{Bind Options.Rows}" SelectedValue="{Bind Pick}" SelectedValuePath="Id" />
+            </StackPanel>
+            """, dataType: "local:SelectorModel", extraSource: SelectionSource + """
+
+                public sealed class SelectorModel : INotifyPropertyChanged
+                {
+                    public event PropertyChangedEventHandler? PropertyChanged;
+                    public SelectionModel Options { get; } = new();
+                    private int? pick = 22;
+                    public int? Pick
+                    {
+                        get => pick;
+                        set { pick = value; PropertyChanged?.Invoke(this, new(nameof(Pick))); }
+                    }
+                }
+                """, implicitProperties: true, implicitExtensions: true, directBindings: true));
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var begin = ResolveBeginBatch(asm);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SelectorModel", true)!)!;
+            vm.Options.Fill();
+            view.DataContext = vm;
+            var picker = (ComboBox)view.FindName("Picker");
+            Assert.Null(picker.GetBindingExpression(ComboBox.SelectedValueProperty));
+            Assert.Equal(22, picker.SelectedValue);
+            using (begin(view.Dispatcher))
+            {
+                vm.Options.Replace();
+                vm.Options.Add(33);
+                vm.Pick = 33;
+            }
+            Assert.Same((object)vm.Options.Rows, picker.ItemsSource);
+            Assert.Equal(33, picker.SelectedValue);
+            Assert.Equal(33, (int?)vm.Pick);
+        });
+    }
+
+    [Fact]
+    public void Shared_dispatcher_queue_ui_batch_handles_reentrancy_wildcards_and_rejects_background_thread()
+    {
+        var fixture = PrepareBatchApplication();
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var beginBatch = ResolveBeginBatch(asm);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.SharedQueueVm", true)!)!;
+            view.DataContext = vm;
+            var titleLabel = (TextBlock)view.FindName("TitleLabel");
+            var countLabel = (TextBlock)view.FindName("CountLabel");
+            var dispatcher = view.Dispatcher;
+
+            // Calling BeginBatch off the UI thread must throw InvalidOperationException and not wedge UI updates.
+            Assert.Throws<InvalidOperationException>(() =>
+                Task.Run(() => beginBatch(dispatcher)).GetAwaiter().GetResult());
+
+            int titleReads = 0, countReads = 0;
+            vm.OnRead = new Action<string>(prop =>
+            {
+                if (prop == "Title") titleReads++;
+                else if (prop == "Count") countReads++;
+            });
+
+            // Wildcard coalesces preceding and following property updates into one refresh.
+            using (var scope = beginBatch(dispatcher))
+            {
+                vm.Title = "superseded";
+                Assert.Throws<InvalidOperationException>(() =>
+                    Task.Run(scope.Dispose).GetAwaiter().GetResult());
+                vm.Wildcard("wild-final", 77);
+                vm.Count = 88;
+                Assert.Equal(0, titleReads);
+                Assert.Equal(0, countReads);
+            }
+            Assert.Equal(1, titleReads);
+            Assert.Equal(1, countReads);
+            Assert.Equal("wild-final", titleLabel.Text);
+            Assert.Equal("88", countLabel.Text);
+
+            // Re-entrant property change and nested batch during flush complete cleanly.
+            titleReads = 0;
+            countReads = 0;
+            bool triggeredReentrant = false;
+            vm.OnRead = new Action<string>(prop =>
+            {
+                if (prop == "Title")
+                {
+                    titleReads++;
+                    if (!triggeredReentrant)
+                    {
+                        triggeredReentrant = true;
+                        using (beginBatch(dispatcher))
+                        {
+                            vm.Count = 101;
+                            vm.Count = 202;
+                        }
+                    }
+                }
+                else if (prop == "Count") countReads++;
+            });
+
+            using (beginBatch(dispatcher))
+            {
+                vm.Title = "reentrant-trigger";
+                vm.Count = 50;
+            }
+
+            Assert.True(triggeredReentrant);
+            Assert.Equal(1, titleReads);
+            Assert.Equal(1, countReads);
+            Assert.Equal("reentrant-trigger", titleLabel.Text);
+            Assert.Equal("202", countLabel.Text);
+
+            // Synchronous updates after re-entrant flush remain immediate.
+            vm.OnRead = null;
+            vm.Title = "clean-after-reentry";
+            Assert.Equal("clean-after-reentry", titleLabel.Text);
+        });
     }
 }

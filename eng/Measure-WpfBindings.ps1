@@ -11,7 +11,8 @@ param(
     [switch]$ConditionalExpressions,
     [switch]$ActiveBranches,
     [switch]$StockMultiBinding,
-    [switch]$Summaries
+    [switch]$Summaries,
+    [switch]$DirectRenderCells
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The WPF binding benchmark requires Windows.' }
@@ -34,6 +35,10 @@ if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
 }
 if ($ActiveBranches -and !$ConditionalExpressions) {
     throw 'Use ActiveBranches with ConditionalExpressions.'
+}
+if ($DirectRenderCells) {
+    if ([version]($version.Split('-')[0]) -lt [version]'3.10.0') { throw 'DirectRenderCells requires Typed XAML 3.10 or later.' }
+    $DirectTemplates = $true
 }
 if ($StockMultiBinding -and (!$ConditionalExpressions -or $ActiveBranches)) {
     throw 'Use StockMultiBinding with ConditionalExpressions without ActiveBranches.'
@@ -119,6 +124,7 @@ try {
         '-p:ImportDirectoryPackagesProps=false')
     if ($typedSearch) { $buildOptions += '-p:UseTypedSearch=true' }
     if ($DirectTemplates) { $buildOptions += '-p:UseDirectTemplates=true', '-p:TypedXamlDirectBindings=true' }
+    if ($DirectRenderCells) { $buildOptions += '-p:TypedXamlDirectRenderCells=true' }
     if ($ConditionalExpressions) { $buildOptions += '-p:UseConditionalExpressions=true', '-p:TypedXamlDirectBindings=true' }
     if ($ActiveBranches) { $buildOptions += '-p:TypedXamlActiveBranches=true' }
     if ($Summaries) { $buildOptions += '-p:UseSummaries=true' }
@@ -238,7 +244,10 @@ try {
     }
     $modes = if ($DirectTemplates) { 'Stock', 'Direct' } else { 'Stock', 'Typed' }
     $workloads = if ($DirectTemplates) {
-        'Flat', 'Dotted', 'Style', 'Template', 'Multi', 'Amount', 'Status', 'TwoLabels', 'SameAmount'
+        if ([version]($version.Split('-')[0]) -ge [version]'3.10.0' -and $run.CompiledCard -ne $true) {
+            throw 'The typed card did not use a compiled DataTemplate.'
+        }
+        'Flat', 'Dotted', 'Style', 'Template', 'Multi', 'Amount', 'Status', 'Date', 'Card', 'TwoLabels', 'SameAmount', 'UniqueAmount', 'DrawAmount'
     } else { 'Grid' }
     $summary = foreach ($workload in $workloads) {
         foreach ($mode in $modes) {
@@ -272,7 +281,11 @@ try {
         Thumbnails = $run.Thumbnails
         Measurements = $run.Measurements
     }
-    if ($DirectTemplates) { $result.UpdateSteps = $run.UpdateSteps }
+    if ($DirectTemplates) {
+        $result.UpdateSteps = $run.UpdateSteps
+        $result.DirectRenderCells = [bool]$DirectRenderCells
+        $result.CompiledCard = $run.CompiledCard
+    }
     $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
     if ($DirectTemplates) {
         $summary | Format-Table -AutoSize Workload, Mode,

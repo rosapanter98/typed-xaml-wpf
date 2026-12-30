@@ -112,6 +112,13 @@ control in Watch with **Ctrl+.** in Visual Studio 2026 and the Debug profiler.
 Optional Controls support [paged data and live readings](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/LargeData.md).
 Use `Bind="Name"` on a compact paged column and `LoadByKeyAsync` to locate a row.
 
+With direct bindings, eligible [display templates](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#compiled-display-templates)
+use generated C# and share frozen brushes. Direct columns reuse repeated
+numbers and dates. For single-line read-only grids you can opt into
+[direct drawing](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md#direct-display-cells).
+Projects with the shared dispatcher queue can group repeated writes with
+[`BindingBatch.Begin(Dispatcher)`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#batch-synchronous-ui-changes).
+
 ## What's new in 3.9.0
 
 - [Compare two Debug captures](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md)

@@ -16,6 +16,7 @@
     <ProjectReference Include="..\..\src\TypedXaml.Wpf.Generator\TypedXaml.Wpf.Generator.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\..\src\TypedXaml.Wpf.Build\buildTransitive\TypedXaml.Wpf.BindingBatch.cs" LogicalName="BindingBatch.cs" />
     <Compile Include="..\..\src\TypedXaml.Wpf.Compiler\NativeCSharpSourceParser.cs" Link="NativeCSharpSourceParser.cs" />
     <Compile Include="..\..\src\TypedXaml.Wpf.Compiler\NativeReferenceCache.cs" Link="NativeReferenceCache.cs" />
     <Compile Include="..\..\src\TypedXaml.Wpf.Build.Tasks\NativeInputFile.cs" Link="NativeInputFile.cs" />

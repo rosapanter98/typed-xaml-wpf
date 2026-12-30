@@ -106,15 +106,54 @@ internal static partial class WpfNativeDirectBindingEmitter
             // A cells- or triggers-only project has no subclasses to initialize a session.
             sb.AppendLine("    internal static class DirectSession {");
             EmitObservation(sb, "__TxObservation", (support & WpfNativeBindingSupport.Profiler) != 0);
+            EmitBatchEntryPoint(sb, "__TxObservation");
             sb.AppendLine("    }");
         }
         sb.AppendLine("#nullable disable");
         sb.AppendLine("#endif");
     }
 
+    private static void EmitBatchEntryPoint(StringBuilder sb, string observation)
+    {
+        sb.AppendLine("#if " + SharedDispatcherQueueSymbol);
+        sb.Append("        internal static ").Append(observation)
+            .AppendLine(".BatchScope BeginBatch(global::System.Windows.Threading.Dispatcher dispatcher) =>");
+        sb.Append("            ").Append(observation).AppendLine(".BeginBatch(dispatcher);");
+        sb.AppendLine("#endif");
+    }
+
+    // The application-facing surface is a source file from buildTransitive.
+    // Only this implementation is coupled to the assembly-specific helper name.
+    internal static void EmitBatchHook(StringBuilder sb, string supportOwner, WpfNativeBindingSupport support)
+    {
+        if ((support & WpfNativeBindingSupport.DirectObservation) == 0) return;
+        sb.AppendLine($$"""
+            #if TYPEDXAML_WPF_BINDING_BATCH_API && {{SharedDispatcherQueueSymbol}} && !{{TemporarySymbol}}
+            namespace TypedXaml.Wpf
+            {
+                internal static partial class BindingBatch
+                {
+                    static partial void BeginCore(global::System.Windows.Threading.Dispatcher dispatcher, ref Scope scope)
+                    {
+                        scope = new Scope({{supportOwner}}.DirectSession.BeginBatch(dispatcher));
+                    }
+
+                    public readonly partial struct Scope
+                    {
+                        private readonly {{supportOwner}}.DirectSession.__TxObservation.BatchScope batch;
+
+                        internal Scope({{supportOwner}}.DirectSession.__TxObservation.BatchScope batch) => this.batch = batch;
+                        partial void EndCore() => batch.Dispose();
+                    }
+                }
+            }
+            #endif
+            """);
+    }
+
     // WPF compiles these handlers in both the temporary and final assemblies.
     // Keep the lifetime rules in one place, even for standalone (unshared) output.
-    private static void EmitSessionBase(StringBuilder sb, WpfNativeBindingSupport support, bool shared)
+    private static void EmitSessionBase(StringBuilder sb, WpfNativeBindingSupport support, bool shared, string observation = "__TxObservation")
     {
         sb.AppendLine("""
                 internal abstract class DirectSession
@@ -200,6 +239,8 @@ internal static partial class WpfNativeDirectBindingEmitter
             """);
         if (shared && (support & WpfNativeBindingSupport.DirectObservation) != 0)
             EmitObservation(sb, "__TxObservation", (support & WpfNativeBindingSupport.Profiler) != 0);
+        if ((support & WpfNativeBindingSupport.DirectObservation) != 0)
+            EmitBatchEntryPoint(sb, observation);
         EmitSessionHelpers(sb, "", support);
         sb.AppendLine("    }");
     }
@@ -402,10 +443,15 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        }");
     }
 
+    private static bool RequiresSynchronousUpdate(WpfNativeDirectBindingPlanner.DirectEntry entry,
+        HashSet<string> twoWaySelectors) =>
+        entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None ||
+        entry.TargetPropertyName == "ItemsSource" && twoWaySelectors.Contains(entry.ElementName);
+
     // A generated binding site shares one queue across its views. Both callbacks
     // are static, so the queue has no reference to any of those views or models.
     private static void EmitBindingQueue(StringBuilder sb, string indent, string observation, string field,
-        string handler, IReadOnlyList<string> names)
+        string handler, IReadOnlyList<string> names, IReadOnlyList<int>? synchronousRoutes = null, int batchEntries = 0)
     {
         sb.Append(indent).Append("private static readonly ").Append(observation).Append(".BindingQueue ").Append(field).Append(" = new(");
         if (names.Count == 1)
@@ -436,7 +482,32 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("    return -1;");
             sb.Append(indent).Append('}');
         }
-        sb.Append(", ").Append(handler).AppendLine(");");
+        sb.Append(", ").Append(handler).Append(')');
+        // A setter may raise PropertyChanged and then reject the edit. Delaying the
+        // notification would bypass the write guard and overwrite the rejected input.
+        if (synchronousRoutes is { Count: > 0 } || batchEntries > 1)
+        {
+            sb.AppendLine();
+            sb.AppendLine("#if " + SharedDispatcherQueueSymbol);
+            if (synchronousRoutes is { Count: > 0 })
+            {
+                sb.Append(indent).Append("    { ApplyImmediately = static route => ");
+                if (synchronousRoutes.Count == names.Count) sb.Append("true");
+                else
+                {
+                    sb.Append("route < 0");
+                    foreach (var index in synchronousRoutes) sb.Append(" || route == ").Append(index);
+                }
+            }
+            else
+            {
+                sb.Append(indent).Append("    { BatchEntries = ").Append(batchEntries);
+            }
+            sb.AppendLine(" }");
+            sb.AppendLine("#endif");
+            sb.Append(indent);
+        }
+        sb.AppendLine(";");
     }
 
     private const string BatchWorkerTextSymbol = "TYPEDXAML_WPF_BATCH_WORKER_TEXT";
@@ -504,6 +575,36 @@ internal static partial class WpfNativeDirectBindingEmitter
             #else
                 private readonly SharedQueue sharedQueue;
                 private long pendingMask;
+                private long uiPendingMask;
+
+                internal readonly struct BatchScope : global::System.IDisposable
+                {
+                    private readonly SharedQueue? queue;
+                    private readonly long epoch;
+                    private readonly int depth;
+
+                    internal BatchScope(SharedQueue queue, long epoch, int depth)
+                    {
+                        this.queue = queue;
+                        this.epoch = epoch;
+                        this.depth = depth;
+                    }
+
+                    public void Dispose()
+                    {
+                        if (queue != null) queue.EndBatch(epoch, depth);
+                    }
+                }
+
+                internal static BatchScope BeginBatch(global::System.Windows.Threading.Dispatcher dispatcher) =>
+                    SharedQueue.BeginBatch(dispatcher);
+
+                // Grid cells and compiled templates keep their own lifecycle tokens.
+                // Cancellation must retire their reservation without reading a recycled row.
+                internal interface IUiBatchTarget
+                {
+                    void CompleteBatch(int token, bool deliver);
+                }
 
                 // Retain only the weak cell or trigger adapter. Each reservation carries a token so
                 // unloading and recycling cannot consume a newer row's pending update.
@@ -547,9 +648,23 @@ internal static partial class WpfNativeDirectBindingEmitter
 
                 // Experimental opt-in: coalesce Dispatcher.BeginInvoke calls AND per-observation
                 // route bursts across all observations sharing a Dispatcher.
-                private sealed class SharedQueue
+                internal sealed class SharedQueue
                 {
                     private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Threading.Dispatcher, SharedQueue> Queues = new();
+
+                    private readonly struct UiItem
+                    {
+                        internal readonly object Owner;
+                        internal readonly int Route;
+                        internal readonly global::System.ComponentModel.PropertyChangedEventArgs? Raw;
+
+                        internal UiItem(object owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
+                        {
+                            Owner = owner;
+                            Route = route;
+                            Raw = raw;
+                        }
+                    }
 
                     private sealed class DrainRun
                     {
@@ -623,12 +738,209 @@ internal static partial class WpfNativeDirectBindingEmitter
                     private readonly global::System.Collections.Concurrent.ConcurrentQueue<WorkItem> items = new();
                     private DrainRun? activeRun;
                     private int drainDepth;
+                    private int batchDepth;
+                    private long batchEpoch;
+                    private long[]? scopes;
+                    private global::System.Collections.Generic.HashSet<({{name}}, int)>? wideRoutes;
+                    [global::System.ThreadStatic] private static SharedQueue? activeBatch;
+                    private bool flushing;
+                    private UiItem[]? batchItems;
+                    private int batchHead;
+                    private int batchTail;
 
                     private SharedQueue(global::System.Windows.Threading.Dispatcher dispatcher) =>
                         ownerDispatcher = new(dispatcher);
 
                     internal static SharedQueue For(global::System.Windows.Threading.Dispatcher dispatcher) =>
                         Queues.GetValue(dispatcher, static d => new SharedQueue(d));
+
+                    internal bool IsBatching => batchDepth > 0;
+
+                    // Only accessed on the owning UI thread. No dispatcher table lookup on
+                    // the normal synchronous cell path when the app hasn't opened a scope.
+                    internal static bool IsBatchActive => activeBatch != null;
+
+                    internal static void EnqueueUiTarget(IUiBatchTarget target, int token) =>
+                        activeBatch!.AppendBatchItem(new UiItem(target, token, null));
+
+                    internal static BatchScope BeginBatch(global::System.Windows.Threading.Dispatcher dispatcher)
+                    {
+                        if (dispatcher == null) throw new global::System.ArgumentNullException(nameof(dispatcher));
+                        dispatcher.VerifyAccess();
+                        if (dispatcher.HasShutdownStarted) return default(BatchScope);
+                        return For(dispatcher).EnterBatch();
+                    }
+
+                    private BatchScope EnterBatch()
+                    {
+                        // A copy of a previously disposed inner struct must not dispose
+                        // its successor at the same depth, even in the same outer scope.
+                        if (scopes == null) scopes = new long[4];
+                        else if (batchDepth == scopes.Length) global::System.Array.Resize(ref scopes, scopes.Length * 2);
+                        unchecked { if (++batchEpoch == 0) ++batchEpoch; }
+                        scopes[batchDepth++] = batchEpoch;
+                        activeBatch = this;
+                        return new BatchScope(this, batchEpoch, batchDepth);
+                    }
+
+                    internal void EndBatch(long epoch, int depth)
+                    {
+                        if (ownerDispatcher.TryGetTarget(out var d)) d.VerifyAccess();
+                        if (scopes == null || batchDepth < depth || scopes[depth - 1] != epoch) return;
+                        scopes[depth - 1] = 0;
+                        while (batchDepth > 0 && scopes[batchDepth - 1] == 0) --batchDepth;
+                        if (batchDepth != 0) return;
+                        activeBatch = null;
+                        // A scope opened by a getter adds work to the current drain.
+                        // Recursing here makes stack usage proportional to the number of views.
+                        if (!flushing) FlushBatch();
+                    }
+
+                    internal void EnqueueBatch({{name}} owner, int route, global::System.ComponentModel.PropertyChangedEventArgs? raw)
+                    {
+                        if (owner.dispatcher.HasShutdownStarted) return;
+                        long bit = RouteBit(route);
+                        if (bit != 0)
+                        {
+                            long pending = owner.uiPendingMask;
+                            if (pending < 0 || (pending & bit) != 0) return;
+                            owner.uiPendingMask = pending | bit;
+                        }
+                        else if (route >= 63)
+                        {
+                            // Keep the ordinary observation compact. Only very wide models
+                            // need a second set, shared by the dispatcher and reused after flush.
+                            if (owner.uiPendingMask < 0) return;
+                            wideRoutes ??= new global::System.Collections.Generic.HashSet<({{name}}, int)>();
+                            if (!wideRoutes.Add((owner, route))) return;
+                        }
+                        AppendBatchItem(new UiItem(owner, route, raw));
+                    }
+
+                    private void AppendBatchItem(UiItem item)
+                    {
+                        var buffer = batchItems;
+                        if (buffer == null)
+                        {
+                            buffer = new UiItem[16];
+                            batchItems = buffer;
+                        }
+                        else if (batchTail == buffer.Length)
+                        {
+                            int count = batchTail - batchHead;
+                            if (batchHead > 0 && count <= buffer.Length / 2)
+                            {
+                                global::System.Array.Copy(buffer, batchHead, buffer, 0, count);
+                                global::System.Array.Clear(buffer, count, batchTail - count);
+                            }
+                            else
+                            {
+                                var grown = new UiItem[buffer.Length * 2];
+                                global::System.Array.Copy(buffer, batchHead, grown, 0, count);
+                                buffer = grown;
+                                batchItems = buffer;
+                            }
+                            batchHead = 0;
+                            batchTail = count;
+                        }
+                        buffer[batchTail++] = item;
+                    }
+
+                    private void FlushBatch()
+                    {
+                        if (batchHead >= batchTail) return;
+                        flushing = true;
+                        try
+                        {
+                            global::System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+                            if (!ownerDispatcher.TryGetTarget(out var d) || d.HasShutdownStarted)
+                            {
+                                ClearBatch();
+                                return;
+                            }
+                            while (batchDepth == 0 && batchHead < batchTail)
+                            {
+                                if (d.HasShutdownStarted)
+                                {
+                                    ClearBatch();
+                                    break;
+                                }
+                                var buffer = batchItems;
+                                if (buffer == null) break;
+                                var item = buffer[batchHead];
+                                buffer[batchHead++] = default(UiItem);
+                                try { CompleteUiItem(item, true); }
+                                catch (global::System.Exception ex) when (ex is not global::System.OutOfMemoryException)
+                                {
+                                    // One user callback must not drop unrelated pending updates.
+                                    failure ??= global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                                }
+                            }
+                            failure?.Throw();
+                        }
+                        finally
+                        {
+                            flushing = false;
+                            if (batchHead == batchTail)
+                            {
+                                batchHead = 0;
+                                batchTail = 0;
+                            }
+                            else if (batchDepth == 0)
+                            {
+                                ClearBatch();
+                            }
+                        }
+                    }
+
+                    private void ClearBatch()
+                    {
+                        var buffer = batchItems;
+                        if (buffer != null)
+                        {
+                            while (batchHead < batchTail)
+                            {
+                                CompleteUiItem(buffer[batchHead], false);
+                                buffer[batchHead++] = default(UiItem);
+                            }
+                        }
+                        batchHead = 0;
+                        batchTail = 0;
+                    }
+
+                    private void CompleteUiItem(UiItem item, bool deliver)
+                    {
+                        if (item.Owner is not {{name}} observation)
+                        {
+                            ((IUiBatchTarget)item.Owner).CompleteBatch(item.Route, deliver);
+                            return;
+                        }
+                        if (item.Raw == null)
+                        {
+                            long pending = observation.uiPendingMask;
+                            if (item.Route >= 63) wideRoutes!.Remove((observation, item.Route));
+                            else observation.uiPendingMask = pending & ~RouteBit(item.Route);
+                            if (pending < 0 && item.Route != BindingQueue.All) return;
+                        }
+                        if (!deliver || observation.target == null) return;
+                        if (item.Raw != null) observation.DeliverRaw(item.Raw);
+                        else if (item.Route == BindingQueue.All && observation.queue.BatchEntries > 1)
+                        {
+                            // A wildcard supersedes explicit notifications. Transfer each
+                            // binding once, even when another getter aborts its transfer.
+                            global::System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+                            for (int i = 0; i < observation.queue.BatchEntries && observation.target != null; i++)
+                            {
+                                try { observation.Deliver(BindingQueue.BatchFirst - i); }
+                                catch (global::System.Exception ex) when (ex is not global::System.OutOfMemoryException)
+                                {
+                                    failure ??= global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                                }
+                            }
+                            failure?.Throw();
+                        }
+                        else observation.Deliver(item.Route);
+                    }
 
                     private static long RouteBit(int route) =>
                         route == BindingQueue.All ? long.MinValue : route >= 0 && route < 63 ? 1L << route : 0;
@@ -907,6 +1219,13 @@ internal static partial class WpfNativeDirectBindingEmitter
                     internal delegate void Delivery(object target, {{name}} sender, int route,
                         global::System.ComponentModel.PropertyChangedEventArgs? args);
                     internal readonly Delivery Apply;
+            #if {{SharedDispatcherQueueSymbol}}
+                    internal global::System.Func<int, bool>? ApplyImmediately { get; set; }
+                    // Non-negative routes index property names. Negative batch routes
+                    // index transfers so a multi-input expression is refreshed only once.
+                    internal const int BatchFirst = -3;
+                    internal int BatchEntries { get; set; }
+            #endif
                     private readonly string? single;
                     private readonly global::System.Func<string, int>? indexOf;
                     private readonly global::System.Windows.Threading.DispatcherOperationCallback?[]? callbacks;
@@ -1048,7 +1367,13 @@ internal static partial class WpfNativeDirectBindingEmitter
                     // Handlers use the registration identity to reject retired deliveries.
                     if (dispatcher.CheckAccess())
                     {
-            #if {{BatchWorkerTextSymbol}} && !{{SharedDispatcherQueueSymbol}}
+            #if {{SharedDispatcherQueueSymbol}}
+                        if (sharedQueue.IsBatching)
+                        {
+                            EnqueueUi(e);
+                            return;
+                        }
+            #elif {{BatchWorkerTextSymbol}}
                         if (BatchWorkerText) global::System.Threading.Interlocked.Exchange(ref refresh, null);
             #endif
                         DeliverRaw(e);
@@ -1088,6 +1413,23 @@ internal static partial class WpfNativeDirectBindingEmitter
                 }
 
                 // Resolve the recipient only at delivery, so even A -> B -> A retires old work.
+            #if {{SharedDispatcherQueueSymbol}}
+                private void EnqueueUi(global::System.ComponentModel.PropertyChangedEventArgs e)
+                {
+                    if (target == null) return;
+                    if (e.GetType() != typeof(global::System.ComponentModel.PropertyChangedEventArgs))
+                    {
+                        if (queue.ApplyImmediately != null) { DeliverRaw(e); return; }
+                        sharedQueue.EnqueueBatch(this, -1, e);
+                        return;
+                    }
+                    int route = queue.Match(e.PropertyName);
+                    if (route == -1) return;
+                    if (queue.ApplyImmediately?.Invoke(route) == true) { Deliver(route); return; }
+                    sharedQueue.EnqueueBatch(this, route, null);
+                }
+            #endif
+
                 private object Deliver(int route)
                 {
                     if (target is { } current) queue.Apply(current, this, route, null);
@@ -1216,6 +1558,14 @@ internal static partial class WpfNativeDirectBindingEmitter
                 : new[] { (Prop: x.entry.Steps[0].PropertyName, Index: x.index) })
             .GroupBy(x => x.Prop, StringComparer.OrdinalIgnoreCase).ToArray();
         var hasAnyTwoWay = entries.Any(e => e.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None);
+        var batchEntries = hasAnyTwoWay ? 0 : entries.Count(e => !e.OneTime);
+        // Replacing a selector's items can write back null or -1. Update the list
+        // synchronously so this write cannot erase a later choice in the same batch.
+        var twoWaySelectors = new HashSet<string>(entries
+            .Where(e => e.TwoWay is WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex
+                or WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem
+                or WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedValue)
+            .Select(e => e.ElementName), StringComparer.Ordinal);
 
         var elementFields = new Dictionary<string, (string FieldName, string TypeName)>(StringComparer.Ordinal);
         foreach (var entry in entries)
@@ -1231,7 +1581,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.AppendLine();
 
         if (supportOwner is null)
-            EmitSessionBase(sb, GetSupport(entries), shared: false);
+            EmitSessionBase(sb, GetSupport(entries), shared: false, observation: observation);
         sb.Append(indent).Append("    private sealed class Session : ");
         if (supportOwner is not null) sb.Append(supportOwner).Append('.');
         sb.AppendLine("DirectSession");
@@ -1250,7 +1600,12 @@ internal static partial class WpfNativeDirectBindingEmitter
         {
             sb.Append(indent).Append("        private ").Append(observation).AppendLine("? inpc;");
             EmitBindingQueue(sb, indent + "        ", observation, "sourceQueue", "OnSourcePropertyChanged",
-                observed.Select(group => group.Key).ToArray());
+                observed.Select(group => group.Key).ToArray(),
+                hasAnyTwoWay
+                    ? observed.Select((group, index) => (group, index))
+                        .Where(pair => pair.group.Any(item => RequiresSynchronousUpdate(entries[item.Index], twoWaySelectors)))
+                        .Select(pair => pair.index).ToArray()
+                    : null, batchEntries);
             sb.Append(indent).AppendLine("        private int bindVersion;");
         }
         if (hasAnyTwoWay)
@@ -1453,7 +1808,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
 
-        var sharedHops = EmitSharedHops(sb, indent + "        ", observation, hopFields, entries);
+        var sharedHops = EmitSharedHops(sb, indent + "        ", observation, hopFields, entries, twoWaySelectors);
         sb.Append(indent).AppendLine("        protected override void Unsubscribe()");
         sb.Append(indent).AppendLine("        {");
         var hasWriteOwner = entries.Any(NeedsWriteOwner);
@@ -1502,11 +1857,6 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("            if (source is null) return;");
         // Rebinding applies both values. Replacing only ItemsSource must instead
         // let the selector write back the resulting selection (often null or -1).
-        var twoWaySelectors = new HashSet<string>(entries
-            .Where(e => e.TwoWay is WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex
-                or WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem
-                or WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedValue)
-            .Select(e => e.ElementName), StringComparer.Ordinal);
         // A target's change callback can bind a different model and start a new edit.
         // Never let the rest of an older refresh overwrite that edit.
         var checkVersion = hasAnyOneWay && entries.Count > 1;
@@ -1539,6 +1889,20 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("            if (!ReferenceEquals(sender, session.inpc)) return;");
             sb.Append(indent).AppendLine("            switch (route)");
             sb.Append(indent).AppendLine("            {");
+            if (batchEntries > 1)
+            {
+                sb.AppendLine("#if " + SharedDispatcherQueueSymbol);
+                var ordinal = 0;
+                foreach (var i in Enumerable.Range(0, entries.Count).Where(i => !entries[i].OneTime)
+                             .OrderBy(i => entries[i].TargetPropertyName == "ItemsSource" ? 0 : 1))
+                {
+                    sb.Append(indent).Append("                case ").Append(observation)
+                        .Append(".BindingQueue.BatchFirst - ").Append(ordinal++).Append(": ");
+                    EmitNotification(sb, entries[i], i);
+                    sb.Append(indent).AppendLine("                    break;");
+                }
+                sb.AppendLine("#endif");
+            }
             for (var slot = 0; slot < observed.Length; slot++)
             {
                 var group = observed[slot];
@@ -1569,7 +1933,8 @@ internal static partial class WpfNativeDirectBindingEmitter
             var nextProp = hop.NextProperty;
             var queue = "_queue" + hop.FieldName;
             var handler = $"OnHop_{hop.EntryIndex}_{hop.HopIndex}";
-            EmitBindingQueue(sb, indent + "        ", observation, queue, handler, new[] { nextProp });
+            EmitBindingQueue(sb, indent + "        ", observation, queue, handler, new[] { nextProp },
+                RequiresSynchronousUpdate(hop.Entry, twoWaySelectors) ? new[] { 0 } : null);
             sb.Append(indent).Append("        private static void ").Append(handler)
                 .AppendLine("(object target, object sender, int route, global::System.ComponentModel.PropertyChangedEventArgs? args)");
             sb.Append(indent).AppendLine("        {");

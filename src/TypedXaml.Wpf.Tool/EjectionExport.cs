@@ -12,7 +12,8 @@ internal static partial class Program
         public string? AdapterPath => GeneratedSource is null ? null :
             Path.Combine(Path.GetDirectoryName(OriginalPath)!, "TypedXaml.Ejected." + Path.GetFileName(GeneratedSource));
     }
-    private sealed record EjectionExport(string Framework, IReadOnlyList<EjectionPage> Pages, string? SharedSource, string? HotReloadSource = null);
+    private sealed record EjectionExport(string Framework, IReadOnlyList<EjectionPage> Pages, string? SharedSource,
+        string? HotReloadSource, bool IncludeBindingBatch);
 
     private static IReadOnlyList<EjectionExport> ReadEjectionExports(string directory, string buildRoot, string project, bool expand = false)
     {
@@ -38,7 +39,8 @@ internal static partial class Program
             EnsureOrdinaryFile(receipt);
             var lines = File.ReadAllLines(receipt);
             var fields = lines.Length == 1 ? lines[0].Split('|') : [];
-            if (fields.Length != 6 || fields[0] != "Project" || !SameFullPath(fields[1], projectPath) ||
+            if (fields.Length != 7 || fields[6] is not ("" or "true") ||
+                fields[0] != "Project" || !SameFullPath(fields[1], projectPath) ||
                 string.IsNullOrWhiteSpace(fields[2]) || !frameworks.Add(fields[2]) ||
                 !int.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out var pageCount) ||
                 !int.TryParse(fields[5], NumberStyles.None, CultureInfo.InvariantCulture, out var sourceCount))
@@ -110,7 +112,7 @@ internal static partial class Program
             if (pages.Count != pageCount || sources.Count != sourceCount || sources.Count != outputs.SelectNodes("Source")!.Count)
                 throw new InvalidDataException($"The Native publication does not match the ejection receipt [{framework}].");
 
-            exports.Add(new EjectionExport(framework, pages, sharedSource, hotReloadSource));
+            exports.Add(new EjectionExport(framework, pages, sharedSource, hotReloadSource, fields[6] == "true"));
         }
 
         return exports.OrderBy(export => export.Framework, StringComparer.Ordinal).ToArray();

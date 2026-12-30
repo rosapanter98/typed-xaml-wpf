@@ -165,7 +165,7 @@ internal static partial class Program
         }
 
         public async Task<string[]> FindMissingCompileItemsAsync(string artifacts, string configuration, string framework,
-            IReadOnlyList<EjectionPage> pages, bool requireExportedPages, CancellationToken token)
+            EjectionExport export, bool requireExportedPages, CancellationToken token)
         {
             var arguments = new List<string>
             {
@@ -184,7 +184,14 @@ internal static partial class Program
                 .ToLookup(item => item.Path, item => item.Kind, StringComparer.OrdinalIgnoreCase);
             var directory = Path.GetDirectoryName(entryPoint)!;
             var missing = new List<string>();
-            foreach (var page in pages)
+            if (export.IncludeBindingBatch)
+            {
+                var count = compile[Path.Combine(directory, EjectedBindingBatch)].Count();
+                if (count > 1)
+                    throw new InvalidDataException($"The ejected project includes {EjectedBindingBatch} more than once in Compile [{configuration}, {framework}].");
+                if (count == 0) missing.Add(EjectedBindingBatch);
+            }
+            foreach (var page in export.Pages)
             {
                 var owners = pageItems[page.OriginalPath].ToArray();
                 if (owners.Length != 0 && (owners.Length != 1 || owners[0] != page.ItemKind) ||

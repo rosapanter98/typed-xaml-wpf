@@ -40,6 +40,6 @@
       <_TypedXamlEjectSourceCount>@(_WxsgNativeBindingCode->Count())</_TypedXamlEjectSourceCount>
     </PropertyGroup>
     <WriteLinesToFile File="$(_TypedXamlEjectReceipt)" Overwrite="true"
-                      Lines="Project|$([MSBuild]::Escape($(MSBuildProjectFullPath)))|$(TargetFramework)|$([MSBuild]::Escape($(_TypedXamlEjectIntermediate)))|$(_TypedXamlEjectPageCount)|$(_TypedXamlEjectSourceCount)" />
+                      Lines="Project|$([MSBuild]::Escape($(MSBuildProjectFullPath)))|$(TargetFramework)|$([MSBuild]::Escape($(_TypedXamlEjectIntermediate)))|$(_TypedXamlEjectPageCount)|$(_TypedXamlEjectSourceCount)|$(_TypedXamlIncludeBindingBatch)" />
   </Target>
 </Project>

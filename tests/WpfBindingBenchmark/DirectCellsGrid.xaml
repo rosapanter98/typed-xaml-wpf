@@ -59,5 +59,18 @@
         </DataGridTemplateColumn>
         <tx:Column Header="Amount" Width="200" Bind="Amount" Format="N2" />
         <tx:Column Header="Status" Width="200" Bind="Status" />
+        <tx:Column Header="Date" Width="200" Bind="Stamp" Format="yyyy-MM-dd" />
+        <DataGridTemplateColumn Header="Card" Width="200">
+            <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate DataType="{x:Type local:ProbeRow}">
+                    <Border Background="#FF1B3445" Padding="4,2" CornerRadius="3">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Foreground="White" FontWeight="Bold" Text="{tx:Bind Label}" />
+                            <TextBlock Foreground="#FFE2FCF2" Text="{tx:Bind Id}" />
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
     </DataGrid.Columns>
 </DataGrid>

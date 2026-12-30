@@ -4,9 +4,11 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
+using System.Windows.Documents;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -2285,5 +2287,352 @@ public sealed partial class DirectBindingTests
         plainIntFixture.AssertSuccess(3);
         Assert.DoesNotContain("FormatCached", plainIntFixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("formatCache", plainIntFixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    private const string FastCellModel = """
+        using System;
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+        using System.Threading;
+        namespace NativePrepareFixture
+        {
+            public sealed class FastCellChild : INotifyPropertyChanged
+            {
+                private string name;
+                private PropertyChangedEventHandler? changed;
+                public FastCellChild(string name) => this.name = name;
+                public int Subscribers => changed?.GetInvocationList().Length ?? 0;
+                public string Name { get => Volatile.Read(ref name); set { Volatile.Write(ref name, value); changed?.Invoke(this, new(nameof(Name))); } }
+                public event PropertyChangedEventHandler? PropertyChanged
+                {
+                    add => changed += value;
+                    remove => changed -= value;
+                }
+            }
+            public sealed class FastCellRow : INotifyPropertyChanged
+            {
+                private string name;
+                private decimal price;
+                private DateTime stamp;
+                private FastCellChild child;
+                private string editableNote;
+                private string styledLabel;
+                private PropertyChangedEventHandler? changed;
+
+                public FastCellRow(string name, decimal price, DateTime stamp, FastCellChild child, string editableNote, string styledLabel)
+                {
+                    this.name = name;
+                    this.price = price;
+                    this.stamp = stamp;
+                    this.child = child;
+                    this.editableNote = editableNote;
+                    this.styledLabel = styledLabel;
+                }
+
+                public int Subscribers => changed?.GetInvocationList().Length ?? 0;
+                public string Name { get => Volatile.Read(ref name); set { Volatile.Write(ref name, value); Raise(nameof(Name)); } }
+                public decimal Price { get => price; set { price = value; Raise(nameof(Price)); } }
+                public DateTime Stamp { get => stamp; set { stamp = value; Raise(nameof(Stamp)); } }
+                public FastCellChild Child { get => child; set { child = value; Raise(nameof(Child)); } }
+                public string EditableNote { get => editableNote; set { editableNote = value; Raise(nameof(EditableNote)); } }
+                public string StyledLabel { get => styledLabel; set { styledLabel = value; Raise(nameof(StyledLabel)); } }
+
+                public event PropertyChangedEventHandler? PropertyChanged
+                {
+                    add => changed += value;
+                    remove => changed -= value;
+                }
+
+                private void Raise(string propertyName) => changed?.Invoke(this, new(propertyName));
+            }
+            public sealed class FastCellVm
+            {
+                public ObservableCollection<FastCellRow> Rows { get; } =
+                [
+                    new FastCellRow("Pump", 1234.50m, new DateTime(2028, 2, 29), new FastCellChild("North"), "Note-0", "Styled-0"),
+                    new FastCellRow("Valve", 1234.50m, new DateTime(2028, 2, 29), new FastCellChild("South"), "Note-1", "Styled-1")
+                ];
+            }
+        }
+        """;
+
+    [Fact]
+    public void Direct_DataGrid_fast_cells_render_expose_automation_skip_remeasure_reuse_format_cache_detach_and_fallback()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
+                <Column Bind="Name" Width="140" />
+                <Column Bind="Price" Format="N2" Width="100" />
+                <Column Bind="Stamp" Format="yyyy-MM-dd" Width="100" />
+                <Column Bind="Child.Name" Width="100" />
+                <Column Bind="{= Price * 2}" Format="N2" Width="100" />
+                <Column Bind="EditableNote" Editable="True" Width="100" />
+                <Column Bind="StyledLabel" Width="100" />
+            </DataGrid>
+            """, dataType: "local:FastCellVm", extraSource: FastCellModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true,
+            defines: ["TYPEDXAML_WPF_DIRECT_RENDER_CELLS"]);
+
+        fixture.AssertSuccess(8);
+        Assert.Contains("#if TYPEDXAML_WPF_DIRECT_RENDER_CELLS", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("class FastCell", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("new global::System.Windows.Controls", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var definedFixture = fixture with
+        {
+            Result = fixture.Result with
+            {
+                GeneratedSource = "#define TYPEDXAML_WPF_DIRECT_RENDER_CELLS\n" + fixture.Result.GeneratedSource
+            }
+        };
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(definedFixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.FastCellVm", true)!)!;
+            var grid = (DataGrid)view.FindName("Grid");
+
+            // Explicit null ElementStyle on column 0 and custom ElementStyle on column 6 before layout.
+            ((DataGridTextColumn)grid.Columns[0]).ElementStyle = null;
+            var styledColumn = (DataGridTextColumn)grid.Columns[6];
+            var customStyle = new Style(typeof(TextBlock), styledColumn.ElementStyle);
+            customStyle.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.Bold));
+            styledColumn.ElementStyle = customStyle;
+
+            view.DataContext = vm;
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            using var host = new HwndSource(new HwndSourceParameters("FastCellHost") { WindowStyle = 0, Width = 840, Height = 300 });
+            host.RootVisual = view;
+            dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+            var row0 = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var row1 = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(1);
+            Assert.NotNull(row0);
+            Assert.NotNull(row1);
+
+            FrameworkElement FastCellAt(DataGridRow row, int index)
+            {
+                var element = grid.Columns[index].GetCellContent(row);
+                Assert.NotNull(element);
+                Assert.False(element is TextBlock, $"Expected FastCell (not TextBlock) for column {index}, got {element.GetType().FullName}.");
+                Assert.Contains("Fast", element.GetType().Name, StringComparison.Ordinal);
+                return element;
+            }
+
+            static AutomationPeer PeerOf(FrameworkElement element)
+            {
+                var peer = FrameworkElementAutomationPeer.CreatePeerForElement(element);
+                Assert.NotNull(peer);
+                Assert.Equal(AutomationControlType.Text, peer.GetAutomationControlType());
+                return peer;
+            }
+
+            // Read-only columns without custom ElementStyle realize FastCell (not TextBlock).
+            var nameCell0 = FastCellAt(row0, 0);
+            var priceCell0 = FastCellAt(row0, 1);
+            var stampCell0 = FastCellAt(row0, 2);
+            var childCell0 = FastCellAt(row0, 3);
+            var exprCell0 = FastCellAt(row0, 4);
+            var priceCell1 = FastCellAt(row1, 1);
+            var stampCell1 = FastCellAt(row1, 2);
+
+            // Editable column (IsReadOnly == false) and custom ElementStyle column fall back to CellText (TextBlock).
+            var editableCell0 = Assert.IsAssignableFrom<TextBlock>(grid.Columns[5].GetCellContent(row0));
+            Assert.False(BindingOperations.IsDataBound(editableCell0, TextBlock.TextProperty));
+            Assert.Equal("Note-0", editableCell0.Text);
+
+            var styledCell0 = Assert.IsAssignableFrom<TextBlock>(grid.Columns[6].GetCellContent(row0));
+            Assert.False(BindingOperations.IsDataBound(styledCell0, TextBlock.TextProperty));
+            Assert.Equal("Styled-0", styledCell0.Text);
+            Assert.Equal(FontWeights.Bold, styledCell0.FontWeight);
+
+            // OnRender executed and produced drawings; AutomationPeer exposes live text.
+            Assert.True(nameCell0.ActualWidth > 0 && nameCell0.ActualHeight > 0);
+            Assert.NotNull(VisualTreeHelper.GetDrawing(nameCell0));
+            Assert.NotNull(VisualTreeHelper.GetDrawing(priceCell0));
+
+            var namePeer0 = PeerOf(nameCell0);
+            var pricePeer0 = PeerOf(priceCell0);
+            var stampPeer0 = PeerOf(stampCell0);
+            var childPeer0 = PeerOf(childCell0);
+            var exprPeer0 = PeerOf(exprCell0);
+            var pricePeer1 = PeerOf(priceCell1);
+            var stampPeer1 = PeerOf(stampCell1);
+
+            Assert.Equal("Pump", namePeer0.GetName());
+            Assert.Equal("1,234.50", pricePeer0.GetName());
+            Assert.Equal("2028-02-29", stampPeer0.GetName());
+            Assert.Equal("North", childPeer0.GetName());
+            Assert.Equal("2,469.00", exprPeer0.GetName());
+
+            // FormatCache string reuse across rows and alternating updates.
+            var initialPriceText = pricePeer0.GetName();
+            var initialStampText = stampPeer0.GetName();
+            Assert.True(ReferenceEquals(initialPriceText, pricePeer1.GetName()));
+            Assert.True(ReferenceEquals(initialStampText, stampPeer1.GetName()));
+
+            dynamic row0Model = vm.Rows[0];
+            row0Model.Price = 500.00m;
+            Assert.Equal("500.00", pricePeer0.GetName());
+            row0Model.Price = 1234.50m;
+            Assert.True(ReferenceEquals(initialPriceText, pricePeer0.GetName()));
+
+            // Live UI-thread updates do NOT invalidate measure (IsMeasureValid stays true).
+            view.UpdateLayout();
+            Assert.True(nameCell0.IsMeasureValid);
+            Assert.True(priceCell0.IsMeasureValid);
+            Assert.True(childCell0.IsMeasureValid);
+            Assert.True(exprCell0.IsMeasureValid);
+
+            row0Model.Name = "Updated-Longer-Pump-Name";
+            Assert.Equal("Updated-Longer-Pump-Name", namePeer0.GetName());
+            Assert.True(nameCell0.IsMeasureValid);
+
+            row0Model.Price = 9876.54m;
+            Assert.Equal("9,876.54", pricePeer0.GetName());
+            Assert.Equal("19,753.08", exprPeer0.GetName());
+            Assert.True(priceCell0.IsMeasureValid);
+            Assert.True(exprCell0.IsMeasureValid);
+
+            row0Model.Child.Name = "East";
+            Assert.Equal("East", childPeer0.GetName());
+            Assert.True(childCell0.IsMeasureValid);
+
+            // Language change updates culture-sensitive formatting.
+            grid.Language = XmlLanguage.GetLanguage("de-DE");
+            Assert.Equal("9.876,54", pricePeer0.GetName());
+            Assert.Equal("19.753,08", exprPeer0.GetName());
+            grid.Language = XmlLanguage.GetLanguage("en-US");
+            Assert.Equal("9,876.54", pricePeer0.GetName());
+
+            // Font and foreground sync on RefreshCellContent.
+            var priceColumn = (DataGridTextColumn)grid.Columns[1];
+            priceColumn.FontSize = 18d;
+            priceColumn.Foreground = Brushes.DarkBlue;
+            Assert.Equal(18d, TextElement.GetFontSize(priceCell0));
+            Assert.Same(Brushes.DarkBlue, TextElement.GetForeground(priceCell0));
+
+            // Worker-thread burst coalescing without invalidating measure.
+            view.UpdateLayout();
+            Assert.True(nameCell0.IsMeasureValid);
+            Task.Run(() =>
+            {
+                for (var i = 0; i < 100; i++)
+                    row0Model.Name = "Worker-" + i;
+            }).GetAwaiter().GetResult();
+            dispatcher.Invoke(() => { }, DispatcherPriority.Normal);
+            Assert.Equal("Worker-99", namePeer0.GetName());
+            Assert.True(nameCell0.IsMeasureValid);
+
+            // Setting a custom ElementStyle at runtime falls back from FastCell to CellText (TextBlock).
+            var stampColumn = (DataGridTextColumn)grid.Columns[2];
+            var runtimeStyle = new Style(typeof(TextBlock), stampColumn.ElementStyle);
+            runtimeStyle.Setters.Add(new Setter(TextBlock.FontStyleProperty, FontStyles.Italic));
+            stampColumn.ElementStyle = runtimeStyle;
+            dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var fallbackStamp = Assert.IsAssignableFrom<TextBlock>(stampColumn.GetCellContent(row0));
+            Assert.Equal("2028-02-29", fallbackStamp.Text);
+            Assert.Equal(FontStyles.Italic, fallbackStamp.FontStyle);
+
+            // Listener detachment on DisconnectedSource and Unloaded.
+            Assert.True((int)row0Model.Subscribers > 0);
+            Assert.Equal(1, (int)row0Model.Child.Subscribers);
+
+            childCell0.DataContext = BindingOperations.DisconnectedSource;
+            Assert.Equal(0, (int)row0Model.Child.Subscribers);
+            Assert.Equal("", childPeer0.GetName());
+            childCell0.ClearValue(FrameworkElement.DataContextProperty);
+            Assert.Equal(1, (int)row0Model.Child.Subscribers);
+            Assert.Equal("East", childPeer0.GetName());
+
+            host.RootVisual = null;
+            dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(0, (int)row0Model.Subscribers);
+            Assert.Equal(0, (int)row0Model.Child.Subscribers);
+
+            // Re-attaching visual tree resumes live updates cleanly.
+            host.RootVisual = view;
+            dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            row0Model.Name = "Reloaded";
+            Assert.Equal("Reloaded", namePeer0.GetName());
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_fast_cells_compile_cleanly_on_csharp9_csharp73_and_net48_with_and_without_symbol()
+    {
+        const string gridXaml = """
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
+                <Column Bind="Name" Width="120" />
+                <Column Bind="Price" Format="N2" Width="100" />
+                <Column Bind="Stamp" Format="yyyy-MM-dd" Width="100" />
+                <Column Bind="Child.Name" Width="100" />
+                <Column Bind="{= Price * 2}" Format="N2" Width="100" />
+                <Column Bind="EditableNote" Editable="True" Width="100" />
+            </DataGrid>
+            """;
+
+        static void AssertColumnCompilesZeroWarnings(string generatedSource, System.Collections.Generic.IEnumerable<MetadataReference> refs,
+            LanguageVersion langVersion, params string[] defines)
+        {
+            var extractParse = new CSharpParseOptions(LanguageVersion.CSharp9).WithPreprocessorSymbols(defines);
+            var fullTree = CSharpSyntaxTree.ParseText(generatedSource, extractParse);
+            var columnDecl = fullTree.GetRoot().DescendantNodes()
+                .OfType<ClassDeclarationSyntax>()
+                .Single(c => c.Identifier.ValueText.StartsWith("__WXSG_DirectColumn_", StringComparison.Ordinal));
+            var columnSource = "namespace NativePrepareFixture\n{\n" + columnDecl.ToFullString() + "\n}\n";
+            var parse = new CSharpParseOptions(langVersion).WithPreprocessorSymbols(defines);
+            var comp = CSharpCompilation.Create(
+                "DirectFastCell_" + langVersion + "_" + Guid.NewGuid().ToString("N"),
+                [CSharpSyntaxTree.ParseText(columnSource, parse)],
+                refs,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            NativeFixture.AssertCompiles(comp);
+            Assert.DoesNotContain(comp.GetDiagnostics(TestContext.Current.CancellationToken),
+                d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
+        }
+
+        // 1. Modern .NET (ISpanFormattable + MemoryMarshal present): C# 9 & C# 7.3 with and without TYPEDXAML_WPF_DIRECT_RENDER_CELLS.
+        var modernFixture = NativeTestSchema.Prepare(gridXaml, dataType: "local:FastCellVm", extraSource: FastCellModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true,
+            defines: ["TYPEDXAML_WPF_DIRECT_RENDER_CELLS"]);
+        modernFixture.AssertSuccess(7);
+        Assert.DoesNotContain("new global::System.Windows.Controls", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var modernRefs = modernFixture.Compilation.References.Append(modernFixture.Compilation.ToMetadataReference()).ToArray();
+        AssertColumnCompilesZeroWarnings(modernFixture.Result.GeneratedSource, modernRefs, LanguageVersion.CSharp9, "TYPEDXAML_WPF_DIRECT_RENDER_CELLS");
+        AssertColumnCompilesZeroWarnings(modernFixture.Result.GeneratedSource, modernRefs, LanguageVersion.CSharp7_3, "TYPEDXAML_WPF_DIRECT_RENDER_CELLS");
+        AssertColumnCompilesZeroWarnings(modernFixture.Result.GeneratedSource, modernRefs, LanguageVersion.CSharp9);
+        AssertColumnCompilesZeroWarnings(modernFixture.Result.GeneratedSource, modernRefs, LanguageVersion.CSharp7_3);
+
+        // 2. net48 simulation (without ISpanFormattable & MemoryMarshal): C# 7.3 with and without TYPEDXAML_WPF_DIRECT_RENDER_CELLS.
+        var net48Source = FastCellModel + """
+
+            namespace System
+            {
+                internal interface ISpanFormattable { }
+            }
+            namespace System.Runtime.InteropServices
+            {
+                internal static class MemoryMarshal { }
+            }
+            """;
+        var net48Fixture = NativeTestSchema.Prepare(gridXaml, dataType: "local:FastCellVm", extraSource: net48Source,
+            implicitProperties: true, implicitExtensions: true, directBindings: true,
+            defines: ["TYPEDXAML_WPF_DIRECT_RENDER_CELLS"]);
+        net48Fixture.AssertSuccess(7);
+        Assert.DoesNotContain("FormatCached", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("ISpanFormattable", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("stackalloc", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("new global::System.Windows.Controls", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var net48Refs = net48Fixture.Compilation.References.Append(net48Fixture.Compilation.ToMetadataReference()).ToArray();
+        AssertColumnCompilesZeroWarnings(net48Fixture.Result.GeneratedSource, net48Refs, LanguageVersion.CSharp7_3, "TYPEDXAML_WPF_DIRECT_RENDER_CELLS");
+        AssertColumnCompilesZeroWarnings(net48Fixture.Result.GeneratedSource, net48Refs, LanguageVersion.CSharp7_3);
+
+        // 3. String-only grid (no NumberCell / FastNumberCell / FormatCache): C# 7.3 with TYPEDXAML_WPF_DIRECT_RENDER_CELLS.
+        var stringOnlyFixture = PrepareDirectPathGrid("""<Column Bind="Name" />""", 1);
+        var stringOnlyRefs = stringOnlyFixture.Compilation.References.Append(stringOnlyFixture.Compilation.ToMetadataReference()).ToArray();
+        AssertColumnCompilesZeroWarnings(stringOnlyFixture.Result.GeneratedSource, stringOnlyRefs, LanguageVersion.CSharp7_3, "TYPEDXAML_WPF_DIRECT_RENDER_CELLS");
     }
 }

@@ -186,6 +186,12 @@
       <Compile Remove="$(MSBuildThisFileDirectory)TypedXaml.Wpf.Verification.cs" />
       <Compile Include="$(MSBuildThisFileDirectory)TypedXaml.Wpf.Verification.cs" Visible="false" />
     </ItemGroup>
+    <!-- A code-behind call to BindingBatch must resolve in the markup project
+         even when WPF omitted the parent's dynamically added Compile items. -->
+    <ItemGroup Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(_WxsgNativeParentDefines)', '(^|[;,\s])TYPEDXAML_WPF_BINDING_BATCH_API($|[;,\s])'))">
+      <Compile Remove="$(MSBuildThisFileDirectory)TypedXaml.Wpf.BindingBatch.cs" />
+      <Compile Include="$(MSBuildThisFileDirectory)TypedXaml.Wpf.BindingBatch.cs" Visible="false" />
+    </ItemGroup>
   </Target>
 
   <!-- Modern WPF reads type metadata from its throwaway project. Compile all
@@ -320,6 +326,23 @@
     </PropertyGroup>
     <Error Code="TX0304" Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlSharedDispatcherQueue)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE($|[;,\s])'))"
            Text="TypedXamlSharedDispatcherQueue could not set its compiler symbol. Set DefineConstants in the project instead of locking it on the command line." />
+    <!-- Keep the source API available when verify builds the stock binding mode.
+         Only the direct build supplies an implementation of its partial hook. -->
+    <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlSharedDispatcherQueue)' == 'true'">
+      <_TypedXamlIncludeBindingBatch>true</_TypedXamlIncludeBindingBatch>
+      <DefineConstants Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_BINDING_BATCH_API($|[;,\s])'))">$(DefineConstants);TYPEDXAML_WPF_BINDING_BATCH_API</DefineConstants>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_TypedXamlIncludeBindingBatch)' == 'true'">
+      <Compile Include="$(MSBuildThisFileDirectory)TypedXaml.Wpf.BindingBatch.cs" Link="TypedXaml.Wpf.BindingBatch.g.cs" Visible="false" Pack="false" />
+    </ItemGroup>
+    <Error Code="TX0304" Condition="'$(_TypedXamlIncludeBindingBatch)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_BINDING_BATCH_API($|[;,\s])'))"
+           Text="TypedXamlSharedDispatcherQueue could not enable BindingBatch. Set DefineConstants in the project instead of locking it on the command line." />
+    <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlDirectRenderCells)' == 'true'">
+      <_TypedXamlUseDirectRenderCells>true</_TypedXamlUseDirectRenderCells>
+      <DefineConstants Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_DIRECT_RENDER_CELLS($|[;,\s])'))">$(DefineConstants);TYPEDXAML_WPF_DIRECT_RENDER_CELLS</DefineConstants>
+    </PropertyGroup>
+    <Error Code="TX0304" Condition="'$(_TypedXamlUseDirectRenderCells)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_DIRECT_RENDER_CELLS($|[;,\s])'))"
+           Text="TypedXamlDirectRenderCells could not set its compiler symbol. Set DefineConstants in the project instead of locking it on the command line." />
     <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlActiveBranches)' == 'true' and
                               '$(TypedXamlHotReload)' != 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPED_XAML_EXPRESSION_HOT_RELOAD($|[;,\s])'))">
       <_TypedXamlUseActiveBranches>true</_TypedXamlUseActiveBranches>

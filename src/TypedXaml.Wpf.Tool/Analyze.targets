@@ -20,6 +20,7 @@
     <Error Condition="'$(ErrorLog)' != ''" Text="Typed XAML migration analysis needs its own C# ErrorLog. Remove the project's ErrorLog override before scanning." />
     <ItemGroup>
       <_TypedXamlMigrationExistingAnalyzer Include="@(Analyzer->WithMetadataValue('Filename', 'TypedXaml.Wpf.Generator'))" />
+      <_TypedXamlMigrationExistingAnalyzer Include="@(Analyzer->WithMetadataValue('Filename', 'XamlToCSharpGenerator.Generator.WPF'))" />
     </ItemGroup>
     <PropertyGroup>
       <_TypedXamlMigrationBackend>Stock</_TypedXamlMigrationBackend>
@@ -28,6 +29,10 @@
       <_TypedXamlInstalledNative>true</_TypedXamlInstalledNative>
       <_TypedXamlMigrationBackend>Native</_TypedXamlMigrationBackend>
       <_TypedXamlMigrationNativeAnalyzer>$([MSBuild]::NormalizePath('$(_WxsgPackagedTaskAssembly)', '..\..\..\..\tools\netstandard2.0\TypedXaml.Wpf.Generator.dll'))</_TypedXamlMigrationNativeAnalyzer>
+      <!-- Pre-rename packages used a different filename in the same directory.
+           Keep the exact single-analyzer check for both layouts. -->
+      <_TypedXamlMigrationLegacyAnalyzer>$([MSBuild]::NormalizePath('$(_WxsgPackagedTaskAssembly)', '..\..\..\..\tools\netstandard2.0\XamlToCSharpGenerator.Generator.WPF.dll'))</_TypedXamlMigrationLegacyAnalyzer>
+      <_TypedXamlMigrationNativeAnalyzer Condition="!Exists('$(_TypedXamlMigrationNativeAnalyzer)') and Exists('$(_TypedXamlMigrationLegacyAnalyzer)')">$(_TypedXamlMigrationLegacyAnalyzer)</_TypedXamlMigrationNativeAnalyzer>
     </PropertyGroup>
     <Error Condition="'@(_TypedXamlMigrationExistingAnalyzer)' != '' and '$(_TypedXamlInstalledNative)' != 'true'"
            Text="This project imports an unsupported Typed XAML analyzer. Analysis requires stock WPF or an active TypedXaml.Wpf Native package." />

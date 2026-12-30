@@ -43,9 +43,97 @@ TypedXaml.Wpf also checks resource keys and value types, infers template and `Da
 
 ## Performance measurements
 
+### Templates and read-only grids in 3.10
+
+These local Release measurements compare stock WPF and two development
+builds of 3.10 on Windows x64, .NET 10.0.16 and SDK 10.0.405. The
+**earlier build** predates compiled templates, display tree reuse and
+the new cell renderer. **3.10** includes those changes. Both Typed XAML
+builds used direct bindings. The test processes used the same
+six performance cores. Warm runs disabled tiered compilation. Times are
+medians per sample, so compare values within a row.
+
+**Switching views and building cards.** A local probe changed the model
+between two types, with layout after each change. Stock WPF used a
+`ContentControl` with implicit templates. Typed XAML used
+[`tx:Match`](ControlFlow.md#match-on-a-runtime-type). A separate probe
+created 128 two-label cards with `LoadContent`, set each data context,
+then measured and arranged each card. Each warm result covers four
+processes with six samples each, after five warm-ups per process.
+
+| Work per sample | Stock WPF | Earlier build | 3.10 |
+| --- | ---: | ---: | ---: |
+| 100 display-only switches with layout | 40.90 ms | 38.22 ms | 11.37 ms |
+| Create and arrange 128 cards | 15.88 ms | 20.44 ms | 15.06 ms |
+| 50 scroll jumps through cards in a warm grid | 156.19 ms | 144.30 ms | 144.65 ms |
+| First card grid layout in a fresh process | 218.65 ms | 219.64 ms | 220.94 ms |
+
+Display-only switches allocated 701 KiB on the UI thread in 3.10, down
+from 2,274 KiB in the earlier build. Branches containing editors are excluded
+from reuse. Compiled cards reduced construction time. The warm
+scroll results were similar. First layout used six fresh processes per
+configuration with normal JIT settings, timed after creating 250,000 row
+models. We saw no consistent startup improvement.
+
+**Notification batches.** With the shared dispatcher queue enabled, six
+groups of 500 writes to the same bound label took 0.66 ms in 3.10.
+Wrapping each group in [`BindingBatch.Begin`](Upgrade3.md#batch-synchronous-ui-changes)
+reduced this to 0.045 ms. The view read the final value once per group.
+Writing once to each of 500 different rows still required 500 reads and
+took 0.65 ms batched versus 0.63 ms unbatched. This measured notification
+delivery to existing labels without a layout pass between writes.
+
+**Read-only grids.** The [grid benchmark](NativeDevelopment.md#measure-direct-cells-and-triggers)
+used 250,000 rows, a 760 × 480 viewport and 19 realized rows. It ran 13
+workloads with seven warm-up pairs and eight measured pairs per configuration.
+Each implementation ran first in four of the eight measured pairs.
+Scroll samples jumped to 100 positions. Update samples made 51 passes
+over the visible rows, including dispatcher work and layout. The
+drawing workload also cleared and rendered a WPF bitmap on each pass.
+
+Stock timings varied between processes. Each cell shows the median of
+eight ratios to the stock WPF time measured in the same pair. **Stock WPF is 100%.
+Lower is better.** The last column enables
+[direct rendering](GridEditing.md#direct-display-cells) on eligible cells.
+
+| Workload | Earlier build | 3.10 direct | 3.10 with renderer |
+| --- | ---: | ---: | ---: |
+| Prices alternating between two values per row | 96.4% | 96.5% | 8.9% |
+| Dates alternating between two values per row | 99.6% | 98.3% | 17.5% |
+| Unchanged price notifications | 39.5% | 39.2% | 73.5% |
+| Distinct prices on every update | 95.9% | 99.9% | 88.8% |
+| Alternating prices including drawing | 100.9% | 98.6% | 82.7% |
+| Scroll a price column | 92.6% | 92.2% | 91.7% |
+| Scroll a two-label card | 95.6% | 93.8% | 97.7% |
+
+Updating 969 alternating prices without drawing took 3.59 ms with the
+renderer and 43.15 ms with stock WPF. The respective UI-thread allocation
+totals were 638 KiB and 9,246 KiB. Including bitmap drawing, the renderer
+took 147.13 ms versus 177.43 ms for stock WPF and allocated 1,787 KiB
+versus 10,494 KiB. It won all eight pairs in both workloads. These times
+exclude monitor presentation, GPU composition and user input.
+
+The unchanged-price test had large swings in both implementations.
+The renderer took 0.56 to 7.29 ms in that test. Use the allocation
+results or repeat the timings locally before choosing a rendering path
+for frequent unchanged notifications.
+
+**Does every price change?** A separate probe drew 160 updates into a
+240 × 480 bitmap over eight passes. Each configuration ran in four
+processes with six measured samples per process.
+
+| Prices drawn | Stock WPF | Earlier build | 3.10 direct | 3.10 with renderer |
+| --- | ---: | ---: | ---: | ---: |
+| Two repeating prices | 21.92 ms | 21.63 ms | 21.42 ms | 14.68 ms |
+| 160 distinct prices | 21.29 ms | 22.18 ms | 20.93 ms | 20.97 ms |
+
+For distinct prices, the renderer reduced allocations but gave no
+consistent time advantage once drawing was included. Keep it opt-in
+and measure a representative stream of values.
+
 ### Binding updates and summaries in 3.10
 
-These local Release runs used the 3.9.0 and 3.10.0 packages on one
+These local Release runs used 3.9.0 and an earlier 3.10 build on one
 Windows x64 machine with .NET 10.0.16 and SDK 10.0.405. The
 [benchmark commands](NativeDevelopment.md#benchmark-wpf-builds) use fresh package restores.
 The results describe these workloads. Measure your own interaction

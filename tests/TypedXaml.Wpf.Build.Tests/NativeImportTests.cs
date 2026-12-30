@@ -189,6 +189,54 @@ public sealed class NativeImportTests
             Assert.Equal(0, result.ExitCode);
             Assert.Contains("APP_FEATURE", result.Text, StringComparison.Ordinal);
             Assert.Equal(enabled, result.Text.Contains("TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE", StringComparison.Ordinal));
+            // The same code-behind must compile in both modes of dotnet typed-xaml verify.
+            Assert.Equal(queue == "true", result.Text.Contains("TYPEDXAML_WPF_BINDING_BATCH_API", StringComparison.Ordinal));
+            Assert.Equal(queue == "true", result.Text.Contains("TypedXaml.Wpf.BindingBatch.cs", StringComparison.Ordinal));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(true, null, false)]
+    [InlineData(true, "false", false)]
+    [InlineData(false, "true", false)]
+    [InlineData(true, "true", true)]
+    public async Task DirectRenderingRequiresExplicitDirectAndCellOptIn(bool direct, string render, bool expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml render cells ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp",
+                new XElement("TypedXamlDirectBindings", direct),
+                render is null ? null : new XElement("TypedXamlDirectRenderCells", render),
+                new XElement("DefineConstants", "APP_FEATURE"));
+            var result = await BuildTaskTestHost.Run(project, "InspectDefines");
+            Assert.True(result.ExitCode == 0, result.Text);
+            Assert.Equal(expected, result.Text.Contains("TYPEDXAML_WPF_DIRECT_RENDER_CELLS", StringComparison.Ordinal));
+            Assert.Contains("APP_FEATURE", result.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("TypedXaml.Wpf.BindingBatch.cs", result.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task DirectRenderingRespectsLateOverridesAndCommandLineDisable()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml late render cells ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp", new XElement("TypedXamlDirectBindings", true),
+                new XElement("TypedXamlDirectRenderCells", false));
+            File.WriteAllText(Path.Combine(directory.FullName, "Directory.Build.targets"),
+                "<Project><PropertyGroup><TypedXamlDirectRenderCells>true</TypedXamlDirectRenderCells></PropertyGroup></Project>");
+            var enabled = await BuildTaskTestHost.Run(project, "InspectDefines");
+            Assert.True(enabled.ExitCode == 0, enabled.Text);
+            Assert.Contains("TYPEDXAML_WPF_DIRECT_RENDER_CELLS", enabled.Text, StringComparison.Ordinal);
+            var disabled = await BuildTaskTestHost.Run(project, "InspectDefines", "-p:TypedXamlDirectRenderCells=false");
+            Assert.True(disabled.ExitCode == 0, disabled.Text);
+            Assert.DoesNotContain("TYPEDXAML_WPF_DIRECT_RENDER_CELLS", disabled.Text, StringComparison.Ordinal);
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -262,6 +310,7 @@ public sealed class NativeImportTests
             var result = await BuildTaskTestHost.Run(project, "InspectDefines");
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(enabled, result.Text.Contains("TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE", StringComparison.Ordinal));
+            Assert.Equal(enabled, result.Text.Contains("TypedXaml.Wpf.BindingBatch.cs", StringComparison.Ordinal));
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -284,6 +333,7 @@ public sealed class NativeImportTests
             Assert.Equal(0, result.ExitCode);
             Assert.Contains("APP_FEATURE", result.Text, StringComparison.Ordinal);
             Assert.Equal(enabled, result.Text.Contains("TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE", StringComparison.Ordinal));
+            Assert.Equal(enabled, result.Text.Contains("TypedXaml.Wpf.BindingBatch.cs", StringComparison.Ordinal));
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -369,7 +419,7 @@ public sealed class NativeImportTests
                 new XElement("Message", new XAttribute("Importance", "high"), new XAttribute("Text",
                     "Options: $(TypedXamlCompilerTimeoutSeconds)|$(TypedXamlMappingTimeoutSeconds)|$(TypedXamlReuseCompilerProcess)|$(TypedXamlReadyToRun)|$(TypedXamlSkipGenerators)"))),
             new XElement("Target", new XAttribute("Name", "InspectDefines"), new XAttribute("DependsOnTargets", "PrepareForBuild"),
-                new XElement("Message", new XAttribute("Importance", "high"), new XAttribute("Text", "$(DefineConstants)"))),
+                new XElement("Message", new XAttribute("Importance", "high"), new XAttribute("Text", "$(DefineConstants) | @(Compile)"))),
             new XElement("Target", new XAttribute("Name", "ListSources"),
                 new XElement("Message", new XAttribute("Importance", "high"), new XAttribute("Text", "Sources: @(Compile)"))))
             .Save(project);

@@ -401,6 +401,27 @@ listeners to the new row. On modern .NET, a cell can reuse its last
 formatted number when the exact value and read-only culture match.
 This preserves decimal scale and the sign of floating-point zero.
 
+In 3.10, direct columns can also reuse short strings for repeating numbers
+and dates. The cache is bounded. A continuous stream of distinct prices
+still needs new strings. The grid's `Language` controls the displayed text.
+
+For single-line read-only grids, try the optional renderer in a Native project.
+
+~~~xml
+<PropertyGroup>
+  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+  <TypedXamlDirectRenderCells>true</TypedXamlDirectRenderCells>
+</PropertyGroup>
+~~~
+
+Eligible fixed, star and `SizeToHeader` columns draw their text directly. They expose
+the full text through UI Automation and can show an ellipsis in a narrow
+column. Code that walks the visual tree should not assume that these cells
+contain a `TextBlock`. Leave the option off for multiline content.
+`Auto`, `SizeToCells`, editable and custom-styled columns keep the standard text display path.
+See the [3.10 results](BindingComparison.md#templates-and-read-only-grids-in-310)
+and measure with your own font, data and update rate before enabling this option.
+
 Set `TypedXamlDirectBindingsReport` to `true` to see which columns qualified
 in the [TX0241 report](Diagnostics.md#tx0241). See the
 [scroll and update measurements](BindingComparison.md#direct-cells-and-triggers-in-36)

@@ -22,6 +22,16 @@ and the [release procedure](NativeDevelopment.md#release-a-version) covers publi
 5. [Page large grids](LargeData.md) through a typed data source,
    locate a selection by key and
    present consistent revisions of a live data feed.
+6. Reuse [display-only match branches](ControlFlow.md#match-on-a-runtime-type)
+   while keeping drafts attached to their active editor.
+7. Group [UI-thread notifications](Upgrade3.md#batch-synchronous-ui-changes)
+   with an explicit scope. Keep user edits synchronous.
+8. Build eligible [typed templates](Upgrade3.md#compiled-display-templates)
+   in C# and share immutable drawing resources across instances.
+9. Reuse repeated formatted values and offer an opt-in
+   [renderer for read-only cells](GridEditing.md#direct-display-cells).
+10. [Compare 3.10 with stock WPF](BindingComparison.md#templates-and-read-only-grids-in-310)
+    with distinct prices, repeating values, recycled templates and bitmap drawing.
 
 Before tagging, repeat the [release checks](NativeDevelopment.md#release-a-version)
 on the exact candidate commit. Include an in-place upgrade and rollback

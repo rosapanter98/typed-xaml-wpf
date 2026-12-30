@@ -6,11 +6,17 @@
     <UseAppHost>false</UseAppHost>
     <DefineConstants Condition="'$(UseTypedSearch)' == 'true'">$(DefineConstants);TYPED_SEARCH</DefineConstants>
     <DefineConstants Condition="'$(UseDirectTemplates)' == 'true'">$(DefineConstants);DIRECT_TEMPLATES</DefineConstants>
+    <DefineConstants Condition="'$(TypedXamlDirectRenderCells)' == 'true'">$(DefineConstants);EXPECT_RENDER_CELLS</DefineConstants>
     <DefineConstants Condition="'$(UseConditionalExpressions)' == 'true'">$(DefineConstants);CONDITIONAL_EXPRESSIONS</DefineConstants>
     <DefineConstants Condition="'$(UseSummaries)' == 'true'">$(DefineConstants);SUMMARIES</DefineConstants>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
+  <ItemGroup Condition="'$(UseDirectTemplates)' == 'true'">
+    <!-- DrawAmount checks changed pixels even on a disconnected test desktop. -->
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Media.ShouldRenderEvenWhenNoDisplayDevicesAreAvailable" Value="true" />
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Media.ShouldNotRenderInNonInteractiveWindowStation" Value="false" />
+  </ItemGroup>
   <ItemGroup>
     <Page Remove="QueryGrid.xaml" Condition="'$(UseTypedSearch)' != 'true'" />
     <Page Remove="StockCellsGrid.xaml;DirectCellsGrid.xaml" Condition="'$(UseDirectTemplates)' != 'true'" />

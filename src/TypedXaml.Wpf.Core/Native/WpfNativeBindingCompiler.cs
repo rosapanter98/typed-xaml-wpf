@@ -130,6 +130,7 @@ public sealed class WpfNativeBindingCompiler
             ExpressionBindingEmitter.EmitHelpers(builder, "    ", shared: true);
         WpfNativeDirectBindingEmitter.EmitSharedHelpers(builder, support);
         builder.AppendLine("}");
+        WpfNativeDirectBindingEmitter.EmitBatchHook(builder, supportOwner, support);
         if ((support & WpfNativeBindingSupport.Profiler) != 0)
             builder.AppendLine(WpfBindingProfileEmitter.Runtime);
         return builder.ToString();
@@ -467,7 +468,7 @@ public sealed class WpfNativeBindingCompiler
         }
         var compiledTemplates = directPlanner is not null && !profiling && pathQuery is null &&
             compilation.Language == LanguageNames.CSharp
-            ? new WpfNativeCompiledTemplates(capture.Document.Root)
+            ? directPlanner.CreateTemplatePlanner()
             : null;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, localization, owningViewBindings, declarativeTriggers, stateMatches,
@@ -785,7 +786,8 @@ public sealed class WpfNativeBindingCompiler
             xml.Root.DescendantsAndSelf().Where(IsDesignElement).Remove();
 
         var directGenerated = string.Empty;
-        var queueTargets = directPlanner is not null && (nativeMarkup.DirectColumnCount > 0 || directDataTriggers is { HasEntries: true }) &&
+        var queueTargets = directPlanner is not null &&
+            (nativeMarkup.DirectColumnCount > 0 || directDataTriggers is { HasEntries: true } || compiledTemplates is { HasLiveEntries: true }) &&
             parseOptions?.PreprocessorSymbolNames.Contains(WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol) == true;
         var targetQueue = !queueTargets ? null : sharedDescriptors is null
             ? "__TxObservation_" + identity : sharedDescriptors.Owner + ".DirectSession.__TxObservation";
@@ -826,7 +828,7 @@ public sealed class WpfNativeBindingCompiler
             if (xml.Root.GetNamespaceOfPrefix(templatePrefix) is null)
                 xml.Root.SetAttributeValue(XNamespace.Xmlns + templatePrefix, templateNs);
             compiledTemplates.Apply(xml.Root, templatePrefix, identity);
-            directGenerated += compiledTemplates.Emit(document, identity);
+            directGenerated += compiledTemplates.Emit(document, identity, targetQueue);
         }
 
         var explanations = ImmutableArray<WpfBindingExplanation>.Empty;

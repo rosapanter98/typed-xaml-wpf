@@ -15,7 +15,7 @@ The optional Controls package adds one assembly.
 | 3.6.0 | Check [the new grid, Controls, localization and editor features](#whats-new-in-37). |
 | 3.7.0 | Review [new defaults and opt-in features](#whats-new-in-38), especially generated Boolean columns and migration previews. |
 | 3.8.0 | Check [grid search, form handlers and profiling](#whats-new-in-39). |
-| 3.9.0 | Check [dependent notifications and binding types](#whats-new-in-310) in existing views. |
+| 3.9.0 | Check [dependent notifications and binding types](#whats-new-in-310). For direct bindings, review [rendering and repeated updates](#rendering-and-repeated-updates). |
 
 Update the packages together. Worker text batching and the shared
 dispatcher queue remain opt-in.
@@ -70,6 +70,75 @@ or `Bind="Value.Name"` to make the wrapper explicit. Locate a selection by
 key with `LoadByKeyAsync`. [LatestSnapshot](LargeData.md#show-the-latest-reading)
 delivers the newest complete reading to the UI. Existing lists and
 property notifications keep their current behavior.
+
+### Rendering and repeated updates
+
+The [direct binding option](#1-opt-in-direct-bindings) enables compiled
+display templates and formatted value reuse. The [read-only cell renderer](GridEditing.md#direct-display-cells)
+and shared dispatcher queue each require a separate opt-in. The
+[3.10 measurements](BindingComparison.md#templates-and-read-only-grids-in-310)
+show where those options helped and when to leave them off.
+
+The [match host](ControlFlow.md#match-on-a-runtime-type) can reuse simple
+display branches. Switching branches discards the old editor. Reloading
+the same view with its data context intact preserves the active editor.
+
+### Compiled display templates
+
+For a typed `DataTemplate` with simple text bindings, the compiler can
+emit C# that constructs the visual tree. For example, this card shares its
+literal background brush and reuses its padding and corner radius.
+
+~~~xml
+<DataTemplate DataType="{x:Type local:Loan}">
+    <Border Background="#FFF1F5F9" Padding="6,3" CornerRadius="3">
+        <StackPanel>
+            <TextBlock Text="{tx:Bind Equipment}" FontWeight="Bold" />
+            <TextBlock Text="{tx:Bind Supplier}" />
+        </StackPanel>
+    </Border>
+</DataTemplate>
+~~~
+
+The generated host supports a small set of WPF panels, borders, text and
+simple line icons. Literal brushes and eligible path geometries are frozen.
+Culture-sensitive labels use a `TextBlock` subclass that follows the regular
+implicit `TextBlock` style through a dynamic resource. WPF reports a local
+style value on those labels. A direct `OneTime` string keeps its snapshot
+across language changes until the data context changes.
+Template triggers, named elements and unsupported markup keep the existing
+template path. Use the `TX0241` report to find `compiled-template` decisions.
+
+### Batch synchronous UI changes
+
+Enable the [shared queue](#coalesce-worker-updates-across-views-in-35-experimental)
+and direct bindings in the project that owns the view.
+
+~~~xml
+<PropertyGroup>
+  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+  <TypedXamlSharedDispatcherQueue>true</TypedXamlSharedDispatcherQueue>
+</PropertyGroup>
+~~~
+
+~~~csharp
+using (TypedXaml.Wpf.BindingBatch.Begin(Dispatcher))
+{
+    foreach (var quote in incomingQuotes)
+        model.Price = quote.Price;
+}
+~~~
+
+The source still raises every notification. Eligible displays read the latest
+value when the outermost scope closes. Many writes to the same price can
+therefore cost one read per listener. Changes to different records still
+require separate reads. Direct two-way bindings, lists feeding two-way
+selectors and data triggers keep their synchronous UI behavior.
+
+Use the owning UI dispatcher. Close the scope before awaiting, opening a
+dialog or pumping dispatcher work. If a getter fails, disposal can throw.
+The scope lives in the consuming assembly. The stock verification build
+and a project converted with `eject` keep the calls and omit coalescing.
 
 ### Skip updates from inactive branches
 
@@ -397,7 +466,8 @@ While a drain is queued on a dispatcher, worker notifications across views
 and templates share that drain and coalesce repeated updates per property
 on each listener. For view and template listeners, custom
 `PropertyChangedEventArgs` subclasses keep their own deliveries.
-UI-thread notifications still run synchronously.
+UI-thread notifications still run synchronously outside an explicit
+[batch scope](#batch-synchronous-ui-changes).
 For a coalesced property the first pending notification supplies the logical
 execution context, and the getter reads the current value on the dispatcher.
 The dispatcher keeps its own culture and synchronization context. A producer

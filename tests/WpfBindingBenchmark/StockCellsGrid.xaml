@@ -81,5 +81,24 @@
                 </Style>
             </DataGridTextColumn.ElementStyle>
         </DataGridTextColumn>
+        <DataGridTextColumn Header="Date" Width="200" Binding="{Binding Stamp, Mode=OneWay, StringFormat=yyyy-MM-dd}">
+            <DataGridTextColumn.ElementStyle>
+                <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+            </DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
+        <DataGridTemplateColumn Header="Card" Width="200">
+            <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate DataType="{x:Type local:ProbeRow}">
+                    <Border Background="#FF1B3445" Padding="4,2" CornerRadius="3">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Foreground="White" FontWeight="Bold" Text="{Binding Label}" />
+                            <TextBlock Foreground="#FFE2FCF2" Text="{Binding Id}" />
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
     </DataGrid.Columns>
 </DataGrid>

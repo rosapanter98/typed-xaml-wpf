@@ -2,6 +2,21 @@
 
 ## [3.10.0]
 
+### Render repeated content and batch UI updates
+
+- Generate C# for eligible typed data templates and share frozen literal
+  brushes and simple path geometries. Existing direct-binding projects get
+  this optimization automatically.
+- Reuse display-only `tx:Match` branches across switches. Switching away
+  from a branch with an editor drops that tree. Reloading the same view
+  with its data context intact preserves its active editor.
+- Reuse recently formatted numbers and dates in direct columns on modern
+  .NET. Opt into `TypedXamlDirectRenderCells` for single-line read-only
+  displays with widths independent of their text.
+- Group synchronous UI updates with `TypedXaml.Wpf.BindingBatch.Begin(Dispatcher)`
+  in projects using `TypedXamlSharedDispatcherQueue`. The migration tool
+  preserves calls to this API when ejecting to stock WPF.
+
 ### Check the model behind a binding
 
 - Warn when a computed property used by XAML relies on a Toolkit observable

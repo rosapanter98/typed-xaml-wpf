@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -25,6 +26,8 @@ internal sealed class WpfNativeCompiledTemplates
 {
     private static readonly XNamespace Xaml = WpfXmlNamespaces.Xaml;
     private static readonly XNamespace Presentation = WpfXmlNamespaces.Presentation;
+    private const string BatchGuard = WpfNativeDirectBindingEmitter.SharedDispatcherQueueSymbol +
+        " && !" + WpfNativeDirectBindingEmitter.TemporarySymbol;
 
     private static readonly string[] VisibilityValues = { "Visible", "Hidden", "Collapsed" };
     private static readonly string[] HorizontalAlignmentValues = { "Left", "Center", "Right", "Stretch" };
@@ -35,7 +38,7 @@ internal sealed class WpfNativeCompiledTemplates
     private static readonly string[] TextWrappingValues = { "WrapWithOverflow", "NoWrap", "Wrap" };
     private static readonly string[] TextTrimmingValues = { "None", "CharacterEllipsis", "WordEllipsis" };
 
-    private readonly Dictionary<(int Line, int Column), XElement> elementsByLocation;
+    private readonly IReadOnlyDictionary<(int Line, int Column), XElement> elementsByLocation;
     private readonly List<TemplateEntry> entries = new();
 
     private Dictionary<string, string>? brushNames;
@@ -45,19 +48,12 @@ internal sealed class WpfNativeCompiledTemplates
     private INamedTypeSymbol? inotifyDataErrorInfoType;
     private bool symbolsInitialized;
 
-    internal WpfNativeCompiledTemplates(XElement root)
-    {
-        elementsByLocation = new Dictionary<(int Line, int Column), XElement>();
-        foreach (var element in root.DescendantsAndSelf())
-        {
-            var pos = WpfBindingMigrationEdits.Position(element);
-            if (!elementsByLocation.ContainsKey(pos))
-                elementsByLocation.Add(pos, element);
-        }
-    }
+    internal WpfNativeCompiledTemplates(IReadOnlyDictionary<(int Line, int Column), XElement> elementsByLocation) =>
+        this.elementsByLocation = elementsByLocation;
 
     internal static string ClassName(string identity) => "__WXSG_Template_" + identity;
     internal bool HasEntries => entries.Count > 0;
+    internal bool HasLiveEntries => entries.Any(e => e.HasLiveBindings);
     internal int TotalBindingCount { get; private set; }
 
     private enum ElementKind
@@ -66,6 +62,7 @@ internal sealed class WpfNativeCompiledTemplates
         Grid,
         StackPanel,
         DockPanel,
+        Path,
         TextBlock
     }
 
@@ -74,6 +71,7 @@ internal sealed class WpfNativeCompiledTemplates
         None,
         NamedBrush,
         HexBrush,
+        Geometry,
         Thickness,
         CornerRadius,
         FontWeight,
@@ -187,23 +185,21 @@ internal sealed class WpfNativeCompiledTemplates
         symbolsInitialized = true;
         dataTemplateType = compilation.GetTypeByMetadataName("System.Windows.DataTemplate");
         inotifyDataErrorInfoType = compilation.GetTypeByMetadataName("System.ComponentModel.INotifyDataErrorInfo");
-        brushNames = CollectStaticPropertyNames(compilation, "System.Windows.Media.Brushes", "System.Windows.Media.SolidColorBrush");
-        fontWeightNames = CollectStaticPropertyNames(compilation, "System.Windows.FontWeights", "System.Windows.FontWeight");
-        fontStyleNames = CollectStaticPropertyNames(compilation, "System.Windows.FontStyles", "System.Windows.FontStyle");
     }
 
     private static Dictionary<string, string> CollectStaticPropertyNames(Compilation compilation, string ownerMetadataName, string propertyTypeName)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var owner = compilation.GetTypeByMetadataName(ownerMetadataName);
-        if (owner is null) return map;
+        var propertyType = compilation.GetTypeByMetadataName(propertyTypeName);
+        if (owner is null || propertyType is null) return map;
         foreach (var member in owner.GetMembers())
         {
             if (member is IPropertySymbol prop &&
                 prop.IsStatic &&
                 prop.DeclaredAccessibility == Accessibility.Public &&
                 prop.GetMethod is not null &&
-                prop.Type.ToDisplayString() == propertyTypeName &&
+                SymbolEqualityComparer.Default.Equals(prop.Type, propertyType) &&
                 !map.ContainsKey(prop.Name))
             {
                 map.Add(prop.Name, prop.Name);
@@ -214,7 +210,7 @@ internal sealed class WpfNativeCompiledTemplates
 
     internal bool TryCollect(XamlObjectNode templateNode, INamedTypeSymbol? resolvedTemplateType, BindingContext context)
     {
-        if (context.SnapshotSource ||
+        if (!context.CompiledBindingsAllowed || context.SnapshotSource ||
             templateNode.Condition is not null ||
             templateNode.FactoryMethod is not null ||
             !templateNode.ConstructorArguments.IsDefaultOrEmpty)
@@ -336,6 +332,7 @@ internal sealed class WpfNativeCompiledTemplates
             case "Grid": kind = ElementKind.Grid; break;
             case "StackPanel": kind = ElementKind.StackPanel; break;
             case "DockPanel": kind = ElementKind.DockPanel; break;
+            case "Path": kind = ElementKind.Path; break;
             case "TextBlock": kind = ElementKind.TextBlock; break;
             default: return false;
         }
@@ -383,6 +380,15 @@ internal sealed class WpfNativeCompiledTemplates
 
         if (HasNonWhitespaceText(element))
             return false;
+
+        if (kind == ElementKind.Path)
+        {
+            if (!node.ChildObjects.IsDefaultOrEmpty || !node.PropertyElements.IsDefaultOrEmpty || element.HasElements ||
+                !result.Properties.Any(p => p.ResourceKind == ResourceKind.Geometry))
+                return false;
+            visual = result;
+            return true;
+        }
 
         if (kind == ElementKind.Grid)
         {
@@ -522,6 +528,10 @@ internal sealed class WpfNativeCompiledTemplates
                 if (!TryClassifyBoundTextType(step.PropertyType, out var cultureSensitive))
                     return false;
 
+                // The notification mask reserves the sign bit for a complete rebind.
+                // Never let an update to one member refresh an unrelated OneTime member.
+                if (bindings.Count >= 31)
+                    return false;
                 var binding = new TextBinding(bindings.Count, attr, assignment, step.Property, step.PropertyType, oneTime, cultureSensitive);
                 bindings.Add(binding);
                 target.BoundText = binding;
@@ -537,7 +547,7 @@ internal sealed class WpfNativeCompiledTemplates
         if (WpfMarkupExtensionSemantics.IsMarkupAttribute(raw))
             return false;
 
-        // Common attributes (all 5 element kinds).
+        // Common FrameworkElement attributes.
         switch (localName)
         {
             case "Margin":
@@ -611,19 +621,32 @@ internal sealed class WpfNativeCompiledTemplates
                 return true;
         }
 
+        if ((localName == "Background" && kind != ElementKind.Path) ||
+            (localName == "BorderBrush" && kind == ElementKind.Border) ||
+            (localName == "Foreground" && kind == ElementKind.TextBlock) ||
+            (localName is "Fill" or "Stroke" && kind == ElementKind.Path))
+        {
+            if (!TryParseBrush(raw, context.Compilation, out var brushKind, out var brushKey, out var brushInit))
+                return false;
+            hoistedResourceCount++;
+            target.Properties.Add(new PropertyAssign(localName, null, string.Empty, brushKind, brushKey, brushInit));
+            return true;
+        }
+
         // Kind-specific attributes.
         switch (kind)
         {
+            case ElementKind.Path:
+                if (localName != "Data" || !IsLineGeometry(raw))
+                    return false;
+                hoistedResourceCount++;
+                target.Properties.Add(new PropertyAssign("Data", null, string.Empty, ResourceKind.Geometry, raw,
+                    "CreateFrozenGeometry(" + CodeGenUtilities.EscapeStringLiteral(raw) + ")"));
+                return true;
+
             case ElementKind.Border:
                 switch (localName)
                 {
-                    case "Background":
-                    case "BorderBrush":
-                        if (!TryParseBrush(raw, out var bKind, out var bKey, out var bInit))
-                            return false;
-                        hoistedResourceCount++;
-                        target.Properties.Add(new PropertyAssign(localName, null, string.Empty, bKind, bKey, bInit));
-                        return true;
                     case "BorderThickness":
                     case "Padding":
                         if (!TryParseThickness(raw, allowNegative: false, out var tKey, out var tInit))
@@ -643,12 +666,6 @@ internal sealed class WpfNativeCompiledTemplates
             case ElementKind.StackPanel:
                 switch (localName)
                 {
-                    case "Background":
-                        if (!TryParseBrush(raw, out var bKind, out var bKey, out var bInit))
-                            return false;
-                        hoistedResourceCount++;
-                        target.Properties.Add(new PropertyAssign("Background", null, string.Empty, bKind, bKey, bInit));
-                        return true;
                     case "Orientation":
                         if (!TryParseEnum("global::System.Windows.Controls.Orientation", raw, OrientationValues, out var orientExpr))
                             return false;
@@ -660,12 +677,6 @@ internal sealed class WpfNativeCompiledTemplates
             case ElementKind.DockPanel:
                 switch (localName)
                 {
-                    case "Background":
-                        if (!TryParseBrush(raw, out var bKind, out var bKey, out var bInit))
-                            return false;
-                        hoistedResourceCount++;
-                        target.Properties.Add(new PropertyAssign("Background", null, string.Empty, bKind, bKey, bInit));
-                        return true;
                     case "LastChildFill":
                         if (!bool.TryParse(raw.Trim(), out var fill))
                             return false;
@@ -674,27 +685,9 @@ internal sealed class WpfNativeCompiledTemplates
                 }
                 return false;
 
-            case ElementKind.Grid:
-                if (localName == "Background")
-                {
-                    if (!TryParseBrush(raw, out var bKind, out var bKey, out var bInit))
-                        return false;
-                    hoistedResourceCount++;
-                    target.Properties.Add(new PropertyAssign("Background", null, string.Empty, bKind, bKey, bInit));
-                    return true;
-                }
-                return false;
-
             case ElementKind.TextBlock:
                 switch (localName)
                 {
-                    case "Foreground":
-                    case "Background":
-                        if (!TryParseBrush(raw, out var bKind, out var bKey, out var bInit))
-                            return false;
-                        hoistedResourceCount++;
-                        target.Properties.Add(new PropertyAssign(localName, null, string.Empty, bKind, bKey, bInit));
-                        return true;
                     case "Padding":
                         if (!TryParseThickness(raw, allowNegative: false, out var padKey, out var padInit))
                             return false;
@@ -707,14 +700,16 @@ internal sealed class WpfNativeCompiledTemplates
                         target.Properties.Add(new PropertyAssign("FontSize", null, FormatDouble(fontSize)));
                         return true;
                     case "FontWeight":
-                        if (fontWeightNames is null || !fontWeightNames.TryGetValue(raw.Trim(), out var fwName))
+                        fontWeightNames ??= CollectStaticPropertyNames(context.Compilation, "System.Windows.FontWeights", "System.Windows.FontWeight");
+                        if (!fontWeightNames.TryGetValue(raw.Trim(), out var fwName))
                             return false;
                         hoistedResourceCount++;
                         target.Properties.Add(new PropertyAssign("FontWeight", null, string.Empty, ResourceKind.FontWeight,
                             fwName, "global::System.Windows.FontWeights." + fwName));
                         return true;
                     case "FontStyle":
-                        if (fontStyleNames is null || !fontStyleNames.TryGetValue(raw.Trim(), out var fsName))
+                        fontStyleNames ??= CollectStaticPropertyNames(context.Compilation, "System.Windows.FontStyles", "System.Windows.FontStyle");
+                        if (!fontStyleNames.TryGetValue(raw.Trim(), out var fsName))
                             return false;
                         hoistedResourceCount++;
                         target.Properties.Add(new PropertyAssign("FontStyle", null, string.Empty, ResourceKind.FontStyle,
@@ -914,7 +909,17 @@ internal sealed class WpfNativeCompiledTemplates
         return false;
     }
 
-    private bool TryParseBrush(string raw, out ResourceKind kind, out string key, out string initExpr)
+    // Recognize only a small, bounded subset of literal line icons. WPF parses the
+    // original string. Curves, relative paths and unusual numeric syntax stay in XAML.
+    private static bool IsLineGeometry(string data)
+    {
+        const string number = @"-?[0-9]{1,9}(?:\.[0-9]{1,9})?";
+        const string point = @" *" + number + @" *, *" + number;
+        const string line = @"\AM" + point + @"(?: *L" + point + @")+ *Z?\z";
+        return data.Length <= 512 && Regex.IsMatch(data, line, RegexOptions.CultureInvariant);
+    }
+
+    private bool TryParseBrush(string raw, Compilation compilation, out ResourceKind kind, out string key, out string initExpr)
     {
         kind = ResourceKind.None;
         key = string.Empty;
@@ -932,7 +937,8 @@ internal sealed class WpfNativeCompiledTemplates
             return true;
         }
 
-        if (brushNames is not null && brushNames.TryGetValue(trimmed, out var canonical))
+        brushNames ??= CollectStaticPropertyNames(compilation, "System.Windows.Media.Brushes", "System.Windows.Media.SolidColorBrush");
+        if (brushNames.TryGetValue(trimmed, out var canonical))
         {
             kind = ResourceKind.NamedBrush;
             key = "N:" + canonical;
@@ -1253,8 +1259,10 @@ internal sealed class WpfNativeCompiledTemplates
         {
             var template = entries[slot].TemplateElement;
             template.RemoveNodes();
-            template.Add(new XElement(hostName,
-                new XAttribute("Slot", slot.ToString(CultureInfo.InvariantCulture))));
+            var host = new XElement(hostName);
+            if (entries.Count > 1)
+                host.Add(new XAttribute("Slot", slot.ToString(CultureInfo.InvariantCulture)));
+            template.Add(host);
         }
     }
 
@@ -1283,81 +1291,44 @@ internal sealed class WpfNativeCompiledTemplates
         return builder.ToImmutable();
     }
 
+    // Keep declaration order independent of dictionary iteration. Box immutable value
+    // types here, so SetValue reuses the same object in every visual instance.
     private sealed class HoistedPool
     {
-        internal Dictionary<string, (string Field, string Init)> Brushes { get; } = new(StringComparer.Ordinal);
-        internal List<(string Field, string Init)> BrushOrder { get; } = new();
-        internal Dictionary<string, (string Field, string Init)> Thicknesses { get; } = new(StringComparer.Ordinal);
-        internal List<(string Field, string Init)> ThicknessOrder { get; } = new();
-        internal Dictionary<string, (string Field, string Init)> CornerRadii { get; } = new(StringComparer.Ordinal);
-        internal List<(string Field, string Init)> CornerRadiusOrder { get; } = new();
-        internal Dictionary<string, (string Field, string Init)> FontWeights { get; } = new(StringComparer.Ordinal);
-        internal List<(string Field, string Init)> FontWeightOrder { get; } = new();
-        internal Dictionary<string, (string Field, string Init)> FontStyles { get; } = new(StringComparer.Ordinal);
-        internal List<(string Field, string Init)> FontStyleOrder { get; } = new();
-        internal bool UsesCreateFrozenBrush { get; set; }
+        private readonly Dictionary<(ResourceKind Kind, string Key), string> fields = new();
+        internal List<(string Type, string Field, string Init)> Declarations { get; } = new();
+        internal bool UsesCreateFrozenBrush { get; private set; }
+        internal bool UsesCreateFrozenGeometry { get; private set; }
 
         internal void Scan(VisualNode node)
         {
             foreach (var prop in node.Properties)
             {
                 if (prop.ResourceKind == ResourceKind.None) continue;
-                Register(prop.ResourceKind, prop.ResourceKey!, prop.ResourceInit!);
+                var key = (prop.ResourceKind, prop.ResourceKey!);
+                if (fields.ContainsKey(key)) continue;
+                var field = "__resource" + Declarations.Count.ToString(CultureInfo.InvariantCulture);
+                var type = prop.ResourceKind switch
+                {
+                    ResourceKind.NamedBrush or ResourceKind.HexBrush => "global::System.Windows.Media.SolidColorBrush",
+                    ResourceKind.Geometry => "global::System.Windows.Media.Geometry",
+                    _ => "object"
+                };
+                fields.Add(key, field);
+                Declarations.Add((type, field, prop.ResourceInit!));
+                UsesCreateFrozenBrush |= prop.ResourceKind == ResourceKind.HexBrush;
+                UsesCreateFrozenGeometry |= prop.ResourceKind == ResourceKind.Geometry;
             }
-
             foreach (var child in node.Children)
                 Scan(child);
         }
 
-        internal string Resolve(PropertyAssign prop) =>
-            prop.ResourceKind switch
-            {
-                ResourceKind.NamedBrush or ResourceKind.HexBrush => Brushes[prop.ResourceKey!].Field,
-                ResourceKind.Thickness => Thicknesses[prop.ResourceKey!].Field,
-                ResourceKind.CornerRadius => CornerRadii[prop.ResourceKey!].Field,
-                ResourceKind.FontWeight => FontWeights[prop.ResourceKey!].Field,
-                ResourceKind.FontStyle => FontStyles[prop.ResourceKey!].Field,
-                _ => prop.DirectExpr
-            };
-
-        private void Register(ResourceKind kind, string key, string init)
-        {
-            switch (kind)
-            {
-                case ResourceKind.HexBrush:
-                    UsesCreateFrozenBrush = true;
-                    Add(Brushes, BrushOrder, "__b", key, init);
-                    break;
-                case ResourceKind.NamedBrush:
-                    Add(Brushes, BrushOrder, "__b", key, init);
-                    break;
-                case ResourceKind.Thickness:
-                    Add(Thicknesses, ThicknessOrder, "__t", key, init);
-                    break;
-                case ResourceKind.CornerRadius:
-                    Add(CornerRadii, CornerRadiusOrder, "__cr", key, init);
-                    break;
-                case ResourceKind.FontWeight:
-                    Add(FontWeights, FontWeightOrder, "__fw", key, init);
-                    break;
-                case ResourceKind.FontStyle:
-                    Add(FontStyles, FontStyleOrder, "__fs", key, init);
-                    break;
-            }
-        }
-
-        private static void Add(Dictionary<string, (string Field, string Init)> map, List<(string Field, string Init)> order,
-            string prefix, string key, string init)
-        {
-            if (map.ContainsKey(key)) return;
-            var field = prefix + order.Count.ToString(CultureInfo.InvariantCulture);
-            var item = (field, init);
-            map.Add(key, item);
-            order.Add(item);
-        }
+        internal string Resolve(PropertyAssign prop) => prop.ResourceKind == ResourceKind.None
+            ? prop.DirectExpr
+            : fields[(prop.ResourceKind, prop.ResourceKey!)];
     }
 
-    internal string Emit(XamlDocumentModel document, string identity)
+    internal string Emit(XamlDocumentModel document, string identity, string? targetQueue)
     {
         if (entries.Count == 0 || string.IsNullOrWhiteSpace(document.ClassName))
             return string.Empty;
@@ -1368,9 +1339,12 @@ internal sealed class WpfNativeCompiledTemplates
 
         var className = ClassName(identity);
         var hasNamespace = !string.IsNullOrWhiteSpace(document.ClassNamespace);
-        var controlsPrefix = hasNamespace ? "WpfControls." : "System.Windows.Controls.";
+        var controlsAlias = "__WXSG_Controls_" + identity;
+        var controlsPrefix = hasNamespace ? controlsAlias + "." : "global::System.Windows.Controls.";
         var anyCulture = entries.Any(e => e.UsesCulture);
-        var anyLive = entries.Any(e => e.HasLiveBindings);
+        var anyLive = HasLiveEntries;
+        var keepOneTime = anyLive && entries.Any(e => e.Bindings.Any(b => b.OneTime));
+        if (!anyLive) targetQueue = null;
         var allLive = entries.All(e => e.HasLiveBindings);
         var maxBindings = entries.Max(e => e.Bindings.Count);
         var singleSlot = entries.Count == 1;
@@ -1383,14 +1357,24 @@ internal sealed class WpfNativeCompiledTemplates
             var escapedNamespace = string.Join(".", document.ClassNamespace.Split('.').Select(CodeGenUtilities.EscapeIdentifier));
             sb.Append("namespace ").AppendLine(escapedNamespace);
             sb.AppendLine("{");
-            sb.AppendLine("    using WpfControls = global::System.Windows.Controls;");
+            sb.Append("    using ").Append(controlsAlias).AppendLine(" = global::System.Windows.Controls;");
             sb.AppendLine();
         }
 
         var indent = hasNamespace ? "    " : "";
         var pad = indent + "    ";
         sb.Append(indent).Append("public sealed class ").Append(className).AppendLine(" : global::System.Windows.Controls.Decorator");
+        if (targetQueue is not null)
+        {
+            sb.AppendLine("#if " + BatchGuard);
+            sb.Append(pad).Append(", ").Append(targetQueue).AppendLine(".IUiBatchTarget");
+            sb.AppendLine("#endif");
+        }
         sb.Append(indent).AppendLine("{");
+        sb.AppendLine("#if " + WpfNativeDirectBindingEmitter.TemporarySymbol);
+        if (!singleSlot)
+            sb.Append(pad).AppendLine("public int Slot { get; set; }");
+        sb.AppendLine("#else");
 
         if (pool.UsesCreateFrozenBrush)
         {
@@ -1403,30 +1387,26 @@ internal sealed class WpfNativeCompiledTemplates
             sb.AppendLine();
         }
 
-        // Hoisted & frozen static readonly visual singletons.
-        foreach (var (field, init) in pool.BrushOrder)
-            sb.Append(pad).Append("private static readonly global::System.Windows.Media.SolidColorBrush ").Append(field).Append(" = ").Append(init).AppendLine(";");
-        foreach (var (field, init) in pool.ThicknessOrder)
-            sb.Append(pad).Append("private static readonly global::System.Windows.Thickness ").Append(field).Append(" = ").Append(init).AppendLine(";");
-        foreach (var (field, init) in pool.CornerRadiusOrder)
-            sb.Append(pad).Append("private static readonly global::System.Windows.CornerRadius ").Append(field).Append(" = ").Append(init).AppendLine(";");
-        foreach (var (field, init) in pool.FontWeightOrder)
-            sb.Append(pad).Append("private static readonly global::System.Windows.FontWeight ").Append(field).Append(" = ").Append(init).AppendLine(";");
-        foreach (var (field, init) in pool.FontStyleOrder)
-            sb.Append(pad).Append("private static readonly global::System.Windows.FontStyle ").Append(field).Append(" = ").Append(init).AppendLine(";");
-        if (pool.BrushOrder.Count + pool.ThicknessOrder.Count + pool.CornerRadiusOrder.Count +
-            pool.FontWeightOrder.Count + pool.FontStyleOrder.Count > 0)
+        if (pool.UsesCreateFrozenGeometry)
+        {
+            sb.Append(pad).AppendLine("private static global::System.Windows.Media.Geometry CreateFrozenGeometry(string data)");
+            sb.Append(pad).AppendLine("{");
+            sb.Append(pad).AppendLine("    var geometry = global::System.Windows.Media.Geometry.Parse(data);");
+            sb.Append(pad).AppendLine("    if (!geometry.IsFrozen) geometry.Freeze();");
+            sb.Append(pad).AppendLine("    return geometry;");
+            sb.Append(pad).AppendLine("}");
+            sb.AppendLine();
+        }
+
+        foreach (var (type, field, init) in pool.Declarations)
+            sb.Append(pad).Append("private static readonly ").Append(type).Append(' ').Append(field).Append(" = ").Append(init).AppendLine(";");
+        if (pool.Declarations.Count != 0)
             sb.AppendLine();
 
         sb.Append(pad).Append("static ").Append(className).AppendLine("()");
         sb.Append(pad).AppendLine("{");
         sb.Append(pad).Append("    DataContextProperty.OverrideMetadata(typeof(").Append(className).AppendLine("),");
         sb.Append(pad).AppendLine("        new global::System.Windows.FrameworkPropertyMetadata(OnDataContextChanged));");
-        if (anyCulture)
-        {
-            sb.Append(pad).Append("    LanguageProperty.OverrideMetadata(typeof(").Append(className).AppendLine("),");
-            sb.Append(pad).AppendLine("        new global::System.Windows.FrameworkPropertyMetadata(OnLanguageChanged));");
-        }
         sb.Append(pad).AppendLine("}");
         sb.AppendLine();
 
@@ -1436,15 +1416,16 @@ internal sealed class WpfNativeCompiledTemplates
             sb.AppendLine();
         }
 
-        sb.Append(pad).AppendLine("private volatile int slot = -1;");
+        if (!singleSlot)
+            sb.Append(pad).AppendLine("private volatile int slot = -1;");
+        else if (anyLive)
+            sb.Append(pad).AppendLine("private const int slot = 0;");
         for (var i = 0; i < maxBindings; i++)
             sb.Append(pad).Append("private ").Append(controlsPrefix).Append("TextBlock tb").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
         sb.Append(pad).AppendLine("private object currentRow;");
         sb.Append(pad).AppendLine("private bool hasText;");
         sb.Append(pad).AppendLine("private bool refreshing;");
         sb.Append(pad).AppendLine("private bool rebind;");
-        if (anyCulture)
-            sb.Append(pad).AppendLine("private global::System.Globalization.CultureInfo cachedCulture;");
         if (anyLive)
         {
             sb.Append(pad).AppendLine("private readonly object sync = new object();");
@@ -1452,6 +1433,7 @@ internal sealed class WpfNativeCompiledTemplates
             sb.Append(pad).AppendLine("private volatile int rowGeneration;");
             sb.Append(pad).AppendLine("private PropertyLink rowLink;");
             sb.Append(pad).AppendLine("private bool suspended;");
+            if (keepOneTime) sb.Append(pad).AppendLine("private int resumeMask = -1;");
             sb.Append(pad).AppendLine("private int pendingUiMask;");
             sb.Append(pad).AppendLine("private int queuedGeneration;");
             sb.Append(pad).AppendLine("private int queuedMask;");
@@ -1460,79 +1442,55 @@ internal sealed class WpfNativeCompiledTemplates
         }
         sb.AppendLine();
 
-        // Constructor builds the visual tree directly in C# for single-slot templates;
-        // multi-slot templates build on Slot assignment.
         sb.Append(pad).Append("public ").Append(className).AppendLine("()");
         sb.Append(pad).AppendLine("{");
         if (singleSlot)
-        {
-            sb.Append(pad).AppendLine("    slot = 0;");
             sb.Append(pad).AppendLine("    Build0();");
-        }
         if (anyLive)
         {
-            sb.Append(pad).AppendLine("    Unloaded += OnUnloaded;");
-            sb.Append(pad).AppendLine("    Loaded += OnLoaded;");
+            // Non-capturing handlers let Roslyn cache both delegates across all realized rows.
+            sb.Append(pad).Append("    Unloaded += (sender, e) => ((").Append(className).AppendLine(")sender).OnUnloaded();");
+            sb.Append(pad).Append("    Loaded += (sender, e) => ((").Append(className).AppendLine(")sender).OnLoaded();");
         }
-        sb.Append(pad).AppendLine("}");
-        sb.AppendLine();
-
-        sb.Append(pad).AppendLine("public int Slot");
-        sb.Append(pad).AppendLine("{");
-        sb.Append(pad).AppendLine("    get { return slot; }");
-        sb.Append(pad).AppendLine("    set");
-        sb.Append(pad).AppendLine("    {");
-        sb.Append(pad).AppendLine("        if (slot == value) return;");
-        sb.Append(pad).AppendLine("        slot = value;");
-        if (anyLive)
-            sb.Append(pad).AppendLine("        DetachSource();");
-        sb.Append(pad).AppendLine("        currentRow = null;");
-        if (anyLive)
-            sb.Append(pad).AppendLine("        pendingUiMask = 0;");
-        sb.Append(pad).AppendLine("        hasText = false;");
-        if (singleSlot)
-        {
-            sb.Append(pad).AppendLine("        if (value == 0)");
-            sb.Append(pad).AppendLine("        {");
-            sb.Append(pad).AppendLine("            if (Child == null) Build0();");
-            sb.Append(pad).AppendLine("        }");
-            sb.Append(pad).AppendLine("        else");
-            sb.Append(pad).AppendLine("        {");
-            for (var i = 0; i < maxBindings; i++)
-                sb.Append(pad).Append("            tb").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(" = null;");
-            sb.Append(pad).AppendLine("            Child = null;");
-            sb.Append(pad).AppendLine("        }");
-        }
-        else
-        {
-            sb.Append(pad).AppendLine("        Build(value);");
-        }
-        sb.Append(pad).Append("        if (IsInitialized").Append(anyLive ? " && !suspended" : "").AppendLine(") BindRow();");
-        sb.Append(pad).AppendLine("    }");
         sb.Append(pad).AppendLine("}");
         sb.AppendLine();
 
         if (!singleSlot)
         {
-            sb.Append(pad).AppendLine("private void Build(int index)");
+            sb.Append(pad).AppendLine("public int Slot");
             sb.Append(pad).AppendLine("{");
-            for (var i = 0; i < maxBindings; i++)
-                sb.Append(pad).Append("    tb").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(" = null;");
-            sb.Append(pad).AppendLine("    switch (index)");
+            sb.Append(pad).AppendLine("    get { return slot; }");
+            sb.Append(pad).AppendLine("    set");
             sb.Append(pad).AppendLine("    {");
+            sb.Append(pad).AppendLine("        if (slot == value) return;");
+            sb.Append(pad).AppendLine("        slot = value;");
+            if (keepOneTime) sb.Append(pad).AppendLine("        resumeMask = -1;");
+            if (anyLive)
+            {
+                sb.Append(pad).AppendLine("        DetachSource();");
+                sb.Append(pad).AppendLine("        pendingUiMask = 0;");
+            }
+            sb.Append(pad).AppendLine("        currentRow = null;");
+            sb.Append(pad).AppendLine("        hasText = false;");
+            for (var i = 0; i < maxBindings; i++)
+                sb.Append(pad).Append("        tb").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(" = null;");
+            sb.Append(pad).AppendLine("        switch (value)");
+            sb.Append(pad).AppendLine("        {");
             for (var s = 0; s < entries.Count; s++)
             {
                 var idx = s.ToString(CultureInfo.InvariantCulture);
-                sb.Append(pad).Append("        case ").Append(idx).Append(": Build").Append(idx).AppendLine("(); break;");
+                sb.Append(pad).Append("            case ").Append(idx).Append(": Build").Append(idx).AppendLine("(); break;");
             }
-            sb.Append(pad).AppendLine("        default: Child = null; break;");
+            sb.Append(pad).AppendLine("            default: Child = null; break;");
+            sb.Append(pad).AppendLine("        }");
+            sb.Append(pad).Append("        if (IsInitialized").Append(anyLive ? " && !suspended" : "").AppendLine(") BindRow();");
             sb.Append(pad).AppendLine("    }");
             sb.Append(pad).AppendLine("}");
             sb.AppendLine();
         }
 
         for (var s = 0; s < entries.Count; s++)
-            EmitBuildMethod(sb, pad, s, entries[s], pool, controlsPrefix);
+            EmitBuildMethod(sb, pad, s, entries[s], pool, controlsPrefix, singleSlot);
 
         sb.Append(pad).AppendLine("protected override void OnInitialized(global::System.EventArgs e)");
         sb.Append(pad).AppendLine("{");
@@ -1545,40 +1503,22 @@ internal sealed class WpfNativeCompiledTemplates
         sb.Append(pad).AppendLine("    global::System.Windows.DependencyPropertyChangedEventArgs e)");
         sb.Append(pad).AppendLine("{");
         sb.Append(pad).Append("    var host = (").Append(className).AppendLine(")d;");
+        if (keepOneTime) sb.Append(pad).AppendLine("    host.resumeMask = -1;");
         sb.Append(pad).Append("    if (host.IsInitialized").Append(anyLive ? " && !host.suspended" : "").AppendLine(") host.BindRow();");
         sb.Append(pad).AppendLine("}");
         sb.AppendLine();
 
         if (anyCulture)
-        {
-            sb.Append(pad).AppendLine("private static void OnLanguageChanged(global::System.Windows.DependencyObject d,");
-            sb.Append(pad).AppendLine("    global::System.Windows.DependencyPropertyChangedEventArgs e)");
-            sb.Append(pad).AppendLine("{");
-            sb.Append(pad).Append("    var host = (").Append(className).AppendLine(")d;");
-            sb.Append(pad).AppendLine("    host.cachedCulture = null;");
-            sb.Append(pad).Append("    if (host.IsInitialized").Append(anyLive ? " && !host.suspended" : "").AppendLine(" && host.currentRow != null)");
-            sb.Append(pad).AppendLine("        host.Refresh(CultureMask(host.slot));");
-            sb.Append(pad).AppendLine("}");
-            sb.AppendLine();
-
-            sb.Append(pad).AppendLine("private global::System.Globalization.CultureInfo GetCulture()");
-            sb.Append(pad).AppendLine("{");
-            sb.Append(pad).AppendLine("    var culture = cachedCulture;");
-            sb.Append(pad).AppendLine("    if (culture != null) return culture;");
-            sb.Append(pad).AppendLine("    var lang = Language;");
-            sb.Append(pad).AppendLine("    culture = lang != null ? lang.GetSpecificCulture() : global::System.Globalization.CultureInfo.InvariantCulture;");
-            sb.Append(pad).AppendLine("    cachedCulture = culture;");
-            sb.Append(pad).AppendLine("    return culture;");
-            sb.Append(pad).AppendLine("}");
-            sb.AppendLine();
-
-            EmitCultureMask(sb, pad);
-        }
+            EmitNumberTextBlock(sb, pad, className, controlsPrefix, anyLive, keepOneTime);
 
         if (anyLive)
         {
-            sb.Append(pad).AppendLine("private void OnUnloaded(object sender, global::System.Windows.RoutedEventArgs e)");
+            sb.Append(pad).AppendLine("private void OnUnloaded()");
             sb.Append(pad).AppendLine("{");
+            // Merely leaving the visual tree does not change a OneTime source. Keep
+            // the rendered text, without retaining a row after its context changes.
+            if (keepOneTime)
+                sb.Append(pad).AppendLine("    if (!suspended) resumeMask = hasText && currentRow != null ? PropertyMask(slot, null) : -1;");
             sb.Append(pad).AppendLine("    suspended = true;");
             sb.Append(pad).AppendLine("    DetachSource();");
             sb.Append(pad).AppendLine("    currentRow = null;");
@@ -1586,7 +1526,7 @@ internal sealed class WpfNativeCompiledTemplates
             sb.Append(pad).AppendLine("}");
             sb.AppendLine();
 
-            sb.Append(pad).AppendLine("private void OnLoaded(object sender, global::System.Windows.RoutedEventArgs e)");
+            sb.Append(pad).AppendLine("private void OnLoaded()");
             sb.Append(pad).AppendLine("{");
             sb.Append(pad).AppendLine("    if (suspended)");
             sb.Append(pad).AppendLine("    {");
@@ -1621,6 +1561,12 @@ internal sealed class WpfNativeCompiledTemplates
             sb.Append(pad).AppendLine("{");
             sb.Append(pad).AppendLine("    source = null;");
             sb.Append(pad).AppendLine("    unchecked { rowGeneration++; }");
+            if (targetQueue is not null)
+            {
+                sb.AppendLine("#if " + BatchGuard);
+                sb.Append(pad).AppendLine("    batchMask = 0;");
+                sb.AppendLine("#endif");
+            }
             sb.Append(pad).AppendLine("    if (rowLink != null) rowLink.Detach();");
             sb.Append(pad).AppendLine("}");
             sb.AppendLine();
@@ -1633,7 +1579,7 @@ internal sealed class WpfNativeCompiledTemplates
         sb.Append(pad).AppendLine("}");
         sb.AppendLine();
 
-        EmitRefreshMethod(sb, pad, className, anyLive, allLive, entries.Count);
+        EmitRefreshMethod(sb, pad, className, anyLive, allLive, keepOneTime, entries.Count);
         EmitClearTexts(sb, pad, maxBindings);
         EmitCanRecover(sb, pad);
         EmitApplyMethod(sb, pad, singleSlot);
@@ -1641,9 +1587,10 @@ internal sealed class WpfNativeCompiledTemplates
         if (anyLive)
         {
             EmitPropertyMask(sb, pad, singleSlot);
-            EmitOnSourcePropertyChanged(sb, pad);
+            EmitOnSourcePropertyChanged(sb, pad, targetQueue);
         }
 
+        sb.AppendLine("#endif");
         sb.Append(indent).AppendLine("}");
         if (hasNamespace)
             sb.AppendLine("}");
@@ -1651,31 +1598,32 @@ internal sealed class WpfNativeCompiledTemplates
         return sb.ToString();
     }
 
-    private static void EmitBuildMethod(StringBuilder sb, string pad, int slot, TemplateEntry entry, HoistedPool pool, string controlsPrefix)
+    private static void EmitBuildMethod(StringBuilder sb, string pad, int slot, TemplateEntry entry, HoistedPool pool, string controlsPrefix, bool singleSlot)
     {
         sb.Append(pad).Append("private void Build").Append(slot.ToString(CultureInfo.InvariantCulture)).AppendLine("()");
         sb.Append(pad).AppendLine("{");
         var counter = 0;
-        var rootVar = EmitVisualCreation(sb, pad + "    ", entry.Root, pool, controlsPrefix, ref counter);
-        sb.Append(pad).Append("    Child = ").Append(rootVar).AppendLine(";");
+        var rootVar = EmitVisualCreation(sb, pad + "    ", entry.Root, pool, controlsPrefix, ref counter,
+            parent: singleSlot ? "this" : null, decorator: true);
+        // A slot can change while the host is displayed. Publish that tree only once complete.
+        if (!singleSlot)
+            sb.Append(pad).Append("    Child = ").Append(rootVar).AppendLine(";");
         sb.Append(pad).AppendLine("}");
         sb.AppendLine();
     }
 
-    private static string EmitVisualCreation(StringBuilder sb, string pad, VisualNode node, HoistedPool pool, string controlsPrefix, ref int counter)
+    private static string EmitVisualCreation(StringBuilder sb, string pad, VisualNode node, HoistedPool pool,
+        string controlsPrefix, ref int counter, string? parent, bool decorator)
     {
         var varName = "e" + (counter++).ToString(CultureInfo.InvariantCulture);
         var controlType = node.Kind switch
         {
-            ElementKind.Border => "Border",
-            ElementKind.Grid => "Grid",
-            ElementKind.StackPanel => "StackPanel",
-            ElementKind.DockPanel => "DockPanel",
-            ElementKind.TextBlock => "TextBlock",
-            _ => throw new InvalidOperationException("Unsupported element kind.")
+            ElementKind.Path => "global::System.Windows.Shapes.Path",
+            ElementKind.TextBlock when node.BoundText is { CultureSensitive: true } => "NumberTextBlock",
+            _ => controlsPrefix + node.Kind
         };
 
-        sb.Append(pad).Append("var ").Append(varName).Append(" = new ").Append(controlsPrefix).Append(controlType).AppendLine("();");
+        sb.Append(pad).Append("var ").Append(varName).Append(" = new ").Append(controlType).AppendLine("();");
 
         foreach (var prop in node.Properties)
         {
@@ -1684,6 +1632,11 @@ internal sealed class WpfNativeCompiledTemplates
             {
                 sb.Append(pad).Append(prop.AttachedOwner).Append(".Set").Append(prop.PropertyName)
                     .Append('(').Append(varName).Append(", ").Append(expr).AppendLine(");");
+            }
+            else if (prop.ResourceKind is ResourceKind.Thickness or ResourceKind.CornerRadius or ResourceKind.FontWeight or ResourceKind.FontStyle)
+            {
+                sb.Append(pad).Append(varName).Append(".SetValue(").Append(controlType)
+                    .Append('.').Append(prop.PropertyName).Append("Property, ").Append(expr).AppendLine(");");
             }
             else
             {
@@ -1746,24 +1699,22 @@ internal sealed class WpfNativeCompiledTemplates
             }
         }
 
-        if (node.Kind == ElementKind.Border && node.Children.Count == 1)
+        // Attach parents first. Adding a completed subtree makes WPF revisit every
+        // descendant for inherited values and styles each time an ancestor is added.
+        if (parent is not null)
         {
-            var childVar = EmitVisualCreation(sb, pad, node.Children[0], pool, controlsPrefix, ref counter);
-            sb.Append(pad).Append(varName).Append(".Child = ").Append(childVar).AppendLine(";");
+            if (decorator)
+                sb.Append(pad).Append(parent).Append(".Child = ").Append(varName).AppendLine(";");
+            else
+                sb.Append(pad).Append(parent).Append(".Children.Add(").Append(varName).AppendLine(");");
         }
-        else
-        {
-            foreach (var child in node.Children)
-            {
-                var childVar = EmitVisualCreation(sb, pad, child, pool, controlsPrefix, ref counter);
-                sb.Append(pad).Append(varName).Append(".Children.Add(").Append(childVar).AppendLine(");");
-            }
-        }
+        foreach (var child in node.Children)
+            EmitVisualCreation(sb, pad, child, pool, controlsPrefix, ref counter, varName, node.Kind == ElementKind.Border);
 
         return varName;
     }
 
-    private static void EmitRefreshMethod(StringBuilder sb, string pad, string className, bool anyLive, bool allLive, int slotCount)
+    private static void EmitRefreshMethod(StringBuilder sb, string pad, string className, bool anyLive, bool allLive, bool keepOneTime, int slotCount)
     {
         sb.Append(pad).AppendLine("private void Refresh(int mask)");
         sb.Append(pad).AppendLine("{");
@@ -1782,7 +1733,16 @@ internal sealed class WpfNativeCompiledTemplates
         sb.Append(pad).AppendLine("            if (rebind)");
         sb.Append(pad).AppendLine("            {");
         sb.Append(pad).AppendLine("                rebind = false;");
-        sb.Append(pad).AppendLine("                currentMask = -1;");
+        // A rebind consumes the queued refresh. Replaying an older mask after a
+        // getter replaces DataContext can otherwise read a OneTime value twice.
+        if (anyLive) sb.Append(pad).AppendLine("                pendingUiMask = 0;");
+        if (keepOneTime)
+        {
+            sb.Append(pad).AppendLine("                currentMask = resumeMask;");
+            sb.Append(pad).AppendLine("                resumeMask = -1;");
+        }
+        else
+            sb.Append(pad).AppendLine("                currentMask = -1;");
         sb.Append(pad).Append("                var row = ").Append(anyLive ? "suspended ? null : DataContext" : "DataContext").AppendLine(";");
         sb.Append(pad).AppendLine("                if (global::System.Object.ReferenceEquals(row, global::System.Windows.Data.BindingOperations.DisconnectedSource))");
         sb.Append(pad).AppendLine("                {");
@@ -1806,7 +1766,7 @@ internal sealed class WpfNativeCompiledTemplates
         if (anyLive)
         {
             var liveCheck = slotCount == 1
-                ? "slot == 0 && "
+                ? ""
                 : allLive
                     ? "slot >= 0 && slot < " + slotCount.ToString(CultureInfo.InvariantCulture) + " && "
                     : "HasLiveBindings(slot) && ";
@@ -1895,7 +1855,6 @@ internal sealed class WpfNativeCompiledTemplates
         sb.Append(pad).AppendLine("{");
         if (singleSlot)
         {
-            sb.Append(pad).AppendLine("    if (slot != 0) return;");
             EmitApplyEntry(sb, pad + "    ", entries[0]);
         }
         else
@@ -1921,8 +1880,6 @@ internal sealed class WpfNativeCompiledTemplates
         var rowTypeName = entry.RowType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         sb.Append(pad).Append("if (rowObj is ").Append(rowTypeName).AppendLine(" row)");
         sb.Append(pad).AppendLine("{");
-        if (entry.UsesCulture)
-            sb.Append(pad).AppendLine("    var culture = GetCulture();");
         foreach (var binding in entry.Bindings)
         {
             var bit = BindingBit(binding.Index);
@@ -1931,14 +1888,22 @@ internal sealed class WpfNativeCompiledTemplates
             var formatExpr = EmitFormatValue("v", binding.PropertyType);
             sb.Append(pad).Append("    if ((mask & ").Append(bit.ToString(CultureInfo.InvariantCulture)).Append(") != 0 && tb").Append(idx).AppendLine(" != null)");
             sb.Append(pad).AppendLine("    {");
+            // Implicit styles can change Language independently on each TextBlock.
+            if (binding.CultureSensitive)
+                sb.Append(pad).Append("        var culture = tb").Append(idx).AppendLine(".Language.GetSpecificCulture();");
             sb.Append(pad).AppendLine("        try");
             sb.Append(pad).AppendLine("        {");
             sb.Append(pad).Append("            var v = row.").Append(member).AppendLine(";");
             sb.Append(pad).Append("            var t = ").Append(formatExpr).AppendLine(";");
-            sb.Append(pad).Append("            if (!string.Equals(tb").Append(idx).AppendLine(".Text, t, global::System.StringComparison.Ordinal))");
+            sb.Append(pad).AppendLine("            if (rebind || !global::System.Object.ReferenceEquals(currentRow, rowObj)) return;");
+            sb.Append(pad).Append("            if (!hasText || !string.Equals(tb").Append(idx).AppendLine(".Text, t, global::System.StringComparison.Ordinal))");
             sb.Append(pad).Append("                tb").Append(idx).AppendLine(".Text = t;");
             sb.Append(pad).AppendLine("        }");
-            sb.Append(pad).AppendLine("        catch (global::System.Exception error) when (CanRecover(error)) { }");
+            sb.Append(pad).AppendLine("        catch (global::System.Exception error) when (CanRecover(error))");
+            sb.Append(pad).AppendLine("        {");
+            sb.Append(pad).AppendLine("            if (rebind || !global::System.Object.ReferenceEquals(currentRow, rowObj)) return;");
+            sb.Append(pad).Append("            tb").Append(idx).AppendLine(".Text = string.Empty;");
+            sb.Append(pad).AppendLine("        }");
             sb.Append(pad).AppendLine("    }");
         }
         sb.Append(pad).AppendLine("    hasText = true;");
@@ -1977,25 +1942,50 @@ internal sealed class WpfNativeCompiledTemplates
             : varName + ".ToString(" + cultureArg + ")";
     }
 
-    private void EmitCultureMask(StringBuilder sb, string pad)
+    private void EmitNumberTextBlock(StringBuilder sb, string pad, string className, string controlsPrefix,
+        bool anyLive, bool keepOneTime)
     {
-        sb.Append(pad).AppendLine("private static int CultureMask(int index)");
+        // Only culture-sensitive text needs a Language callback. A property descriptor
+        // roots detached rows, and listening at the host misses an implicit child style.
+        // Use the ordinary TextBlock style key so resource changes still reach this type.
+        sb.Append(pad).Append("private sealed class NumberTextBlock : ").Append(controlsPrefix).AppendLine("TextBlock");
         sb.Append(pad).AppendLine("{");
-        sb.Append(pad).AppendLine("    switch (index)");
+        sb.Append(pad).AppendLine("    static NumberTextBlock()");
         sb.Append(pad).AppendLine("    {");
-        for (var s = 0; s < entries.Count; s++)
+        sb.Append(pad).AppendLine("        LanguageProperty.OverrideMetadata(typeof(NumberTextBlock),");
+        sb.Append(pad).AppendLine("            new global::System.Windows.FrameworkPropertyMetadata(OnLanguageChanged));");
+        sb.Append(pad).AppendLine("    }");
+        sb.Append(pad).AppendLine("    internal NumberTextBlock()");
+        sb.Append(pad).AppendLine("    {");
+        sb.Append(pad).Append("        SetResourceReference(StyleProperty, typeof(").Append(controlsPrefix).AppendLine("TextBlock));");
+        sb.Append(pad).AppendLine("    }");
+        sb.Append(pad).AppendLine("    private static void OnLanguageChanged(global::System.Windows.DependencyObject d,");
+        sb.Append(pad).AppendLine("        global::System.Windows.DependencyPropertyChangedEventArgs e)");
+        sb.Append(pad).AppendLine("    {");
+        sb.Append(pad).AppendLine("        var node = ((NumberTextBlock)d).Parent as global::System.Windows.FrameworkElement;");
+        sb.Append(pad).AppendLine("        while (node != null)");
+        sb.Append(pad).AppendLine("        {");
+        sb.Append(pad).Append("            if (node is ").Append(className).AppendLine(" host)");
+        sb.Append(pad).AppendLine("            {");
+        sb.Append(pad).AppendLine("                if (!host.IsInitialized) return;");
+        sb.Append(pad).AppendLine("                int mask;");
+        var first = true;
+        foreach (var index in entries.SelectMany(entry => entry.Bindings).Where(b => b.CultureSensitive)
+                     .Select(b => b.Index).Distinct().OrderBy(i => i))
         {
-            var mask = 0;
-            foreach (var b in entries[s].Bindings)
-            {
-                if (b.CultureSensitive && !b.OneTime)
-                    mask |= BindingBit(b.Index);
-            }
-            if (mask != 0)
-                sb.Append(pad).Append("        case ").Append(s.ToString(CultureInfo.InvariantCulture))
-                    .Append(": return ").Append(mask.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
+            sb.Append(pad).Append(first ? "                if" : "                else if")
+                .Append(" (global::System.Object.ReferenceEquals(d, host.tb").Append(index.ToString(CultureInfo.InvariantCulture))
+                .Append(")) mask = ").Append(BindingBit(index).ToString(CultureInfo.InvariantCulture)).AppendLine(";");
+            first = false;
         }
-        sb.Append(pad).AppendLine("        default: return 0;");
+        sb.Append(pad).AppendLine("                else return;");
+        if (keepOneTime)
+            sb.Append(pad).AppendLine("                if (host.suspended) host.resumeMask |= mask;");
+        sb.Append(pad).Append("                if (").Append(anyLive ? "!host.suspended && " : "").AppendLine("host.currentRow != null) host.Refresh(mask);");
+        sb.Append(pad).AppendLine("                return;");
+        sb.Append(pad).AppendLine("            }");
+        sb.Append(pad).AppendLine("            node = node.Parent as global::System.Windows.FrameworkElement;");
+        sb.Append(pad).AppendLine("        }");
         sb.Append(pad).AppendLine("    }");
         sb.Append(pad).AppendLine("}");
         sb.AppendLine();
@@ -2058,8 +2048,21 @@ internal sealed class WpfNativeCompiledTemplates
         sb.Append(pad).AppendLine("return 0;");
     }
 
-    private static void EmitOnSourcePropertyChanged(StringBuilder sb, string pad)
+    private static void EmitOnSourcePropertyChanged(StringBuilder sb, string pad, string? targetQueue)
     {
+        if (targetQueue is not null)
+        {
+            sb.AppendLine("#if " + BatchGuard);
+            sb.Append(pad).AppendLine("private int batchMask;");
+            sb.Append(pad).Append("void ").Append(targetQueue).AppendLine(".IUiBatchTarget.CompleteBatch(int token, bool deliver)");
+            sb.Append(pad).AppendLine("{");
+            sb.Append(pad).AppendLine("    if (token != rowGeneration) return;");
+            sb.Append(pad).AppendLine("    int mask = batchMask;");
+            sb.Append(pad).AppendLine("    batchMask = 0;");
+            sb.Append(pad).AppendLine("    if (deliver && mask != 0 && source != null && !suspended) Refresh(mask);");
+            sb.Append(pad).AppendLine("}");
+            sb.AppendLine("#endif");
+        }
         sb.Append(pad).AppendLine("internal void OnSourcePropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)");
         sb.Append(pad).AppendLine("{");
         sb.Append(pad).AppendLine("    var generation = rowGeneration;");
@@ -2070,6 +2073,17 @@ internal sealed class WpfNativeCompiledTemplates
         sb.Append(pad).AppendLine("    if (Dispatcher.CheckAccess())");
         sb.Append(pad).AppendLine("    {");
         sb.Append(pad).AppendLine("        if (generation != rowGeneration) return;");
+        if (targetQueue is not null)
+        {
+            sb.AppendLine("#if " + BatchGuard);
+            sb.Append(pad).Append("        if (").Append(targetQueue).AppendLine(".SharedQueue.IsBatchActive)");
+            sb.Append(pad).AppendLine("        {");
+            sb.Append(pad).Append("            if (batchMask == 0) ").Append(targetQueue).AppendLine(".SharedQueue.EnqueueUiTarget(this, generation);");
+            sb.Append(pad).AppendLine("            batchMask |= mask;");
+            sb.Append(pad).AppendLine("            return;");
+            sb.Append(pad).AppendLine("        }");
+            sb.AppendLine("#endif");
+        }
         sb.Append(pad).AppendLine("        Refresh(mask);");
         sb.Append(pad).AppendLine("        return;");
         sb.Append(pad).AppendLine("    }");
@@ -2122,5 +2136,5 @@ internal sealed class WpfNativeCompiledTemplates
         sb.AppendLine();
     }
 
-    private static int BindingBit(int index) => index < 30 ? (1 << index) : (1 << 30);
+    private static int BindingBit(int index) => 1 << index;
 }

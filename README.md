@@ -77,6 +77,12 @@ Use [generic controls](docs/WpfCompatibility.md#generic-controls),
 [verify a WPF interaction](docs/BindingProfiler.md#verify-a-wpf-interaction).
 The optional Controls package can [page a grid and display live readings](docs/LargeData.md).
 
+Direct bindings can [build display templates in C#](docs/Upgrade3.md#compiled-display-templates)
+and reuse formatted numbers and dates. You can opt into
+[direct drawing for read-only cells](docs/GridEditing.md#direct-display-cells)
+and [batch repeated UI updates](docs/Upgrade3.md#batch-synchronous-ui-changes).
+See the [measurements with and without drawing](docs/BindingComparison.md#templates-and-read-only-grids-in-310).
+
 In 3.9, [find a loan without losing the current selection](docs/GridEditing.md#find-a-row-without-hiding-the-others),
 [filter dates or numbers by range](docs/GridEditing.md#filter-a-range-of-numbers-or-dates)
 and [fill a block of cells down](docs/GridPaste.md). Use

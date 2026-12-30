@@ -32,6 +32,7 @@ internal sealed partial class WpfNativeControlFlow
         XAttribute typeAttribute,
         string typeName,
         XElement template,
+        string? displayShape,
         int templateLine,
         int templateColumn,
         ImmutableDictionary<string, string>? xmlNamespaces)
@@ -39,6 +40,7 @@ internal sealed partial class WpfNativeControlFlow
         internal XAttribute TypeAttribute { get; } = typeAttribute;
         internal string TypeName { get; } = typeName;
         internal XElement Template { get; } = template;
+        internal string? DisplayShape { get; } = displayShape;
         internal int TemplateLine { get; } = templateLine;
         internal int TemplateColumn { get; } = templateColumn;
         internal ImmutableDictionary<string, string>? XmlNamespaces { get; } = xmlNamespaces;
@@ -51,7 +53,8 @@ internal sealed partial class WpfNativeControlFlow
         XAttribute source,
         XElement resources,
         List<MatchBranch> branches,
-        XElement? defaultTemplate)
+        XElement? defaultTemplate,
+        string? defaultDisplayShape)
     {
         internal int Index { get; } = index;
         internal XElement Host { get; } = host;
@@ -59,6 +62,7 @@ internal sealed partial class WpfNativeControlFlow
         internal XElement Resources { get; } = resources;
         internal List<MatchBranch> Branches { get; } = branches;
         internal XElement? DefaultTemplate { get; } = defaultTemplate;
+        internal string? DefaultDisplayShape { get; } = defaultDisplayShape;
     }
 
     private XamlObjectNode NormalizeMatch(
@@ -84,6 +88,7 @@ internal sealed partial class WpfNativeControlFlow
 
         var branches = new List<MatchBranch>();
         XElement? defaultTemplate = null;
+        string? defaultDisplayShape = null;
         (int Line, int Column)? defaultPos = null;
         var templateNodes = ImmutableArray.CreateBuilder<XamlObjectNode>();
 
@@ -102,12 +107,13 @@ internal sealed partial class WpfNativeControlFlow
                     return Fail("tx:When requires a Type attribute and exactly one visual child.");
 
                 var whenVisual = child.Elements().Single();
+                var displayShape = MatchDisplayShape(whenVisual);
                 PreserveNamespaces(child, whenVisual);
                 whenVisual.Remove();
                 var whenTemplate = new XElement(Wpf + "DataTemplate", whenVisual);
                 child.Remove();
 
-                branches.Add(new MatchBranch(typeAttr, typeAttr.Value.Trim(), whenTemplate,
+                branches.Add(new MatchBranch(typeAttr, typeAttr.Value.Trim(), whenTemplate, displayShape,
                     childNode.Line, childNode.Column, childNode.XmlNamespaces));
                 templateNodes.Add(SyntheticTemplate(childNode));
             }
@@ -122,6 +128,7 @@ internal sealed partial class WpfNativeControlFlow
                     return Fail("tx:Default requires exactly one visual child and no attributes.");
 
                 var defaultVisual = child.Elements().Single();
+                defaultDisplayShape = MatchDisplayShape(defaultVisual);
                 PreserveNamespaces(child, defaultVisual);
                 defaultVisual.Remove();
                 defaultTemplate = new XElement(Wpf + "DataTemplate", defaultVisual);
@@ -148,7 +155,8 @@ internal sealed partial class WpfNativeControlFlow
         element.Add(resources);
 
         var matchIndex = nextMatchIndex++;
-        pendingMatches[(node.Line, node.Column)] = new MatchPlan(matchIndex, element, source, resources, branches, defaultTemplate);
+        pendingMatches[(node.Line, node.Column)] = new MatchPlan(matchIndex, element, source, resources, branches,
+            defaultTemplate, defaultDisplayShape);
         if (defaultPos is { } def)
             matchDefaultTemplates.Add(def);
 
@@ -179,6 +187,57 @@ internal sealed partial class WpfNativeControlFlow
                 document.FilePath, node.Line, node.Column, true));
             return node;
         }
+    }
+
+    // Only recycle simple display trees. Inspect the original markup before rewriting
+    // can hide an editor, event handler, custom control or nested template.
+    // Each character represents one element in document order. A bound TextBlock
+    // may legitimately change its local text on every direct update.
+    private static string? MatchDisplayShape(XElement visual)
+    {
+        var shape = new StringBuilder();
+        foreach (var element in visual.DescendantsAndSelf())
+        {
+            if (element.Name.Namespace != Wpf ||
+                element.Name.LocalName is not ("TextBlock" or "Border" or "StackPanel" or "DockPanel" or "Grid" or "WrapPanel"))
+                return null;
+            var boundText = false;
+            foreach (var attribute in element.Attributes())
+            {
+                if (attribute.IsNamespaceDeclaration) continue;
+                if (attribute.Name.Namespace != XNamespace.None) return null;
+                if (attribute.Name.LocalName == "Text" && element.Name.LocalName == "TextBlock")
+                {
+                    boundText = WpfMarkupExtensionSemantics.IsMarkupAttribute(attribute.Value);
+                    if (boundText && !IsMatchDisplayBinding(element, attribute.Value)) return null;
+                    continue;
+                }
+                if (attribute.Name.LocalName is not ("Width" or "Height" or "Margin" or "Padding" or "Orientation" or
+                    "VerticalAlignment" or "HorizontalAlignment" or "TextAlignment" or "TextWrapping" or "TextTrimming" or
+                    "Grid.Row" or "Grid.Column" or "DockPanel.Dock" or "FontFamily" or "FontSize" or "FontWeight" or
+                    "FontStyle" or "Foreground" or "Background" or "BorderBrush" or "BorderThickness" or "CornerRadius") ||
+                    WpfMarkupExtensionSemantics.IsMarkupAttribute(attribute.Value))
+                    return null;
+            }
+            shape.Append(boundText ? 'B' : '-');
+        }
+        return shape.ToString();
+    }
+
+    private static bool IsMatchDisplayBinding(XElement element, string value)
+    {
+        if (!new MarkupExpressionParser().TryParseMarkupExtension(value, out var markup))
+            return false;
+        var colon = markup.Name.IndexOf(':');
+        if (colon > 0)
+        {
+            var ns = element.GetNamespaceOfPrefix(markup.Name.Substring(0, colon));
+            if (ns is null || !WpfXmlNamespaces.IsTypedXaml(ns.NamespaceName) || markup.Name.Substring(colon + 1) != "Bind")
+                return false;
+        }
+        else if (markup.Name is not ("Bind" or "Binding"))
+            return false;
+        return markup.NamedArguments.All(p => p.Key == "Path" || (p.Key == "Mode" && p.Value is "OneWay" or "OneTime"));
     }
 
     internal ResolvedPropertyAssignment? BindMatch(XamlObjectNode node, INamedTypeSymbol? host, BindingContext scope)
@@ -397,16 +456,32 @@ internal sealed partial class WpfNativeControlFlow
         sb.Append(indent).AppendLine("{");
         sb.Append(indent).AppendLine("    private static readonly object UnsetValue = new object();");
         sb.AppendLine();
+        sb.Append(indent).AppendLine("    private struct BranchView");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).AppendLine("        internal global::System.Windows.DataTemplate Template;");
+        sb.Append(indent).AppendLine("        internal DisplayNode[] Nodes;");
+        sb.Append(indent).AppendLine("        internal global::System.Windows.FrameworkElement Content => Nodes == null ? null : Nodes[0].Element;");
+        sb.Append(indent).AppendLine("    }");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("    private struct DisplayNode");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).AppendLine("        internal global::System.Windows.FrameworkElement Element;");
+        sb.Append(indent).AppendLine("        internal object Text;");
+        sb.Append(indent).AppendLine("        internal bool DirectText;");
+        sb.Append(indent).AppendLine("    }");
+        sb.AppendLine();
         sb.Append(indent).AppendLine("    private sealed class MatchState");
         sb.Append(indent).AppendLine("    {");
         sb.Append(indent).AppendLine("        internal int Branch = int.MinValue;");
-        sb.Append(indent).AppendLine("        internal object[] BranchViews;");
+        sb.Append(indent).AppendLine("        internal BranchView[] BranchViews;");
+        sb.Append(indent).AppendLine("        internal int Version;");
         sb.Append(indent).AppendLine("        internal bool HooksAttached;");
         sb.Append(indent).AppendLine("    }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("    private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.ContentControl, MatchState> States =");
         sb.Append(indent).AppendLine("        new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.ContentControl, MatchState>();");
 
+        static string DisplayShapeLiteral(string? shape) => shape is null ? "null" : "\"" + shape + "\"";
         foreach (var plan in admittedMatches)
         {
             var idx = plan.Index.ToString(CultureInfo.InvariantCulture);
@@ -463,7 +538,7 @@ internal sealed partial class WpfNativeControlFlow
             sb.Append(indent).AppendLine("            global::System.Object.ReferenceEquals(value, global::System.Windows.Data.BindingOperations.DisconnectedSource) ||");
             sb.Append(indent).AppendLine("            global::System.Object.ReferenceEquals(host.DataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource))");
             sb.Append(indent).AppendLine("        {");
-            sb.Append(indent).AppendLine("            ClearMatch(host, false);");
+            sb.Append(indent).AppendLine("            ClearMatch(host);");
             sb.Append(indent).AppendLine("            return;");
             sb.Append(indent).AppendLine("        }");
             sb.Append(indent).AppendLine("        var state = States.GetOrCreateValue(host);");
@@ -473,145 +548,165 @@ internal sealed partial class WpfNativeControlFlow
             sb.Append(indent).AppendLine("            host.Unloaded += OnHostUnloaded;");
             sb.Append(indent).Append("            host.Loaded += On").Append(propName).AppendLine("Loaded;");
             sb.Append(indent).AppendLine("        }");
-            sb.Append(indent).AppendLine("        int branch;");
-            sb.Append(indent).AppendLine("        string key;");
             for (var i = 0; i < plan.Branches.Count; i++)
             {
                 var typeDisplay = plan.Branches[i].ResolvedType!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
                 var key = MatchBranchKey(plan.Index, i);
                 sb.Append(indent).Append(i == 0 ? "        if (value is " : "        else if (value is ")
                     .Append(typeDisplay).AppendLine(")");
-                sb.Append(indent).AppendLine("        {");
-                sb.Append(indent).Append("            branch = ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(";");
-                sb.Append(indent).Append("            key = \"").Append(key).AppendLine("\";");
-                sb.Append(indent).AppendLine("        }");
+                sb.Append(indent).Append("            ApplyBranch(host, state, ").Append(i.ToString(CultureInfo.InvariantCulture))
+                    .Append(", ").Append(slotCount).Append(", ").Append(DisplayShapeLiteral(plan.Branches[i].DisplayShape))
+                    .Append(", \"").Append(key).AppendLine("\", value);");
             }
             sb.Append(indent).AppendLine("        else");
-            sb.Append(indent).AppendLine("        {");
-            sb.Append(indent).AppendLine("            branch = -1;");
-            sb.Append(indent).Append("            key = ")
+            sb.Append(indent).Append("            ApplyBranch(host, state, -1, ").Append(slotCount).Append(", ")
+                .Append(DisplayShapeLiteral(plan.DefaultDisplayShape)).Append(", ")
                 .Append(plan.DefaultTemplate is not null ? "\"" + MatchDefaultKey(plan.Index) + "\"" : "null")
-                .AppendLine(";");
-            sb.Append(indent).AppendLine("        }");
-            sb.Append(indent).Append("        ApplyBranch(host, state, branch, ").Append(slotCount).AppendLine(", key, value);");
+                .AppendLine(", value);");
             sb.Append(indent).AppendLine("    }");
         }
 
         sb.AppendLine();
         sb.Append(indent).AppendLine("    private static void OnHostUnloaded(object sender, global::System.Windows.RoutedEventArgs args)");
         sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        if (sender is global::System.Windows.Controls.ContentControl host)");
-        sb.Append(indent).AppendLine("            ClearMatch(host, true);");
-        sb.Append(indent).AppendLine("    }");
-        sb.AppendLine();
-        sb.Append(indent).AppendLine("    private static void ClearMatch(global::System.Windows.Controls.ContentControl host, bool releasePool)");
-        sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        MatchState state;");
-        sb.Append(indent).AppendLine("        if (!States.TryGetValue(host, out state))");
-        sb.Append(indent).AppendLine("            return;");
-        sb.Append(indent).AppendLine("        var previousBranch = state.Branch;");
-        sb.Append(indent).AppendLine("        var previousContent = host.Content;");
-        sb.Append(indent).AppendLine("        if (previousBranch != int.MinValue)");
-        sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            state.Branch = int.MinValue;");
-        sb.Append(indent).AppendLine("            host.Content = null;");
-        sb.Append(indent).AppendLine("            if (previousBranch >= 0 && !global::System.Object.ReferenceEquals(host.Content, previousContent))");
-        sb.Append(indent).AppendLine("                SetMatchedDataContext(previousContent, null);");
-        sb.Append(indent).AppendLine("        }");
-        sb.Append(indent).AppendLine("        if (state.Branch == int.MinValue)");
-        sb.Append(indent).AppendLine("            DetachBranchViews(state, releasePool);");
-        sb.Append(indent).AppendLine("    }");
-        sb.AppendLine();
-        sb.Append(indent).AppendLine("    private static void DetachBranchViews(MatchState state, bool releasePool)");
-        sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        var views = state.BranchViews;");
-        sb.Append(indent).AppendLine("        if (views == null)");
-        sb.Append(indent).AppendLine("            return;");
-        sb.Append(indent).AppendLine("        for (var i = 1; i < views.Length; i++)");
-        sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            var view = views[i];");
-        sb.Append(indent).AppendLine("            if (view != null)");
-        sb.Append(indent).AppendLine("                SetMatchedDataContext(view, null);");
-        sb.Append(indent).AppendLine("        }");
-        sb.Append(indent).AppendLine("        if (releasePool)");
+        sb.Append(indent).AppendLine("        var host = (global::System.Windows.Controls.ContentControl)sender;");
+        sb.Append(indent).AppendLine("        if (global::System.Object.ReferenceEquals(host.DataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource))");
+        sb.Append(indent).AppendLine("            ClearMatch(host);");
+        sb.Append(indent).AppendLine("        else if (States.TryGetValue(host, out var state))");
         sb.Append(indent).AppendLine("            state.BranchViews = null;");
         sb.Append(indent).AppendLine("    }");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("    private static void ApplyBranch(global::System.Windows.Controls.ContentControl host, MatchState state, int branch, int slotCount, string key, object value)");
+        sb.Append(indent).AppendLine("    private static void ClearMatch(global::System.Windows.Controls.ContentControl host)");
         sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        if (state.Branch == branch)");
-        sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            if (branch >= 0)");
-        sb.Append(indent).AppendLine("                SetMatchedDataContext(host.Content, value);");
+        sb.Append(indent).AppendLine("        if (!States.TryGetValue(host, out var state))");
         sb.Append(indent).AppendLine("            return;");
-        sb.Append(indent).AppendLine("        }");
+        sb.Append(indent).AppendLine("        unchecked { state.Version++; }");
+        sb.Append(indent).AppendLine("        state.BranchViews = null;");
+        sb.Append(indent).AppendLine("        var previousBranch = state.Branch;");
+        sb.Append(indent).AppendLine("        if (previousBranch == int.MinValue) return;");
+        sb.Append(indent).AppendLine("        var previousContent = host.Content;");
+        sb.Append(indent).AppendLine("        state.Branch = int.MinValue;");
+        sb.Append(indent).AppendLine("        host.Content = null;");
+        sb.Append(indent).AppendLine("        if (previousBranch >= 0 && !global::System.Object.ReferenceEquals(host.Content, previousContent))");
+        sb.Append(indent).AppendLine("            SetMatchedDataContext(previousContent, null);");
+        sb.Append(indent).AppendLine("    }");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("    private static void ApplyBranch(global::System.Windows.Controls.ContentControl host, MatchState state, int branch, int slotCount, string shape, string key, object value)");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).AppendLine("        var version = unchecked(++state.Version);");
         sb.Append(indent).AppendLine("        var previousBranch = state.Branch;");
         sb.Append(indent).AppendLine("        var previousContent = host.Content;");
-        sb.Append(indent).AppendLine("        state.Branch = branch;");
-        sb.Append(indent).AppendLine("        if (key == null)");
+        sb.Append(indent).AppendLine("        if (previousBranch == branch && (previousContent != null || key == null))");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            host.Content = null;");
-        sb.Append(indent).AppendLine("            if (previousBranch >= 0 && !global::System.Object.ReferenceEquals(host.Content, previousContent))");
-        sb.Append(indent).AppendLine("                SetMatchedDataContext(previousContent, null);");
+        sb.Append(indent).AppendLine("            if (branch >= 0)");
+        sb.Append(indent).AppendLine("                SetMatchedDataContext(previousContent, value);");
         sb.Append(indent).AppendLine("            return;");
         sb.Append(indent).AppendLine("        }");
-        sb.Append(indent).AppendLine("        var canPool = host.ContentTemplate == null && host.ContentTemplateSelector == null;");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("        var template = key == null ? null : host.Resources[key] as global::System.Windows.DataTemplate;");
+        sb.Append(indent).AppendLine("        var views = state.BranchViews;");
+        sb.Append(indent).AppendLine("        if ((shape != null || views != null) && (host.ContentTemplate != null || host.ContentTemplateSelector != null || host.Style != null))");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            shape = null;");
+        sb.Append(indent).AppendLine("            views = state.BranchViews = null;");
+        sb.Append(indent).AppendLine("        }");
         sb.Append(indent).AppendLine("        var slot = branch + 1;");
         sb.Append(indent).AppendLine("        object content = null;");
-        sb.Append(indent).AppendLine("        if (canPool)");
+        sb.Append(indent).AppendLine("        if (template != null)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            var views = state.BranchViews;");
-        sb.Append(indent).AppendLine("            if (views != null && (uint)slot < (uint)views.Length)");
-        sb.Append(indent).AppendLine("                content = views[slot];");
-        sb.Append(indent).AppendLine("        }");
-        sb.Append(indent).AppendLine("        if (content == null)");
-        sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            var template = host.Resources[key] as global::System.Windows.DataTemplate;");
-        sb.Append(indent).AppendLine("            if (template == null)");
+        // An application can retain and modify or reparent a panel while it is hidden.
+        sb.Append(indent).AppendLine("            if (shape != null && views != null && views.Length == slotCount && views[slot].Template == template)");
         sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                host.Content = null;");
-        sb.Append(indent).AppendLine("                if (previousBranch >= 0 && !global::System.Object.ReferenceEquals(host.Content, previousContent))");
-        sb.Append(indent).AppendLine("                    SetMatchedDataContext(previousContent, null);");
-        sb.Append(indent).AppendLine("                if (!canPool)");
-        sb.Append(indent).AppendLine("                    DetachBranchViews(state, true);");
-        sb.Append(indent).AppendLine("                return;");
-        sb.Append(indent).AppendLine("            }");
-        sb.Append(indent).AppendLine("            content = template.LoadContent();");
-        sb.Append(indent).AppendLine("            if (state.Branch != branch)");
-        sb.Append(indent).AppendLine("                return;");
-        sb.Append(indent).AppendLine("            if (canPool && IsPoolableContent(content))");
-        sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                var views = state.BranchViews;");
-        sb.Append(indent).AppendLine("                if (views == null || views.Length < slotCount)");
+        sb.Append(indent).AppendLine("                var cached = views[slot].Content;");
+        sb.Append(indent).AppendLine("                if (cached != null && cached.Parent == null && cached.DataContext == null &&");
+        sb.Append(indent).AppendLine("                    global::System.Windows.Media.VisualTreeHelper.GetParent(cached) == null &&");
+        sb.Append(indent).AppendLine("                    CanRecycle(cached, views[slot].Nodes, null, false))");
         sb.Append(indent).AppendLine("                {");
-        sb.Append(indent).AppendLine("                    var resized = new object[slotCount];");
-        sb.Append(indent).AppendLine("                    if (views != null)");
-        sb.Append(indent).AppendLine("                        global::System.Array.Copy(views, resized, views.Length);");
-        sb.Append(indent).AppendLine("                    views = resized;");
-        sb.Append(indent).AppendLine("                    state.BranchViews = views;");
+        sb.Append(indent).AppendLine("                    content = cached;");
+        sb.Append(indent).AppendLine("                    shape = null;");
         sb.Append(indent).AppendLine("                }");
-        sb.Append(indent).AppendLine("                views[slot] = content;");
+        sb.Append(indent).AppendLine("                else");
+        sb.Append(indent).AppendLine("                    views[slot] = default(BranchView);");
+        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("            if (content == null)");
+        sb.Append(indent).AppendLine("                content = template.LoadContent();");
+        sb.Append(indent).AppendLine("            if (state.Version != version)");
+        sb.Append(indent).AppendLine("                return;");
+        sb.Append(indent).AppendLine("            if (branch >= 0)");
+        sb.Append(indent).AppendLine("                SetMatchedDataContext(content, value);");
+        sb.Append(indent).AppendLine("            if (state.Version != version)");
+        sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).AppendLine("                if (branch >= 0 && !global::System.Object.ReferenceEquals(host.Content, content))");
+        sb.Append(indent).AppendLine("                    SetMatchedDataContext(content, null);");
+        sb.Append(indent).AppendLine("                return;");
         sb.Append(indent).AppendLine("            }");
         sb.Append(indent).AppendLine("        }");
-        sb.Append(indent).AppendLine("        if (branch >= 0)");
-        sb.Append(indent).AppendLine("            SetMatchedDataContext(content, value);");
-        sb.Append(indent).AppendLine("        if (state.Branch != branch)");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("        if (views != null && previousBranch != int.MinValue)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            if (branch >= 0 && !global::System.Object.ReferenceEquals(host.Content, content))");
-        sb.Append(indent).AppendLine("                SetMatchedDataContext(content, null);");
-        sb.Append(indent).AppendLine("            return;");
+        sb.Append(indent).AppendLine("            var previousSlot = previousBranch + 1;");
+        sb.Append(indent).AppendLine("            if (views[previousSlot].Content != null &&");
+        sb.Append(indent).AppendLine("                (!global::System.Object.ReferenceEquals(views[previousSlot].Content, previousContent) ||");
+        sb.Append(indent).AppendLine("                    !CanRecycle(views[previousSlot].Content, views[previousSlot].Nodes, null, true)))");
+        sb.Append(indent).AppendLine("                views[previousSlot] = default(BranchView);");
         sb.Append(indent).AppendLine("        }");
+        sb.Append(indent).AppendLine("        if (shape != null && content is global::System.Windows.FrameworkElement display)");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            if (views == null || views.Length != slotCount)");
+        sb.Append(indent).AppendLine("                state.BranchViews = views = new BranchView[slotCount];");
+        sb.Append(indent).AppendLine("            var nodes = new DisplayNode[shape.Length];");
+        sb.Append(indent).AppendLine("            views[slot] = CanRecycle(display, nodes, shape, false)");
+        sb.Append(indent).AppendLine("                ? new BranchView { Template = template, Nodes = nodes } : default(BranchView);");
+        sb.Append(indent).AppendLine("        }");
+        sb.Append(indent).AppendLine("        state.Branch = branch;");
         sb.Append(indent).AppendLine("        host.Content = content;");
         sb.Append(indent).AppendLine("        if (previousBranch >= 0 && !global::System.Object.ReferenceEquals(host.Content, previousContent))");
         sb.Append(indent).AppendLine("            SetMatchedDataContext(previousContent, null);");
-        sb.Append(indent).AppendLine("        if (!canPool)");
-        sb.Append(indent).AppendLine("            DetachBranchViews(state, true);");
         sb.Append(indent).AppendLine("    }");
         sb.AppendLine();
-        sb.Append(indent).AppendLine("    private static bool IsPoolableContent(object content)");
+        sb.Append(indent).AppendLine("    private static bool CanRecycle(global::System.Windows.FrameworkElement view, DisplayNode[] nodes, string shape, bool leaving)");
         sb.Append(indent).AppendLine("    {");
-        sb.Append(indent).AppendLine("        return content is global::System.Windows.FrameworkElement ||");
-        sb.Append(indent).AppendLine("            content is global::System.Windows.FrameworkContentElement;");
+        sb.Append(indent).AppendLine("        var index = 0;");
+        sb.Append(indent).AppendLine("        return CheckDisplay(view, nodes, ref index, shape, leaving) && index == nodes.Length;");
+        sb.Append(indent).AppendLine("    }");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("    private static bool CheckDisplay(global::System.Windows.FrameworkElement view, DisplayNode[] nodes, ref int index, string shape, bool leaving)");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).AppendLine("        if (view == null || index >= nodes.Length || view.Style != null || view.Tag != null) return false;");
+        sb.Append(indent).AppendLine("        if (index != 0 && view.ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) != global::System.Windows.DependencyProperty.UnsetValue)");
+        sb.Append(indent).AppendLine("            return false;");
+        sb.Append(indent).AppendLine("        var position = index++;");
+        sb.Append(indent).AppendLine("        ref var node = ref nodes[position];");
+        sb.Append(indent).AppendLine("        if (shape != null) node.Element = view;");
+        sb.Append(indent).AppendLine("        else if (!global::System.Object.ReferenceEquals(node.Element, view)) return false;");
+        sb.Append(indent).AppendLine("        var type = view.GetType();");
+        sb.Append(indent).AppendLine("        if (type == typeof(global::System.Windows.Controls.TextBlock))");
+        sb.Append(indent).AppendLine("        {");
+        // A WPF binding keeps the same expression. Direct writes replace a string.
+        // Editing Inlines also replaces the local Text value. Checking that token
+        // avoids materializing an InlineCollection just to validate a plain label.
+        sb.Append(indent).AppendLine("            var text = view.ReadLocalValue(global::System.Windows.Controls.TextBlock.TextProperty);");
+        sb.Append(indent).AppendLine("            if (shape != null)");
+        sb.Append(indent).AppendLine("                node.DirectText = shape[position] == 'B' && !(text is global::System.Windows.Data.BindingExpressionBase);");
+        sb.Append(indent).AppendLine("            else if (!node.DirectText)");
+        sb.Append(indent).AppendLine("                return global::System.Object.ReferenceEquals(node.Text, text);");
+        // Losing inherited DataContext when a default branch leaves its host can
+        // clear a direct label before the Unloaded event runs.
+        sb.Append(indent).AppendLine("            else if (!(text is string label)) return false;");
+        sb.Append(indent).AppendLine("            else if (!leaving) return label.Length == 0 || global::System.Object.ReferenceEquals(node.Text, text);");
+        sb.Append(indent).AppendLine("            node.Text = text;");
+        sb.Append(indent).AppendLine("            return true;");
+        sb.Append(indent).AppendLine("        }");
+        sb.Append(indent).AppendLine("        if (type == typeof(global::System.Windows.Controls.Border))");
+        sb.Append(indent).AppendLine("            return CheckDisplay(((global::System.Windows.Controls.Border)view).Child as global::System.Windows.FrameworkElement, nodes, ref index, shape, leaving);");
+        sb.Append(indent).AppendLine("        if (type != typeof(global::System.Windows.Controls.StackPanel) && type != typeof(global::System.Windows.Controls.Grid) &&");
+        sb.Append(indent).AppendLine("            type != typeof(global::System.Windows.Controls.DockPanel) && type != typeof(global::System.Windows.Controls.WrapPanel))");
+        sb.Append(indent).AppendLine("            return false;");
+        sb.Append(indent).AppendLine("        var children = ((global::System.Windows.Controls.Panel)view).Children;");
+        sb.Append(indent).AppendLine("        for (int i = 0; i < children.Count; i++)");
+        sb.Append(indent).AppendLine("            if (!CheckDisplay(children[i] as global::System.Windows.FrameworkElement, nodes, ref index, shape, leaving))");
+        sb.Append(indent).AppendLine("                return false;");
+        sb.Append(indent).AppendLine("        return true;");
         sb.Append(indent).AppendLine("    }");
         sb.AppendLine();
         sb.Append(indent).AppendLine("    private static void SetMatchedDataContext(object content, object value)");

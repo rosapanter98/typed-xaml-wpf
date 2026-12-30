@@ -1509,6 +1509,25 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
     public event PropertyChangedEventHandler PropertyChanged { add { } remove { } }
 }
 '@ | Set-Content -LiteralPath (Join-Path $lateCompile 'Optional/OptionalCardModel.cs')
+            $checkBatch = [version]($libraryVersion.Split('-')[0]) -ge [version]'3.10.0'
+            if ($checkBatch) {
+                $lateText = [IO.File]::ReadAllText($lateProject).Replace('</Project>', @'
+  <PropertyGroup>
+    <TypedXamlSharedDispatcherQueue>true</TypedXamlSharedDispatcherQueue>
+  </PropertyGroup>
+</Project>
+'@)
+                [IO.File]::WriteAllText($lateProject, $lateText)
+                @'
+internal static class OptionalUpdates
+{
+    internal static void Run(System.Windows.Threading.Dispatcher dispatcher, System.Action update)
+    {
+        using (TypedXaml.Wpf.BindingBatch.Begin(dispatcher)) update();
+    }
+}
+'@ | Add-Content -LiteralPath (Join-Path $lateCompile 'Optional/OptionalCardModel.cs')
+            }
             @'
 <Project>
   <ItemGroup Condition="'$(TypedXamlSmokeIncludeOptionalView)' != 'true'">
@@ -1621,6 +1640,9 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
                 throw "Ejection kept the package or added a redundant Compile item to a project with a late import. $lateOutput"
             }
             $lateSources = @(Get-ChildItem -LiteralPath $lateCompile -File -Filter 'TypedXaml.Ejected.*.cs')
+            if ($checkBatch -and $lateSources.Name -notcontains 'TypedXaml.Ejected.BindingBatch.cs') {
+                throw 'Ejection lost the package-free BindingBatch source.'
+            }
             $optionalSources = @(Get-ChildItem -LiteralPath $optional -File -Filter 'TypedXaml.Ejected.*.cs')
             if ($lateSources.Count -eq 0 -or $optionalSources.Count -ne 1 -or
                 [IO.File]::ReadAllText($optionalPage) -notmatch ':__WXSG_Binding_.*MultiExtension') {

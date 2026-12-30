@@ -477,7 +477,10 @@ the check after ejection. When the consumer SDK lives in a separate .NET
 installation, pass `-ConsumerSdk 10.0.405 -ConsumerDotNetRoot $dotnet10`. The
 script builds the tool with the repository SDK and uses the selected SDK for
 the consumer checks. To also verify that the tool leaves unproven edits from
-an older Native analyzer unchanged, pass its archive as well.
+an older Native analyzer unchanged, pass an archive such as
+`0.2.1-alpha.145` that proposed the polymorphic display conversion without
+proving which property WPF reads. A newer release can already recognize
+that this binding should stay on WPF.
 
 ~~~powershell
 pwsh ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $run -LibraryPackage $archive -LegacyLibraryPackage $legacyArchive
@@ -915,6 +918,16 @@ stock WPF views and their app-local C# bindings and converters, removes the
 direct `TypedXaml.Wpf` package reference, and rebuilds from fresh SDK artifacts.
 If the build fails or the package still appears in the project's resolved
 dependencies, the tool restores the source files.
+
+Starting in 3.10, a project that includes the shared queue's `BindingBatch`
+API also gets `TypedXaml.Ejected.BindingBatch.cs`. This small local source
+keeps existing `Begin` calls valid. Stock WPF processes notifications
+normally within the scope.
+
+For an immutable model without change notifications, make the snapshot
+explicit before ejecting, for example `Text="{tx:Bind Info, Mode=OneTime}"`.
+An implicit direct read can compile while the stock export requires a
+notifying source and reports `TX0215`.
 
 Eligible direct property paths eject as literal `{Binding}` with the mode and
 options resolved by the compiler. For example, a Native `TextBox` with

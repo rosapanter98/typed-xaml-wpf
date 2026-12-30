@@ -122,6 +122,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         return false;
     }
 
+    internal WpfNativeCompiledTemplates CreateTemplatePlanner() => new(elementsByLocation);
+
     internal WpfNativeDirectBindingPlanner(XElement root, bool allowTwoWay, bool collectDataTriggers)
     {
         this.allowTwoWay = allowTwoWay;

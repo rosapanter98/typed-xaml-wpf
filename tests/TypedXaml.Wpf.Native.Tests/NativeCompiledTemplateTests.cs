@@ -127,7 +127,7 @@ public sealed class NativeCompiledTemplateTests
 
         // PreparedXaml replaces the entire DataTemplate body with the generated Decorator host.
         Assert.Contains("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
-        Assert.Contains("Slot=\"0\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Slot=\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
         Assert.False(HasElement(fixture.Result.PreparedXaml, "Border"));
         Assert.False(HasElement(fixture.Result.PreparedXaml, "Grid"));
         Assert.False(HasElement(fixture.Result.PreparedXaml, "StackPanel"));
@@ -135,8 +135,8 @@ public sealed class NativeCompiledTemplateTests
         Assert.DoesNotContain("<Binding", fixture.Result.PreparedXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("__TxDirectTemplate_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
 
-        // Generated C# hoists frozen brush, corner radius, thickness, font weight, and uses WpfControls alias for genuine WPF controls.
-        Assert.Contains("using WpfControls = global::System.Windows.Controls;", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        // Generated C# hoists a frozen brush, corner radius, thickness and font weight.
+        Assert.Contains(" = global::System.Windows.Controls;", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("new global::System.Windows.Controls", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("class TBorder", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("class TText", fixture.Result.GeneratedSource, StringComparison.Ordinal);
@@ -385,6 +385,289 @@ public sealed class NativeCompiledTemplateTests
     }
 
     [Fact]
+    public void Literal_line_icons_share_frozen_WPF_geometry_and_brushes_under_a_decimal_comma_culture()
+    {
+        const string data = "M 0.5,0 L 8,4 L 0.5,8 Z";
+        var body = CardTemplateBody.Replace("<StackPanel>",
+            $"""<StackPanel><Path Data="{data}" Margin="2" Fill="#FF1E1E1E" Stroke="White" />""", StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        Assert.Contains("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+
+        RunOnSta(() =>
+        {
+            Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("nb-NO");
+            var (_, view) = LoadLiveView(fixture);
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var first = template.LoadContent();
+            var icon = FindVisualChild<System.Windows.Shapes.Path>(first)!;
+            var other = FindVisualChild<System.Windows.Shapes.Path>(template.LoadContent())!;
+            var stock = (System.Windows.Shapes.Path)XamlReader.Parse($"""<Path xmlns="{NativeTestSchema.Presentation}" Data="{data}" />""");
+            Assert.NotSame(icon, other);
+            Assert.Same(icon.Data, other.Data);
+            Assert.True(icon.Data.IsFrozen);
+            Assert.Equal(stock.Data.Bounds, icon.Data.Bounds);
+            Assert.Equal(new Rect(0.5, 0, 7.5, 8), icon.Data.Bounds);
+            Assert.Equal(new Thickness(2), icon.Margin);
+            Assert.Same(FindVisualChild<Border>(first)!.Background, icon.Fill);
+            Assert.Same(FindVisualChild<TextBlock>(first)!.Foreground, icon.Stroke);
+        });
+    }
+
+    [Theory]
+    [InlineData("""<Path Data="{DynamicResource Icon}" />""")]
+    [InlineData("""<Path Data="M 0,0 C 0,1 1,0 1,1" />""")]
+    [InlineData("""<Path Data="M 0,0 L x" />""")]
+    public void Nonliteral_complex_and_invalid_geometry_remain_in_WPF_XAML(string icon)
+    {
+        var body = CardTemplateBody.Replace("<StackPanel>", "<StackPanel>" + icon, StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(fixture.Result.PreparedXaml, "Path"));
+    }
+
+    [Fact]
+    public void Template_with_WPF_triggers_keeps_the_original_trigger_and_visual_tree()
+    {
+        var body = CardTemplateBody.Replace("</DataTemplate>", """
+                <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding IsActive}" Value="True">
+                        <Setter Property="Opacity" Value="0.5"/>
+                    </DataTrigger>
+                </DataTemplate.Triggers>
+            </DataTemplate>
+            """, StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(fixture.Result.PreparedXaml, "Border"));
+        Assert.True(HasElement(fixture.Result.PreparedXaml, "DataTrigger"));
+    }
+
+    [Fact]
+    public void Compiled_template_clears_a_failed_getter_when_recycling_and_recovers_on_the_next_change()
+    {
+        var source = ItemModelSource.Replace("get => Volatile.Read(ref title);",
+            "get => title == \"fail\" ? throw new InvalidOperationException() : title;", StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(CardTemplateBody, dataType: "local:CardListVm", extraSource: source,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        Assert.Contains("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.CardListVm", true)!)!;
+            var card = (FrameworkElement)((ItemsControl)view.FindName("List")).ItemTemplate.LoadContent();
+            card.DataContext = vm.Items[0];
+            var labels = FindVisualChildren<TextBlock>(card);
+            Assert.Equal("Alpha", labels[0].Text);
+            vm.Items[1].Title = "fail";
+            card.DataContext = vm.Items[1];
+            Assert.Equal(string.Empty, labels[0].Text);
+            Assert.Equal("7", labels[1].Text);
+            vm.Items[1].Title = "Retry";
+            Assert.Equal("Retry", labels[0].Text);
+            card.DataContext = null;
+            Assert.Equal(0, (int)vm.Items[1].SubscriberCount);
+        });
+    }
+
+    private static string CountingItemModel => ItemModelSource.Replace("public string Title",
+        "public int TitleReads { get; private set; }\n    public Action? ReadingTitle { get; set; }\n    public string Title", StringComparison.Ordinal)
+        .Replace("get => Volatile.Read(ref title);",
+            "get { TitleReads++; ReadingTitle?.Invoke(); return title; }", StringComparison.Ordinal);
+
+    [Fact]
+    public void Compiled_numbers_follow_late_implicit_styles_removals_and_direct_language_changes()
+    {
+        var body = CardTemplateBody.Replace("{Bind Count}", "{Bind Amount}", StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        Assert.Contains("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.CardListVm", true)!)!;
+            var card = (FrameworkElement)((ItemsControl)view.FindName("List")).ItemTemplate.LoadContent();
+            card.DataContext = vm.Items[0];
+            var labels = FindVisualChildren<TextBlock>(card);
+            var amount = labels[1];
+            Assert.Equal("12.5", amount.Text);
+            Assert.False(BindingOperations.IsDataBound(amount, TextBlock.TextProperty));
+            var style = new Style(typeof(TextBlock));
+            style.Setters.Add(new Setter(FrameworkElement.LanguageProperty, XmlLanguage.GetLanguage("de-DE")));
+            style.Setters.Add(new Setter(TextBlock.FontSizeProperty, 22d));
+            card.Resources.Add(typeof(TextBlock), style);
+            Assert.All(labels, label =>
+            {
+                Assert.Same(style, label.Style);
+                Assert.Equal(22d, label.FontSize);
+            });
+            Assert.Equal("12,5", amount.Text);
+            vm.Items[0].Amount = 33.5m;
+            Assert.Equal("33,5", amount.Text);
+            card.Language = XmlLanguage.GetLanguage("en-GB");
+            Assert.Equal("33,5", amount.Text);
+            card.Resources.Remove(typeof(TextBlock));
+            Assert.Equal("33.5", amount.Text);
+            Assert.Equal(labels[0].FontSize, amount.FontSize);
+            amount.Language = XmlLanguage.GetLanguage("nb-NO");
+            Assert.Equal("33,5", amount.Text);
+            amount.ClearValue(FrameworkElement.LanguageProperty);
+            Assert.Equal("33.5", amount.Text);
+            Assert.Equal(1, (int)vm.Items[0].SubscriberCount);
+            card.DataContext = null;
+            Assert.Equal(0, (int)vm.Items[0].SubscriberCount);
+        });
+    }
+
+    [Fact]
+    public void OneTime_and_live_targets_survive_reload_and_rebind_when_the_context_changes_while_unloaded()
+    {
+        var body = CardTemplateBody.Replace("{Bind Title}", "{Bind Title, Mode=OneTime}", StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: CountingItemModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        Assert.Contains("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.CardListVm", true)!)!;
+            var card = (FrameworkElement)((ItemsControl)view.FindName("List")).ItemTemplate.LoadContent();
+            using var host = new HwndSource(new HwndSourceParameters("MixedTemplate") { WindowStyle = 0, Width = 200, Height = 80 });
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            card.DataContext = vm.Items[0];
+            host.RootVisual = card;
+            Pump();
+            var labels = FindVisualChildren<TextBlock>(card);
+            Assert.Equal("Alpha", labels[0].Text);
+            host.RootVisual = null;
+            Pump();
+            Assert.Equal(0, (int)vm.Items[0].SubscriberCount);
+            vm.Items[0].Title = "Changed";
+            vm.Items[0].Count = 99;
+            host.RootVisual = card;
+            Pump();
+            Assert.Equal("Alpha", labels[0].Text);
+            Assert.Equal("99", labels[1].Text);
+            Assert.Equal(1, (int)vm.Items[0].TitleReads);
+            Assert.Equal(1, (int)vm.Items[0].SubscriberCount);
+            host.RootVisual = null;
+            Pump();
+            card.DataContext = vm.Items[1];
+            host.RootVisual = card;
+            Pump();
+            Assert.Equal("Beta", labels[0].Text);
+            Assert.Equal("7", labels[1].Text);
+            Assert.Equal(1, (int)vm.Items[1].TitleReads);
+        });
+    }
+
+    [Fact]
+    public void Replacing_the_row_inside_a_getter_reads_the_new_OneTime_value_only_once()
+    {
+        var body = CardTemplateBody.Replace("{Bind Title}", "{Bind Title, Mode=OneTime}", StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: CountingItemModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.CardListVm", true)!)!;
+            var card = (FrameworkElement)((ItemsControl)view.FindName("List")).ItemTemplate.LoadContent();
+            vm.Items[0].ReadingTitle = (Action)(() => card.DataContext = vm.Items[1]);
+            card.DataContext = vm.Items[0];
+            var labels = FindVisualChildren<TextBlock>(card);
+            Assert.Equal("Beta", labels[0].Text);
+            Assert.Equal("7", labels[1].Text);
+            Assert.Equal(1, (int)vm.Items[1].TitleReads);
+            Assert.Equal(0, (int)vm.Items[0].SubscriberCount);
+            Assert.Equal(1, (int)vm.Items[1].SubscriberCount);
+        });
+    }
+
+    [Fact]
+    public void Template_only_batch_coalesces_repeated_changes_and_ignores_the_old_row_after_recycling()
+    {
+        var body = CardTemplateBody.Replace(" ItemsSource=\"{Bind Items}\"", string.Empty, StringComparison.Ordinal);
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: CountingItemModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true,
+            defines: ["TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE"]);
+        fixture.AssertSuccess(2);
+        Assert.Contains("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.CardListVm", true)!)!;
+            var card = (FrameworkElement)((ItemsControl)view.FindName("List")).ItemTemplate.LoadContent();
+            var queue = assembly.GetTypes().Single(t => t.Name.StartsWith("__TxObservation_", StringComparison.Ordinal));
+            var begin = queue.GetMethod("BeginBatch", BindingFlags.NonPublic | BindingFlags.Static)!;
+            IDisposable BeginBatch() => (IDisposable)begin.Invoke(null, [Dispatcher.CurrentDispatcher])!;
+
+            card.DataContext = vm.Items[0];
+            var labels = FindVisualChildren<TextBlock>(card);
+            Assert.Equal("Alpha", labels[0].Text);
+            int reads = vm.Items[0].TitleReads;
+            using (BeginBatch())
+            {
+                for (var i = 0; i < 500; i++) vm.Items[0].Title = "Value " + i;
+                vm.Items[0].Count = 999;
+                Assert.Equal("Alpha", labels[0].Text);
+                Assert.Equal("42", labels[1].Text);
+                Assert.Equal(reads, (int)vm.Items[0].TitleReads);
+            }
+            Assert.Equal(reads + 1, (int)vm.Items[0].TitleReads);
+            Assert.Equal("Value 499", labels[0].Text);
+            Assert.Equal("999", labels[1].Text);
+
+            using (BeginBatch())
+            {
+                vm.Items[0].Title = "Old";
+                card.DataContext = vm.Items[1];
+                Assert.Equal("Beta", labels[0].Text);
+                vm.Items[1].Count = 12;
+                Assert.Equal("7", labels[1].Text);
+            }
+            Assert.Equal(1, (int)vm.Items[1].TitleReads);
+            Assert.Equal("Beta", labels[0].Text);
+            Assert.Equal("12", labels[1].Text);
+            card.DataContext = null;
+            Assert.Equal(0, (int)vm.Items[0].SubscriberCount);
+            Assert.Equal(0, (int)vm.Items[1].SubscriberCount);
+        });
+    }
+
+    [Fact]
+    public void Large_templates_never_alias_a_OneTime_binding_with_a_live_notification()
+    {
+        var live = string.Concat(Enumerable.Repeat("""<TextBlock Text="{Bind Count}" />""", 31));
+        var body = $$"""
+            <ItemsControl x:Name="List">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:CardRow}">
+                        <StackPanel>
+                            {{live}}
+                            <TextBlock Text="{Bind Title, Mode=OneTime}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """;
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(32);
+        Assert.DoesNotContain("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Ineligible_and_disabled_templates_fall_back_cleanly_to_stock_WPF()
     {
         // 1. DirectBindings = false -> stock WPF
@@ -467,7 +750,7 @@ public sealed class NativeCompiledTemplateTests
     }
 
     [Fact]
-    public void Compiled_DataTemplate_applies_implicit_WPF_styles_and_instantiates_genuine_controls()
+    public void Compiled_DataTemplate_applies_implicit_WPF_styles_to_ordinary_and_numeric_text()
     {
         const string body = """
             <ItemsControl x:Name="List" ItemsSource="{Bind Items}">
@@ -492,13 +775,13 @@ public sealed class NativeCompiledTemplateTests
             </ItemsControl>
             """;
 
-        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: ItemModelSource,
+        // A real application may already have a WpfControls type in the view namespace.
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: ItemModelSource + "\npublic sealed class WpfControls {}",
             implicitProperties: true, implicitExtensions: true, directBindings: true);
         fixture.AssertSuccess(3);
 
         Assert.Contains("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("new global::System.Windows.Controls", fixture.Result.GeneratedSource, StringComparison.Ordinal);
-        Assert.Contains("using WpfControls = global::System.Windows.Controls;", fixture.Result.GeneratedSource, StringComparison.Ordinal);
 
         RunOnSta(() =>
         {
@@ -530,9 +813,10 @@ public sealed class NativeCompiledTemplateTests
 
             var texts = FindVisualChildren<TextBlock>(border);
             Assert.Equal(2, texts.Count);
+            Assert.IsType<TextBlock>(texts[0]);
+            Assert.Same(texts[0].Style, texts[1].Style);
             Assert.All(texts, tb =>
             {
-                Assert.Equal(typeof(TextBlock), tb.GetType());
                 var fg = Assert.IsType<SolidColorBrush>(tb.Foreground);
                 Assert.Equal(Colors.Crimson, fg.Color);
             });
@@ -721,7 +1005,8 @@ public sealed class NativeCompiledTemplateTests
     private static (Assembly Assembly, UserControl View) LoadLiveView(NativeFixture fixture)
     {
         var compilation = fixture.Compilation.AddSyntaxTrees(
-            CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, cancellationToken: TestContext.Current.CancellationToken));
+            CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options,
+                cancellationToken: TestContext.Current.CancellationToken));
         using var pe = new MemoryStream();
         var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));

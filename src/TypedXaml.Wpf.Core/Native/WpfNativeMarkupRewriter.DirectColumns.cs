@@ -189,7 +189,9 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     private bool SupportsSpanFormat(Compilation compilation, ITypeSymbol unwrapped)
     {
-        if (!(supportsSpanFormat ??= CanFormatSpan(compilation)))
+        if (!unwrapped.IsValueType ||
+            !(supportsNumberCache ??= CanCompareNumberBits(compilation)) ||
+            !(supportsSpanFormat ??= CanFormatSpan(compilation)))
             return false;
         spanFormattableType ??= compilation.GetTypeByMetadataName("System.ISpanFormattable");
         return spanFormattableType is not null &&
@@ -647,6 +649,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         var depthCases = new StringBuilder();
         var cultureCases = new StringBuilder();
         var numberCases = new StringBuilder();
+        var fastNumberCases = new StringBuilder();
         var expressionSlotCases = new StringBuilder();
         for (var colIndex = 0; colIndex < ordered.Length; colIndex++)
         {
@@ -666,6 +669,12 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (numberUsesSpanFormat)
                     numberCases.Append(", ").Append(cacheSlot.ToString(CultureInfo.InvariantCulture));
                 numberCases.AppendLine(");");
+
+                fastNumberCases.Append("            case ").Append(slot).Append(": return new FastNumberCell<")
+                    .Append(number).Append(">(slot, oneTime, column");
+                if (numberUsesSpanFormat)
+                    fastNumberCases.Append(", ").Append(cacheSlot.ToString(CultureInfo.InvariantCulture));
+                fastNumberCases.AppendLine(");");
             }
             if (col.IsExpression)
                 expressionSlotCases.Append("                    case ").Append(slot).AppendLine(": return true;");
@@ -824,6 +833,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             """;
 
         var createCellName = numberCases.Length == 0 ? "new CellText" : "CreateCell";
+        var createFastCellName = numberCases.Length == 0 ? "new FastCell" : "CreateFastCell";
         var generateElementBody = !hasExpressions
             ? $$"""
                     if (DirectSlot < 0 || !(Binding is global::System.Windows.Data.Binding binding))
@@ -838,9 +848,16 @@ internal sealed partial class WpfNativeMarkupRewriter
                             return base.GenerateElement(cell, dataItem);
                         }
                     }
-                    var text = {{createCellName}}(DirectSlot, binding.Mode == global::System.Windows.Data.BindingMode.OneTime);
-                    ApplyInitialFont(this, text);
+                    var oneTime = binding.Mode == global::System.Windows.Data.BindingMode.OneTime;
                     var style = ElementStyle;
+                    if (style == null && UsesImplicitStyle(cell))
+                        return base.GenerateElement(cell, dataItem);
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                    if (CanUseFastCell(style))
+                        return {{createFastCellName}}(DirectSlot, oneTime, this);
+            #endif
+                    var text = {{createCellName}}(DirectSlot, oneTime);
+                    ApplyInitialFont(this, text);
                     if (style != null) text.Style = style;
                     return text;
             """
@@ -880,16 +897,22 @@ internal sealed partial class WpfNativeMarkupRewriter
                         }
                         oneTime = binding.Mode == global::System.Windows.Data.BindingMode.OneTime;
                     }
+                    var style = ElementStyle;
+                    if (style == null && UsesImplicitStyle(cell))
+                        return base.GenerateElement(cell, dataItem);
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                    if (CanUseFastCell(style))
+                        return {{createFastCellName}}(DirectSlot, oneTime, this);
+            #endif
                     var text = {{createCellName}}(DirectSlot, oneTime);
                     ApplyInitialFont(this, text);
-                    var style = ElementStyle;
                     if (style != null) text.Style = style;
                     return text;
             """;
 
         var observeSlotMethod = !hasExpressionOwners ? "" : """
 
-                    internal bool ObserveSlot(int index, object owner)
+                    public bool ObserveSlot(int index, object owner)
                     {
                         if (suspended || dirty) return false;
                         if (oneTime || global::System.Object.ReferenceEquals(owners[index], owner)) return true;
@@ -910,18 +933,105 @@ internal sealed partial class WpfNativeMarkupRewriter
         const string dispatchProfile = WpfNativeDirectBindingEmitter.DispatchProfiler;
         var arrival = profiling ? ", arrival" : "";
         var stamp = profiling ? ", long arrival" : "";
+        var batchInterface = cellQueue is null ? "" : $$"""
+            {{queueGuard}}
+                    , {{cellQueue}}.IUiBatchTarget
+            #endif
+            """;
+        var batchSupport = cellQueue is null ? "" : $$"""
+            {{queueGuard}}
+                    // UI scopes and worker callbacks have independent lifetimes. A recycled
+                    // cell can take a new reservation before the old scope has drained.
+                    private int batchToken;
+                    private int batchStep;
+
+                    private void QueueBatch(int step)
+                    {
+                        if (batchToken != 0)
+                        {
+                            if (step < batchStep) batchStep = step;
+                            return;
+                        }
+                        batchStep = step;
+                        batchToken = global::System.Threading.Interlocked.Increment(ref pendingId);
+                        if (batchToken == 0) batchToken = global::System.Threading.Interlocked.Increment(ref pendingId);
+                        {{cellQueue}}.SharedQueue.EnqueueUiTarget(this, batchToken);
+                    }
+
+                    public void CompleteBatch(int token, bool deliver)
+                    {
+                        if (batchToken != token) return;
+                        batchToken = 0;
+                        if (deliver) {{notifyMethod}}(batchStep);
+                    }
+            #endif
+            """;
+        var batchNotify = cellQueue is null ? "" : $$"""
+            {{queueGuard}}
+                            if ({{cellQueue}}.SharedQueue.IsBatchActive)
+                            {
+                                QueueBatch(step);
+                                return;
+                            }
+            #endif
+            """;
+        var retireBatch = cellQueue is null ? "" : $$"""
+            {{queueGuard}}
+                        // Rebinding, changing language or delivering a queued worker refresh
+                        // reads the whole path, superseding any partial update in this scope.
+                        if (batchToken != 0) { batchToken = 0; firstChange = 0; }
+            #endif
+            """;
         var cellDispatch = cellQueue is null ? "" : $$"""
             {{queueGuard}}
                     private CellDispatch dispatch;
 
                     private sealed class CellDispatch : {{cellQueue}}.QueueTarget
                     {
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                        private readonly global::System.WeakReference<ICellHost> weak;
+                        internal CellDispatch(CellText cell) : base(cell.Dispatcher) => weak = cell.weakSelf;
+
+                        internal override void Complete(int token, bool deliver{{stamp}})
+                        {
+                            if (weak.TryGetTarget(out var host) && host is CellText cell &&
+                                global::System.Threading.Interlocked.CompareExchange(ref cell.pending, 0, token) == token && deliver)
+                            {
+                                {{(profiling ? dispatchProfile + ".Finish(arrival, true);" : "")}}
+                                cell.{{notifyMethod}}();
+                            }
+                            {{(profiling ? "else " + dispatchProfile + ".Finish(arrival, false);" : "")}}
+                        }
+            #else
                         private readonly global::System.WeakReference<CellText> weak;
                         internal CellDispatch(CellText cell) : base(cell.Dispatcher) => weak = cell.weakSelf;
 
                         internal override void Complete(int token, bool deliver{{stamp}})
                         {
                             if (weak.TryGetTarget(out var cell) &&
+                                global::System.Threading.Interlocked.CompareExchange(ref cell.pending, 0, token) == token && deliver)
+                            {
+                                {{(profiling ? dispatchProfile + ".Finish(arrival, true);" : "")}}
+                                cell.{{notifyMethod}}();
+                            }
+                            {{(profiling ? "else " + dispatchProfile + ".Finish(arrival, false);" : "")}}
+                        }
+            #endif
+                    }
+            #endif
+            """;
+        var fastCellDispatch = cellQueue is null ? "" : $$"""
+            {{queueGuard}}
+                    private FastCellDispatch dispatch;
+
+                    private sealed class FastCellDispatch : {{cellQueue}}.QueueTarget
+                    {
+                        private readonly global::System.WeakReference<ICellHost> weak;
+                        internal FastCellDispatch(FastCell cell) : base(cell.Dispatcher) => weak = cell.weakSelf;
+
+                        internal override void Complete(int token, bool deliver{{stamp}})
+                        {
+                            if (weak.TryGetTarget(out var host) && host is FastCell cell &&
                                 global::System.Threading.Interlocked.CompareExchange(ref cell.pending, 0, token) == token && deliver)
                             {
                                 {{(profiling ? dispatchProfile + ".Finish(arrival, true);" : "")}}
@@ -945,6 +1055,37 @@ internal sealed partial class WpfNativeMarkupRewriter
                             throw;
                         }
             #else
+            """;
+        var fastQueuePost = cellQueue is null ? "" : $$"""
+            {{queueGuard}}
+                        try
+                        {
+                            if (dispatch == null) dispatch = new FastCellDispatch(this);
+                            dispatch.Post(Dispatcher, token{{arrival}});
+                        }
+                        catch
+                        {
+                            global::System.Threading.Interlocked.CompareExchange(ref pending, 0, token);
+                            throw;
+                        }
+            #else
+            """;
+        var fastWriteBlock = profiling
+            ? """
+                                var sample = currentRow == null ? Profile[slot].Begin() : Profile[slot].Begin(this, global::System.Windows.Controls.TextBlock.TextProperty);
+                                try
+                                {
+                                    var next = ReadText(this, slot, currentRow, cachedCulture, firstChange, out sample.Failed);
+                                    firstChange = 0; // A reentrant change may affect a different owner.
+                                    if (!suspended && !dirty && SetText(next)) sample.Wrote = true;
+                                }
+                                catch { sample.Failed = true; throw; }
+                                finally { sample.End(); }
+            """
+            : """
+                                var next = ReadText(this, slot, currentRow, cachedCulture, firstChange);
+                                firstChange = 0; // A reentrant change may affect a different owner.
+                                if (!suspended && !dirty) SetText(next);
             """;
         var postRefresh = profiling ? $$"""
                         {{dispatchProfile}}.Schedule(Dispatcher, deliver =>
@@ -1012,7 +1153,19 @@ internal sealed partial class WpfNativeMarkupRewriter
                     !(error is global::System.OutOfMemoryException || error is global::System.StackOverflowException ||
                         error is global::System.AccessViolationException || error is global::System.OperationCanceledException);
 
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                private interface ICellHost
+                {
+                    object GetOwner(int index);
+                    bool Observe(int index, object owner);{{(hasExpressionOwners ? "\n        bool ObserveSlot(int index, object owner);" : "")}}
+                    void DetachPath(int index);
+                    void OnSourcePropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args);
+                }
+
+                private static string ReadText(ICellHost cell, int slot, object item, global::System.Globalization.CultureInfo culture, int firstChange{{(profiling ? ", out bool failed" : "")}})
+            #else
                 private static string ReadText(CellText cell, int slot, object item, global::System.Globalization.CultureInfo culture, int firstChange{{(profiling ? ", out bool failed" : "")}})
+            #endif
                 {{{(profiling ? " failed = false;" : "")}}
                     if (item == null || global::System.Object.ReferenceEquals(item, global::System.Windows.Data.CollectionView.NewItemPlaceholder))
                         return string.Empty;
@@ -1127,17 +1280,98 @@ internal sealed partial class WpfNativeMarkupRewriter
             {{generateElementBody}}
                 }
 
+                private static bool UsesImplicitStyle(global::System.Windows.Controls.DataGridCell cell)
+                {
+                    // Explicit ElementStyle=null permits implicit TextBlock styles. A
+                    // derived cell would not pick those up, so let WPF create its TextBlock.
+                    // TryFindResource also exposes the theme's plain NoWrap/None defaults.
+                    if (!(cell?.TryFindResource(typeof(global::System.Windows.Controls.TextBlock)) is global::System.Windows.Style style))
+                        return false;
+                    if (style.BasedOn != null || style.Triggers.Count != 0 || style.Resources.Count != 0)
+                        return true;
+                    foreach (var item in style.Setters)
+                    {
+                        if (!(item is global::System.Windows.Setter setter)) return true;
+                        if (setter.Property == global::System.Windows.Controls.TextBlock.TextWrappingProperty &&
+                            global::System.Object.Equals(setter.Value, global::System.Windows.TextWrapping.NoWrap)) continue;
+                        if (setter.Property == global::System.Windows.Controls.TextBlock.TextTrimmingProperty &&
+                            global::System.Object.Equals(setter.Value, global::System.Windows.TextTrimming.None)) continue;
+                        return true;
+                    }
+                    return false;
+                }
+
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                private bool CanUseFastCell(global::System.Windows.Style style)
+                {
+                    // A price tick must still remeasure the column when its width follows the text.
+                    if (!IsReadOnly || Width.IsAuto || Width.IsSizeToCells) return false;
+                    if (style == null || global::System.Object.ReferenceEquals(style, DefaultElementStyle))
+                        return true;
+                    // Compact <Column> elements attach a default vertical-centering style based on DefaultElementStyle.
+                    if (global::System.Object.ReferenceEquals(style.BasedOn, DefaultElementStyle) &&
+                        style.Triggers.Count == 0 &&
+                        style.Resources.Count == 0 &&
+                        style.Setters.Count == 1 &&
+                        style.Setters[0] is global::System.Windows.Setter setter &&
+                        setter.TargetName == null &&
+                        setter.Property == global::System.Windows.FrameworkElement.VerticalAlignmentProperty &&
+                        setter.Value is global::System.Windows.VerticalAlignment alignment &&
+                        alignment == global::System.Windows.VerticalAlignment.Center)
+                        return true;
+                    return false;
+                }
+
+                protected override void RefreshCellContent(global::System.Windows.FrameworkElement element, string propertyName)
+                {
+                    if (element is global::System.Windows.Controls.DataGridCell cell && cell.Content is FastCell fastCell)
+                    {
+                        if (propertyName == "FontFamily" || propertyName == "FontSize" ||
+                            propertyName == "FontStyle" || propertyName == "FontWeight" ||
+                            propertyName == "Foreground")
+                        {
+                            fastCell.SyncFont(this, propertyName);
+                            return;
+                        }
+                        if (propertyName == "ElementStyle")
+                        {
+                            if (!CanUseFastCell(ElementStyle) || (ElementStyle == null && UsesImplicitStyle(cell)))
+                                cell.Content = GenerateElement(cell, cell.DataContext);
+                            else
+                                fastCell.SyncMargin(ElementStyle);
+                            return;
+                        }
+                        if (propertyName == "Binding" || propertyName == "IsReadOnly")
+                        {
+                            cell.Content = GenerateElement(cell, cell.DataContext);
+                            return;
+                        }
+                    }
+                    base.RefreshCellContent(element, propertyName);
+                }
+
+            {{WpfPropertyLinkEmitter.Emit("    ", "ICellHost")}}
+            #else
             {{WpfPropertyLinkEmitter.Emit("    ", "CellText")}}
+            #endif
 
             {{(numberCases.Length == 0 ? "" : EmitNumberCell(numberCases, numberUsesSpanFormat))}}{{(hasFormatCache ? EmitFormatCache(formatCacheCount) : "")}}
                 private {{(numberCases.Length == 0 ? "sealed " : "")}}class CellText : global::System.Windows.Controls.TextBlock
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                    , ICellHost
+            #endif
+            {{batchInterface}}
                 {
                     private readonly int slot;
                     private readonly bool usesCulture;
                     private readonly bool oneTime;
                     private readonly object[] owners;
                     private volatile global::System.ComponentModel.INotifyPropertyChanged source;
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                    private global::System.WeakReference<ICellHost> weakSelf;
+            #else
                     private global::System.WeakReference<CellText> weakSelf;
+            #endif
                     private PropertyLink rowLink;
                     private PropertyLink[] pathLinks;
                     private object currentRow;
@@ -1149,6 +1383,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     private int pending;
                     private int pendingId;
             {{cellDispatch}}
+            {{batchSupport}}
 
                     static CellText()
                     {
@@ -1225,7 +1460,11 @@ internal sealed partial class WpfNativeMarkupRewriter
 
                     private PropertyLink CreateLink()
                     {
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                        if (weakSelf == null) weakSelf = new global::System.WeakReference<ICellHost>(this);
+            #else
                         if (weakSelf == null) weakSelf = new global::System.WeakReference<CellText>(this);
+            #endif
                         return new PropertyLink(weakSelf);
                     }
 
@@ -1239,9 +1478,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                         return false;
                     }
 
-                    internal object GetOwner(int index) => owners[index];
+                    public object GetOwner(int index) => owners[index];
 
-                    internal bool Observe(int index, object owner)
+                    public bool Observe(int index, object owner)
                     {
                         if (suspended || dirty) return false;
                         if (oneTime || global::System.Object.ReferenceEquals(owners[index], owner)) return owner != null;
@@ -1257,7 +1496,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         return owner != null;
                     }{{observeSlotMethod}}
 
-                    internal void DetachPath(int index)
+                    public void DetachPath(int index)
                     {
                         if (owners == null) return;
                         for (var i = owners.Length - 1; i >= index; i--)
@@ -1303,13 +1542,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                                 global::System.Windows.Controls.DataGridRow.GetRowContainingElement(this)?.Item, disconnected);
                     }
 
-                    internal void OnSourcePropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)
+                    public void OnSourcePropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)
                     {
                         if (sender == null) return;
                         if (Dispatcher.CheckAccess())
                         {
                             var step = ChangedStep(slot, source, owners, sender, args?.PropertyName);
                             if (step < 0) return;
+            {{batchNotify}}
                             // WPF keeps the existing ancestors when only a child
                             // notifies on the UI thread. Cycles use the first match.
                             {{notifyMethod}}(step);
@@ -1336,6 +1576,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
                     {{(profiling ? "private void Notify(int step = 0) { Profile[slot].Notify(); Refresh(step); }\n        " : "")}}private void Refresh(int firstChange = 0)
                     {
+            {{retireBatch}}
                         if (updating)
                         {
                             dirty = true;
@@ -1381,6 +1622,558 @@ internal sealed partial class WpfNativeMarkupRewriter
                         finally { updating = false; }
                     }
                 }
+
+            #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+            {{(fastNumberCases.Length == 0 ? "" : EmitFastNumberCell(fastNumberCases, numberUsesSpanFormat))}}
+                // Keep only short labels, only on this column. A one-off price pays no
+                // DrawingGroup creation cost. A second appearance earns a cached drawing.
+                private DrawingSlot[] drawings;
+
+                private struct DrawingSlot
+                {
+                    internal int CandidateHash;
+                    internal uint LastUse;
+                    internal LabelDrawing Ready;
+                }
+
+                private sealed class LabelDrawing
+                {
+                    internal string Text;
+                    internal global::System.Windows.Media.Typeface Typeface;
+                    internal global::System.Windows.Media.Brush Foreground;
+                    internal global::System.Globalization.CultureInfo Culture;
+                    internal global::System.Windows.Size Size;
+                    internal global::System.Windows.FlowDirection Direction;
+                    internal global::System.Windows.Media.TextFormattingMode Mode;
+                    internal double FontSize;
+                    internal double Dpi;
+                    internal global::System.Windows.Media.DrawingGroup Content;
+                }
+
+                private {{(numberCases.Length == 0 ? "sealed " : "")}}class FastCell : global::System.Windows.FrameworkElement, ICellHost
+            {{batchInterface}}
+                {
+                    private readonly int slot;
+                    private readonly bool usesCulture;
+                    private readonly bool oneTime;
+                    private readonly object[] owners;
+                    private volatile global::System.ComponentModel.INotifyPropertyChanged source;
+                    private global::System.WeakReference<ICellHost> weakSelf;
+                    private PropertyLink rowLink;
+                    private PropertyLink[] pathLinks;
+                    private object currentRow;
+                    private global::System.Globalization.CultureInfo cachedCulture;
+                    private string currentText = string.Empty;
+                    private global::System.Windows.Media.FontFamily fontFamily;
+                    private global::System.Windows.FontStyle fontStyle;
+                    private global::System.Windows.FontWeight fontWeight;
+                    private global::System.Windows.FontStretch fontStretch;
+                    private double fontSize;
+                    private global::System.Windows.Media.Brush foreground;
+                    private global::System.Windows.Media.Typeface typeface;
+                    private readonly DrawingSlot[] renderCache;
+                    [global::System.ThreadStatic] private static uint drawingClock;
+                    private double cachedLineHeight;
+                    private double cachedLineHeightDpi;
+                    private bool measuresContent;
+                    private bool suspended;
+                    private bool rebind;
+                    private bool updating;
+                    private bool dirty;
+                    private int pending;
+                    private int pendingId;
+            {{fastCellDispatch}}
+            {{batchSupport}}
+
+                    static FastCell()
+                    {
+                        LanguageProperty.OverrideMetadata(typeof(FastCell),
+                            new global::System.Windows.FrameworkPropertyMetadata(OnLanguageChanged));
+                        // WPF suppresses DataContextChanged for DisconnectedSource
+                        // during recycling. Observe the property itself to detach immediately.
+                        DataContextProperty.OverrideMetadata(typeof(FastCell),
+                            new global::System.Windows.FrameworkPropertyMetadata(OnDataContextChanged));
+                    }
+
+                    private static void OnLanguageChanged(global::System.Windows.DependencyObject d,
+                        global::System.Windows.DependencyPropertyChangedEventArgs e)
+                    {
+                        var cell = (FastCell)d;
+                        cell.cachedCulture = null;
+                        if (cell.currentRow != null) cell.Refresh();
+                        cell.InvalidateVisual();
+                    }
+
+                    internal FastCell(int slot, bool oneTime, global::System.Windows.Controls.DataGridTextColumn column)
+                    {
+                        var owner = ({{owner}})column;
+                        renderCache = owner.drawings ?? (owner.drawings = new DrawingSlot[128]);
+                        this.slot = slot;
+                        usesCulture = UsesCulture(slot);
+                        this.oneTime = oneTime;
+                        var depth = oneTime ? 0 : PathDepth(slot);
+                        if (depth != 0) owners = new object[depth];
+                        ClipToBounds = true;
+                        SyncMargin(column.ElementStyle);
+                        SyncFont(column, null);
+                        if (!oneTime)
+                        {
+                            Unloaded += OnUnloaded;
+                            Loaded += OnLoaded;
+                        }
+                    }
+
+                    internal void SyncMargin(global::System.Windows.Style style)
+                    {
+                        if (style == null) ClearValue(MarginProperty);
+                        else Margin = new global::System.Windows.Thickness(2d, 0d, 2d, 0d);
+                    }
+
+                    internal void SyncFont(global::System.Windows.Controls.DataGridTextColumn column, string changed)
+                    {
+                        // Match DataGridTextColumn: a font size change must not clear a
+                        // foreground (or other local property) set directly on the cell.
+                        var initial = changed == null;
+                        if (initial || changed == "FontFamily")
+                            SyncValue(column, FontFamilyProperty, global::System.Windows.Documents.TextElement.FontFamilyProperty, initial);
+                        if (initial || changed == "FontSize")
+                            SyncValue(column, FontSizeProperty, global::System.Windows.Documents.TextElement.FontSizeProperty, initial);
+                        if (initial || changed == "FontStyle")
+                            SyncValue(column, FontStyleProperty, global::System.Windows.Documents.TextElement.FontStyleProperty, initial);
+                        if (initial || changed == "FontWeight")
+                            SyncValue(column, FontWeightProperty, global::System.Windows.Documents.TextElement.FontWeightProperty, initial);
+                        if (initial || changed == "Foreground")
+                            SyncValue(column, ForegroundProperty, global::System.Windows.Documents.TextElement.ForegroundProperty, initial);
+                        if (initial) UpdateFontCache(false);
+                    }
+
+                    private void SyncValue(global::System.Windows.Controls.DataGridTextColumn column,
+                        global::System.Windows.DependencyProperty from, global::System.Windows.DependencyProperty to, bool initial)
+                    {
+                        if (global::System.Windows.DependencyPropertyHelper.GetValueSource(column, from).BaseValueSource != global::System.Windows.BaseValueSource.Default)
+                            SetValue(to, column.GetValue(from));
+                        else if (!initial)
+                            ClearValue(to);
+                    }
+
+                    protected override void OnPropertyChanged(global::System.Windows.DependencyPropertyChangedEventArgs e)
+                    {
+                        base.OnPropertyChanged(e);
+                        var dp = e.Property;
+                        if (dp == global::System.Windows.Documents.TextElement.FontFamilyProperty ||
+                            dp == global::System.Windows.Documents.TextElement.FontSizeProperty ||
+                            dp == global::System.Windows.Documents.TextElement.FontStyleProperty ||
+                            dp == global::System.Windows.Documents.TextElement.FontWeightProperty ||
+                            dp == global::System.Windows.Documents.TextElement.FontStretchProperty ||
+                            dp == global::System.Windows.Documents.TextElement.ForegroundProperty)
+                        {
+                            UpdateFontCache(IsInitialized);
+                        }
+                        else if (dp == global::System.Windows.Media.TextOptions.TextFormattingModeProperty ||
+                                 dp == FlowDirectionProperty)
+                            InvalidateVisual();
+                    }
+
+                    private void UpdateFontCache(bool invalidateMeasure)
+                    {
+                        var nextFamily = global::System.Windows.Documents.TextElement.GetFontFamily(this) ?? global::System.Windows.SystemFonts.MessageFontFamily;
+                        var nextStyle = global::System.Windows.Documents.TextElement.GetFontStyle(this);
+                        var nextWeight = global::System.Windows.Documents.TextElement.GetFontWeight(this);
+                        var nextStretch = global::System.Windows.Documents.TextElement.GetFontStretch(this);
+                        var nextSize = global::System.Windows.Documents.TextElement.GetFontSize(this);
+                        var nextForeground = global::System.Windows.Documents.TextElement.GetForeground(this);
+                        var metricsChanged = !global::System.Object.Equals(fontFamily, nextFamily) ||
+                            fontStyle != nextStyle ||
+                            fontWeight != nextWeight ||
+                            fontStretch != nextStretch ||
+                            fontSize != nextSize;
+                        var brushChanged = !global::System.Object.ReferenceEquals(foreground, nextForeground);
+                        if (!metricsChanged && !brushChanged && typeface != null) return;
+                        fontFamily = nextFamily;
+                        fontStyle = nextStyle;
+                        fontWeight = nextWeight;
+                        fontStretch = nextStretch;
+                        fontSize = nextSize;
+                        foreground = nextForeground;
+                        if (metricsChanged || typeface == null)
+                        {
+                            typeface = new global::System.Windows.Media.Typeface(
+                                fontFamily, fontStyle, fontWeight, fontStretch);
+                            cachedLineHeight = 0d;
+                            if (invalidateMeasure) InvalidateMeasure();
+                        }
+                        InvalidateVisual();
+                    }
+
+                    private global::System.Globalization.CultureInfo ResolveCulture()
+                    {
+                        if (cachedCulture == null)
+                        {
+                            var lang = Language;
+                            cachedCulture = lang != null ? lang.GetSpecificCulture() : global::System.Globalization.CultureInfo.InvariantCulture;
+                        }
+                        return cachedCulture;
+                    }
+
+                    private double GetLineHeight()
+                    {
+                        var dpi = global::System.Windows.Media.VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                        if (cachedLineHeight > 0d && cachedLineHeightDpi == dpi) return cachedLineHeight;
+                        if (typeface == null) UpdateFontCache(false);
+                        var height = fontSize * fontFamily.LineSpacing;
+                        if (double.IsNaN(height) || double.IsInfinity(height) || height <= 0d)
+                        {
+                            var sample = new global::System.Windows.Media.FormattedText(
+                                "Ay",
+                                ResolveCulture(),
+                                FlowDirection,
+                                typeface,
+                                fontSize,
+                                foreground,
+                                dpi);
+                            height = sample.Height;
+                        }
+                        cachedLineHeight = height;
+                        cachedLineHeightDpi = dpi;
+                        return height;
+                    }
+
+                    protected override global::System.Windows.Size MeasureOverride(global::System.Windows.Size availableSize)
+                    {
+                        var height = GetLineHeight();
+                        if (!double.IsInfinity(availableSize.Height) && height > availableSize.Height)
+                            height = availableSize.Height;
+                        if (!double.IsInfinity(availableSize.Width))
+                            return new global::System.Windows.Size(availableSize.Width, height);
+                        // A realized column can switch to Auto or SizeToCells. Its first
+                        // unconstrained measure makes subsequent text part of layout.
+                        measuresContent = true;
+                        if (string.IsNullOrEmpty(currentText))
+                            return new global::System.Windows.Size(0d, height);
+                        if (typeface == null) UpdateFontCache(false);
+                        var formatted = new global::System.Windows.Media.FormattedText(
+                            currentText,
+                            cachedCulture ?? ResolveCulture(),
+                            FlowDirection,
+                            typeface,
+                            fontSize,
+                            foreground,
+                            null,
+                            global::System.Windows.Media.TextOptions.GetTextFormattingMode(this),
+                            global::System.Windows.Media.VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                        formatted.MaxLineCount = 1;
+                        return new global::System.Windows.Size(formatted.WidthIncludingTrailingWhitespace, height);
+                    }
+
+                    protected override void OnRender(global::System.Windows.Media.DrawingContext dc)
+                    {
+                        var text = currentText;
+                        if (string.IsNullOrEmpty(text)) return;
+                        var size = RenderSize;
+                        if (size.Width <= 0d || size.Height <= 0d) return;
+                        if (typeface == null) UpdateFontCache(false);
+                        if (foreground == null) return;
+                        var culture = cachedCulture ?? ResolveCulture();
+                        var direction = FlowDirection;
+                        var mode = global::System.Windows.Media.TextOptions.GetTextFormattingMode(this);
+                        var dpi = global::System.Windows.Media.VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                        var admit = -1;
+                        // Skip mutable brushes and avoid retaining image/visual resources.
+                        // Keep only a fingerprint until a label repeats. Probing alternate
+                        // slots lets common labels share a bucket without evicting each other.
+                        if (text.Length <= 64 && foreground is global::System.Windows.Media.SolidColorBrush && foreground.IsFrozen)
+                        {
+                            var hash = text.GetHashCode();
+                            var candidate = hash | 1;
+                            var index = hash & (renderCache.Length - 1);
+                            var step = (hash >> 16) | 1;
+                            var stamp = unchecked(++drawingClock);
+                            var replace = index;
+                            uint oldest = 0;
+                            for (var probe = 0; ; probe++)
+                            {
+                                ref var entry = ref renderCache[index];
+                                var hit = entry.Ready;
+                                if (hit != null && hit.Text == text && hit.Size == size &&
+                                    hit.FontSize == fontSize && hit.Dpi == dpi && hit.Mode == mode &&
+                                    hit.Direction == direction && hit.Typeface.Equals(typeface) &&
+                                    global::System.Object.ReferenceEquals(hit.Foreground, foreground) &&
+                                    global::System.Object.ReferenceEquals(hit.Culture, culture))
+                                {
+                                    entry.LastUse = stamp;
+                                    dc.DrawDrawing(hit.Content);
+                                    return;
+                                }
+                                if (entry.CandidateHash == candidate)
+                                {
+                                    entry.CandidateHash = 0;
+                                    entry.LastUse = stamp;
+                                    admit = index;
+                                    break;
+                                }
+                                // A long scroll fills every slot with one-off prices.
+                                // Always replacing the last probe lets two recurring
+                                // prices evict one another before either can repeat.
+                                var empty = entry.CandidateHash == 0 && hit == null;
+                                var age = unchecked(stamp - entry.LastUse);
+                                if (empty || age > oldest)
+                                {
+                                    oldest = age;
+                                    replace = index;
+                                }
+                                if (empty || probe == 7)
+                                {
+                                    renderCache[replace].CandidateHash = candidate;
+                                    renderCache[replace].LastUse = stamp;
+                                    break;
+                                }
+                                index = (index + step) & (renderCache.Length - 1);
+                            }
+                        }
+                        var formatted = new global::System.Windows.Media.FormattedText(
+                            text, culture, direction, typeface, fontSize, foreground, null, mode, dpi);
+                        formatted.MaxLineCount = 1;
+                        formatted.MaxTextWidth = size.Width;
+                        formatted.Trimming = global::System.Windows.TextTrimming.CharacterEllipsis;
+                        var y = (size.Height - formatted.Height) * 0.5d;
+                        var origin = new global::System.Windows.Point(0d, y);
+                        if (admit < 0)
+                        {
+                            DrawLabel(dc, formatted, origin);
+                            return;
+                        }
+                        var content = new global::System.Windows.Media.DrawingGroup();
+                        using (var target = content.Open()) DrawLabel(target, formatted, origin);
+                        if (content.CanFreeze)
+                        {
+                            content.Freeze();
+                            renderCache[admit].Ready = new LabelDrawing
+                            {
+                                Text = text, Typeface = typeface, Foreground = foreground, Culture = culture,
+                                Size = size, Direction = direction, Mode = mode, FontSize = fontSize, Dpi = dpi, Content = content
+                            };
+                        }
+                        dc.DrawDrawing(content);
+                    }
+
+                    private static void DrawLabel(global::System.Windows.Media.DrawingContext dc,
+                        global::System.Windows.Media.FormattedText text, global::System.Windows.Point origin)
+                    {
+                        // FormattedText has already laid out right-to-left glyphs. Undo
+                        // FrameworkElement's layout mirror when drawing those glyphs.
+                        var rtl = text.FlowDirection == global::System.Windows.FlowDirection.RightToLeft;
+                        if (rtl)
+                            dc.PushTransform(new global::System.Windows.Media.ScaleTransform(-1d, 1d, text.MaxTextWidth * 0.5d, 0d));
+                        dc.DrawText(text, origin);
+                        if (rtl) dc.Pop();
+                    }
+
+                    protected override global::System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() =>
+                        new FastCellPeer(this);
+
+                    private sealed class FastCellPeer : global::System.Windows.Automation.Peers.FrameworkElementAutomationPeer
+                    {
+                        internal FastCellPeer(FastCell owner) : base(owner) { }
+
+                        protected override string GetNameCore()
+                        {
+                            var name = base.GetNameCore();
+                            if (!string.IsNullOrEmpty(name)) return name;
+                            return ((FastCell)Owner).currentText ?? string.Empty;
+                        }
+
+                        protected override global::System.Windows.Automation.Peers.AutomationControlType GetAutomationControlTypeCore() =>
+                            global::System.Windows.Automation.Peers.AutomationControlType.Text;
+                    }
+
+                    private bool SetText(string next)
+                    {
+                        if (next == null) next = string.Empty;
+                        if (string.Equals(currentText, next, global::System.StringComparison.Ordinal)) return false;
+                        currentText = next;
+                        if (measuresContent) InvalidateMeasure();
+                        InvalidateVisual();
+                        return true;
+                    }
+
+                    protected override void OnInitialized(global::System.EventArgs e)
+                    {
+                        BindRow();
+                        base.OnInitialized(e);
+                    }
+
+                    private static void OnDataContextChanged(global::System.Windows.DependencyObject d,
+                        global::System.Windows.DependencyPropertyChangedEventArgs e)
+                    {
+                        var cell = (FastCell)d;
+                        if (cell.IsInitialized && !cell.suspended) cell.BindRow();
+                    }
+
+                    private void BindRow()
+                    {
+                        rebind = true;
+                        Refresh();
+                    }
+
+                    private void UpdateSource()
+                    {
+                        rebind = false;
+                        var row = suspended ? null : DataContext;
+                        if (global::System.Object.ReferenceEquals(row, global::System.Windows.Data.BindingOperations.DisconnectedSource))
+                            row = null;
+                        if (global::System.Object.ReferenceEquals(currentRow, row)) return;
+                        DetachSource();
+                        currentRow = null;
+                        if (rebind) return;
+                        currentRow = row;
+                        source = oneTime ? null : row as global::System.ComponentModel.INotifyPropertyChanged;
+                        if (source != null)
+                        {
+                            if (rowLink == null) rowLink = CreateLink();
+                            rowLink.Attach(source);
+                        }
+                    }
+
+                    private PropertyLink CreateLink()
+                    {
+                        if (weakSelf == null) weakSelf = new global::System.WeakReference<ICellHost>(this);
+                        return new PropertyLink(weakSelf);
+                    }
+
+                    private bool ObservedEarlier(int index, object owner)
+                    {
+                        if (global::System.Object.ReferenceEquals(source, owner)) return true;
+                        for (var i = 0; i < index; i++)
+                            if (global::System.Object.ReferenceEquals(owners[i], owner)) return true;
+                        return false;
+                    }
+
+                    public object GetOwner(int index) => owners[index];
+
+                    public bool Observe(int index, object owner)
+                    {
+                        if (suspended || dirty) return false;
+                        if (oneTime || global::System.Object.ReferenceEquals(owners[index], owner)) return owner != null;
+                        DetachPath(index);
+                        if (suspended || dirty) return false;
+                        global::System.Threading.Volatile.Write(ref owners[index], owner);
+                        if (owner is global::System.ComponentModel.INotifyPropertyChanged notifier && !ObservedEarlier(index, owner))
+                        {
+                            if (pathLinks == null) pathLinks = new PropertyLink[owners.Length];
+                            if (pathLinks[index] == null) pathLinks[index] = CreateLink();
+                            pathLinks[index].Attach(notifier);
+                        }
+                        return owner != null;
+                    }{{observeSlotMethod}}
+
+                    public void DetachPath(int index)
+                    {
+                        if (owners == null) return;
+                        for (var i = owners.Length - 1; i >= index; i--)
+                        {
+                            global::System.Threading.Volatile.Write(ref owners[i], null);
+                            if (pathLinks != null) pathLinks[i]?.Detach();
+                        }
+                    }
+
+                    private void DetachSource()
+                    {
+                        {{(profiling ? "Profile[slot].Forget(this);\n            " : "")}}DetachPath(0);
+                        source = null;
+                        rowLink?.Detach();
+                        global::System.Threading.Interlocked.Exchange(ref pending, 0);
+                    }
+
+                    private void OnLoaded(object sender, global::System.Windows.RoutedEventArgs args)
+                    {
+                        if (suspended || !global::System.Object.ReferenceEquals(currentRow, DataContext))
+                        {
+                            suspended = false;
+                            BindRow();
+                        }
+                    }
+
+                    private void OnUnloaded(object sender, global::System.Windows.RoutedEventArgs args)
+                    {
+                        suspended = true;
+                        BindRow();
+                    }
+
+                    private bool IsRecycling()
+                    {
+                        var disconnected = global::System.Windows.Data.BindingOperations.DisconnectedSource;
+                        return global::System.Object.ReferenceEquals(DataContext, disconnected) &&
+                            global::System.Windows.DependencyPropertyHelper.GetValueSource(this, DataContextProperty).BaseValueSource ==
+                                global::System.Windows.BaseValueSource.Inherited &&
+                            global::System.Object.ReferenceEquals(
+                                global::System.Windows.Controls.DataGridRow.GetRowContainingElement(this)?.Item, disconnected);
+                    }
+
+                    public void OnSourcePropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)
+                    {
+                        if (sender == null) return;
+                        if (Dispatcher.CheckAccess())
+                        {
+                            var step = ChangedStep(slot, source, owners, sender, args?.PropertyName);
+                            if (step < 0) return;
+            {{batchNotify}}
+                            {{notifyMethod}}(step);
+                            return;
+                        }
+                        if (args == null || args.GetType() == typeof(global::System.ComponentModel.PropertyChangedEventArgs))
+                        {
+                            if (ChangedStep(slot, source, owners, sender, args?.PropertyName) < 0) return;
+                        }
+                        var token = global::System.Threading.Interlocked.Increment(ref pendingId);
+                        if (token == 0) token = global::System.Threading.Interlocked.Increment(ref pendingId);
+                        {{(profiling ? "var arrival = " + dispatchProfile + ".Arrive();" : "")}}
+                        if (global::System.Threading.Interlocked.CompareExchange(ref pending, token, 0) != 0) {{(profiling ? "{ " + dispatchProfile + ".Merge(arrival); return; }" : "return;")}}
+                        PostRefresh(token{{arrival}});
+                    }
+
+                    private void PostRefresh(int token{{stamp}})
+                    {
+            {{fastQueuePost}}
+            {{postRefresh}}
+            {{(cellQueue is null ? "" : "#endif")}}
+                    }
+
+                    {{(profiling ? "private void Notify(int step = 0) { Profile[slot].Notify(); Refresh(step); }\n        " : "")}}private void Refresh(int firstChange = 0)
+                    {
+            {{retireBatch}}
+                        if (updating)
+                        {
+                            dirty = true;
+                            return;
+                        }
+                        if (global::System.Threading.Volatile.Read(ref pending) != 0)
+                        {
+                            global::System.Threading.Interlocked.Exchange(ref pending, 0);
+                            firstChange = 0;
+                        }
+                        updating = true;
+                        try
+                        {
+                            do
+                            {
+                                dirty = false;
+                                if (rebind)
+                                {
+                                    firstChange = 0;
+                                    UpdateSource();
+                                }
+                                if (suspended || dirty) continue;
+                                if (currentRow == null && IsRecycling()) continue;
+                                if (usesCulture && cachedCulture == null)
+                                    ResolveCulture();
+            {{fastWriteBlock}}
+                            }
+                            while (dirty);
+                        }
+                        finally { updating = false; }
+                    }
+                }
+            #endif
             }
             """;
     }
@@ -1503,9 +2296,20 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
             }
 
+        #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+            private interface INumberCell<T> where T : struct, {{(useSpanFormat ? "global::System.ISpanFormattable" : "global::System.IFormattable")}}
+            {
+                string Format(T value, string format, global::System.Globalization.CultureInfo culture);
+            }
+        #endif
+
             // One value per realized numeric cell. Always read the getter and
             // check the current Text, even when formatting can be skipped.
-            private sealed class NumberCell<T> : CellText where T : struct, {{(useSpanFormat ? "global::System.ISpanFormattable" : "global::System.IFormattable")}}
+            private sealed class NumberCell<T> : CellText
+        #if TYPEDXAML_WPF_DIRECT_RENDER_CELLS
+                , INumberCell<T>
+        #endif
+                where T : struct, {{(useSpanFormat ? "global::System.ISpanFormattable" : "global::System.IFormattable")}}
             {
                 {{(useSpanFormat ? "private readonly int cacheSlot;\n        " : "")}}private T last;
                 private string display;
@@ -1513,7 +2317,46 @@ internal sealed partial class WpfNativeMarkupRewriter
 
                 internal NumberCell(int slot, bool oneTime{{(useSpanFormat ? ", int cacheSlot" : "")}}) : base(slot, oneTime){{(useSpanFormat ? " { this.cacheSlot = cacheSlot; }" : " { }")}}
 
-                internal string Format(T value, string format, global::System.Globalization.CultureInfo culture)
+                public string Format(T value, string format, global::System.Globalization.CultureInfo culture)
+                {
+                    // Numeric equality loses decimal scale and the sign of zero.
+                    if (display != null && global::System.MemoryExtensions.SequenceEqual<byte>(Bits(ref last), Bits(ref value)) &&
+                        global::System.Object.ReferenceEquals(culture, previous) && culture != null && culture.IsReadOnly &&
+                        culture.GetType() == typeof(global::System.Globalization.CultureInfo) && culture.NumberFormat.IsReadOnly)
+                        return display;
+                    var text = {{(useSpanFormat ? "FormatCached(cacheSlot, value, format, culture)" : "value.ToString(format, culture)")}};
+                    last = value;
+                    previous = culture;
+                    return display = text;
+                }
+
+                private static global::System.ReadOnlySpan<byte> Bits(ref T value) =>
+                    global::System.Runtime.InteropServices.MemoryMarshal.AsBytes(
+                        global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref value, 1));
+            }
+
+        """;
+
+    private static string EmitFastNumberCell(StringBuilder cases, bool useSpanFormat) => $$"""
+            private static FastCell CreateFastCell(int slot, bool oneTime, global::System.Windows.Controls.DataGridTextColumn column)
+            {
+                switch (slot)
+                {
+        {{cases}}            default: return new FastCell(slot, oneTime, column);
+                }
+            }
+
+            private sealed class FastNumberCell<T> : FastCell, INumberCell<T>
+                where T : struct, {{(useSpanFormat ? "global::System.ISpanFormattable" : "global::System.IFormattable")}}
+            {
+                {{(useSpanFormat ? "private readonly int cacheSlot;\n        " : "")}}private T last;
+                private string display;
+                private global::System.Globalization.CultureInfo previous;
+
+                internal FastNumberCell(int slot, bool oneTime, global::System.Windows.Controls.DataGridTextColumn column{{(useSpanFormat ? ", int cacheSlot" : "")}})
+                    : base(slot, oneTime, column){{(useSpanFormat ? " { this.cacheSlot = cacheSlot; }" : " { }")}}
+
+                public string Format(T value, string format, global::System.Globalization.CultureInfo culture)
                 {
                     // Numeric equality loses decimal scale and the sign of zero.
                     if (display != null && global::System.MemoryExtensions.SequenceEqual<byte>(Bits(ref last), Bits(ref value)) &&
@@ -1536,8 +2379,139 @@ internal sealed partial class WpfNativeMarkupRewriter
     private static string EmitFormatCache(int cacheSlotCount) => $$"""
             private static readonly string[] formatCache = new string[{{(cacheSlotCount * 64).ToString(CultureInfo.InvariantCulture)}}];
 
+            // A small working set often repeats across visible rows. Keep the
+            // unformatted keys on the UI thread, never share mutable state
+            // between dispatchers, and never keep a row or a cell alive.
+            [global::System.ThreadStatic]
+            private static object[] recentFormats;
+
+            private sealed class RecentValues<T> where T : struct
+            {
+                internal struct Item
+                {
+                    internal T Value;
+                    internal string Text;
+                }
+
+                internal readonly Item[] Items = new Item[128];
+                internal readonly int[] Next = new int[32];
+                internal global::System.Globalization.CultureInfo Culture;
+                internal string Format;
+                internal string PreviousMiss;
+                internal int Misses;
+
+                internal bool Matches(string format, global::System.Globalization.CultureInfo culture) =>
+                    global::System.Object.ReferenceEquals(Culture, culture) &&
+                    global::System.Object.ReferenceEquals(Format, format);
+
+                internal static global::System.ReadOnlySpan<byte> Bits(ref T value) =>
+                    global::System.Runtime.InteropServices.MemoryMarshal.AsBytes(
+                        global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref value, 1));
+            }
+
+            private static bool CanReuseFormat<T>(string format, global::System.Globalization.CultureInfo culture)
+            {
+                if (culture == null || !culture.IsReadOnly || culture.GetType() != typeof(global::System.Globalization.CultureInfo))
+                    return false;
+                if (typeof(T).IsPrimitive || typeof(T) == typeof(decimal))
+                    return culture.NumberFormat.IsReadOnly;
+
+                // A date pattern can depend on the current local time zone.
+                // A read-only calendar can still override GetYear, etc.
+                return typeof(T).Assembly == typeof(int).Assembly &&
+                    format != null && format.Length > 1 && format.IndexOf('K') < 0 && format.IndexOf('z') < 0 &&
+                    culture.DateTimeFormat.IsReadOnly && culture.DateTimeFormat.Calendar.IsReadOnly &&
+                    culture.DateTimeFormat.Calendar.GetType().Assembly == typeof(int).Assembly;
+            }
+
             private static string FormatCached<T>(int cacheSlot, T value, string format, global::System.Globalization.CultureInfo culture)
-                where T : global::System.ISpanFormattable
+                where T : struct, global::System.ISpanFormattable
+            {
+                // Two windows can alternate languages on the same dispatcher.
+                // Allocate the second working set only when needed.
+                var slots = recentFormats;
+                if (slots == null) recentFormats = slots = new object[{{(cacheSlotCount * 2).ToString(CultureInfo.InvariantCulture)}}];
+                int slot = cacheSlot << 1;
+                var recent = slots[slot] as RecentValues<T>;
+                if (recent == null || !recent.Matches(format, culture))
+                {
+                    var other = slots[slot + 1] as RecentValues<T>;
+                    if (other == null || !other.Matches(format, culture))
+                    {
+                        if (!CanReuseFormat<T>(format, culture))
+                            return FormatText(cacheSlot, value, format, culture, null);
+                        if (other == null)
+                            other = new RecentValues<T>();
+                        else
+                        {
+                            global::System.Array.Clear(other.Items, 0, other.Items.Length);
+                            other.PreviousMiss = null;
+                            other.Misses = 0;
+                        }
+                        other.Culture = culture;
+                        other.Format = format;
+                    }
+                    slots[slot + 1] = recent;
+                    slots[slot] = recent = other;
+                }
+
+                // Two full working sets of misses usually mean a continuous
+                // stream of distinct values. Keep sampling so the first hit
+                // can restore reuse when the visible rows settle down again.
+                const int coldMissLimit = 256;
+                const int probeInterval = 16;
+                if (recent.Misses >= coldMissLimit)
+                {
+                    if (++recent.Misses < coldMissLimit + probeInterval)
+                        return value.ToString(format, culture);
+                    recent.Misses = coldMissLimit;
+                }
+
+                // Mix the high bits too (e.g. whole-day ticks). Four slots
+                // per bucket bound the lookup cost even on a stream of misses.
+                var bucket = (int)(unchecked((uint)value.GetHashCode() * 2654435769u) >> 27);
+                var start = bucket << 2;
+                var bits = RecentValues<T>.Bits(ref value);
+                var items = recent.Items;
+                for (int i = start; i < start + 4; i++)
+                {
+                    ref var item = ref items[i];
+                    // Exact bits preserve decimal scale, signed zero, date
+                    // kinds and original offsets even for equal hash codes.
+                    if (item.Text != null && global::System.MemoryExtensions.SequenceEqual<byte>(
+                            bits, RecentValues<T>.Bits(ref item.Value)))
+                    {
+                        recent.Misses = 0;
+                        return item.Text;
+                    }
+                }
+
+                // A stream of distinct values gains nothing from hashing the
+                // text. Resume sharing when different inputs start rounding
+                // to the same label, even if no raw key has repeated yet.
+                string text;
+                if (recent.Misses < 16)
+                    text = FormatText(cacheSlot, value, format, culture, recent);
+                else
+                {
+                    text = value.ToString(format, culture);
+                    if (text == recent.PreviousMiss) recent.Misses = 0;
+                    else if (recent.Misses < coldMissLimit) recent.Misses++;
+                    recent.PreviousMiss = text.Length <= 64 ? text : null;
+                }
+                if (text.Length <= 64)
+                {
+                    ref var cursor = ref recent.Next[bucket];
+                    ref var next = ref items[start + cursor];
+                    next.Value = value;
+                    next.Text = text;
+                    cursor = (cursor + 1) & 3;
+                }
+                return text;
+            }
+
+            private static string FormatText<T>(int cacheSlot, T value, string format, global::System.Globalization.CultureInfo culture, RecentValues<T> recent)
+                where T : struct, global::System.ISpanFormattable
             {
                 global::System.Span<char> buffer = stackalloc char[64];
                 if (!value.TryFormat(buffer, out int written, global::System.MemoryExtensions.AsSpan(format), culture))
@@ -1558,7 +2532,11 @@ internal sealed partial class WpfNativeMarkupRewriter
                 var entry = global::System.Threading.Volatile.Read(ref formatCache[index]);
                 if (entry != null &&
                     global::System.MemoryExtensions.SequenceEqual<char>(global::System.MemoryExtensions.AsSpan(entry), formatted))
+                {
+                    if (recent != null) recent.Misses = 0;
                     return entry;
+                }
+                if (recent != null) recent.Misses++;
                 var text = new string(formatted);
                 global::System.Threading.Volatile.Write(ref formatCache[index], text);
                 return text;
@@ -1580,15 +2558,27 @@ internal sealed partial class WpfNativeMarkupRewriter
                 var fallback = formatCacheSlot >= 0
                     ? "FormatCached(" + formatCacheSlot.ToString(CultureInfo.InvariantCulture) + ", " + val + ", " + fmtArg + ", culture)"
                     : val + ".ToString(" + fmtArg + ", culture)";
+                sb.AppendLine("#if TYPEDXAML_WPF_DIRECT_RENDER_CELLS");
+                sb.Append("                        return cell != null ? ((INumberCell<").Append(number).Append(">)cell).Format(")
+                    .Append(val).Append(", ").Append(fmtArg).Append(", culture) : ")
+                    .Append(fallback).AppendLine(";");
+                sb.AppendLine("#else");
                 sb.Append("                        return cell != null ? ((NumberCell<").Append(number).Append(">)cell).Format(")
                     .Append(val).Append(", ").Append(fmtArg).Append(", culture) : ")
                     .Append(fallback).AppendLine(";");
+                sb.AppendLine("#endif");
             }
             else
             {
+                sb.AppendLine("#if TYPEDXAML_WPF_DIRECT_RENDER_CELLS");
+                sb.Append("                        return ((INumberCell<").Append(number).Append(">)cell).Format(")
+                    .Append(val).Append(", ").Append(fmtArg)
+                    .AppendLine(", culture);");
+                sb.AppendLine("#else");
                 sb.Append("                        return ((NumberCell<").Append(number).Append(">)cell).Format(")
                     .Append(val).Append(", ").Append(fmtArg)
                     .AppendLine(", culture);");
+                sb.AppendLine("#endif");
             }
             return;
         }

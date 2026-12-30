@@ -172,7 +172,7 @@ public sealed partial class Form
         return row is ValueType or string { Length: > 0 } ? row : null;
     }
 
-    private static object? ResolveRow(DataGrid grid, object key, string[]? path)
+    private static object? ResolveLocalRow(DataGrid grid, object key, string[]? path)
     {
         var match = path is { Length: 1 } ? GetSelectionKeyMatcher(grid) : null;
         object? found = null;
@@ -197,13 +197,32 @@ public sealed partial class Form
         var path = GetSelectionKeyPath(grid);
         var members = path?.Trim().Split('.');
         var original = grid.SelectedItem;
+        var pages = grid.ItemsSource as IPagedRows;
+        CancellationTokenSource? lookup = null;
         bool unloaded = false;
-        void OnUnload(object sender, RoutedEventArgs e) => unloaded = true;
+        void OnUnload(object sender, RoutedEventArgs e)
+        {
+            unloaded = true;
+            lookup?.Cancel();
+        }
         bool Current() => !unloaded && IsLoaded && ConfirmDiscard && handler != null && handler == SaveHandler &&
             Window.GetWindow(this) == owner && CanChoose(grid, this) && GetSelectionKeyPath(grid) == path &&
+            ReferenceEquals(pages, grid.ItemsSource as IPagedRows) &&
             grid.GetBindingExpression(DataGrid.SelectedItemProperty) == selection &&
             selection.Status == BindingStatus.Active && ReferenceEquals(selection.DataItem, model);
-        bool BeforeSave() => Current() && ReferenceEquals(grid.SelectedItem, original);
+        object? Key(object? item)
+        {
+            if (pages != null) return pages.GetKey(item);
+            return members == null ? item : ReadKey(item, members);
+        }
+        bool OriginalSelected(object? originalKey)
+        {
+            var selected = grid.SelectedItem;
+            if (original == null || ReferenceEquals(selected, original)) return true;
+            if (originalKey == null) return false;
+            return pages != null ? pages.HasKey(selected, originalKey)
+                : members != null && Equals(ReadKey(selected, members), originalKey);
+        }
 
         switching = true;
         grid.Unloaded += OnUnload;
@@ -211,33 +230,62 @@ public sealed partial class Form
         try
         {
             RefreshActions();
-            object? key = members == null ? row : ReadKey(row, members);
-            var originalKey = members == null ? original : ReadKey(original, members);
+            var key = Key(row);
+            var originalKey = Key(original);
+            // PagedRows already has a unique provider key. An explicit path adds
+            // a consistency check, never a reason to enumerate the virtual view.
+            var pathKey = pages != null && members != null ? ReadKey(row, members) : key;
             // A synchronous save can replace ItemsSource. Leave SelectionChanged before calling it.
             await Dispatcher.Yield(DispatcherPriority.DataBind);
-            if (!BeforeSave() || revision != editRevision) return;
-            if (key == null || !ReferenceEquals(ResolveRow(grid, key, members), row))
+            if (!Current() || !ReferenceEquals(grid.SelectedItem, original) || revision != editRevision) return;
+            if (pages == null && (key == null || !ReferenceEquals(ResolveLocalRow(grid, key, members), row)))
             {
                 ReportSaveError("The destination row needs a unique, non-empty selection key.");
                 return;
             }
+            if (key == null || pathKey == null || pages != null && !pages.HasKey(row, key))
+            {
+                ReportSaveError("The destination row must be loaded and have a valid selection key.");
+                return;
+            }
+            bool BeforeSave() => Current() && ReferenceEquals(grid.SelectedItem, original) &&
+                (pages == null || !pages.IsRefreshing && pages.HasKey(row, key));
             if (!await TrySaveAsync(default, BeforeSave)) return;
             var savedDraft = Edit;
+            var savedRevision = editRevision;
+            bool Ready() => Current() && ReferenceEquals(Edit, savedDraft) && !IsDirty &&
+                (pages == null || savedRevision == editRevision && !pages.IsRefreshing && !HasChanges());
             // Let bindings remove the application's busy state and republish any refreshed rows.
             await Dispatcher.Yield(DispatcherPriority.DataBind);
             await StateOverlay.WaitForDismissal(grid);
             await StateOverlay.WaitForDismissal(this);
-            if (!Current() || !ReferenceEquals(Edit, savedDraft) || IsDirty) return;
-            if (original != null && !ReferenceEquals(grid.SelectedItem, original) &&
-                (members == null || originalKey == null || !Equals(ReadKey(grid.SelectedItem, members), originalKey))) return;
-            var destination = ResolveRow(grid, key, members);
-            if (destination == null || !Current()) return;
+            if (pages != null && !unloaded && Paging.SelectionRestored(grid) is { IsCompleted: false } restoring)
+            {
+                lookup = new CancellationTokenSource();
+                await restoring.WaitAsync(lookup.Token);
+            }
+            if (!Ready() || !OriginalSelected(originalKey)) return;
+            object? destination;
+            if (pages == null) destination = ResolveLocalRow(grid, key, members);
+            else
+            {
+                var selected = grid.SelectedItem;
+                destination = row;
+                if (!pages.HasKey(row, key))
+                {
+                    lookup ??= new CancellationTokenSource();
+                    destination = await pages.LoadByKeyAsync(key, lookup.Token);
+                }
+                if (!ReferenceEquals(selected, grid.SelectedItem) || !pages.HasKey(destination, key) ||
+                    members != null && !Equals(pathKey, ReadKey(destination, members))) return;
+            }
+            if (destination == null || !Ready()) return;
             grid.SetValue(DecidingSelectionProperty, true);
             try
             {
                 grid.SetCurrentValue(DataGrid.SelectedItemProperty, destination);
-                if (selection.IsDirty && selection.ValidateWithoutUpdate() && Current() &&
-                    ReferenceEquals(grid.SelectedItem, destination) && ReferenceEquals(Edit, savedDraft) && !IsDirty)
+                if (selection.IsDirty && selection.ValidateWithoutUpdate() && Ready() &&
+                    ReferenceEquals(grid.SelectedItem, destination))
                     selection.UpdateSource();
             }
             finally
@@ -245,6 +293,10 @@ public sealed partial class Form
                 try { RestoreSelection(grid, selection); }
                 finally { grid.ClearValue(DecidingSelectionProperty); }
             }
+            // A refreshed provider can put the selected row far outside the old viewport.
+            if (pages != null && !ReferenceEquals(row, destination) && Current() && !selection.HasError &&
+                ReferenceEquals(grid.SelectedItem, destination) && pages.HasKey(destination, key))
+                grid.ScrollIntoView(destination);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -254,6 +306,7 @@ public sealed partial class Form
         {
             Unloaded -= OnUnload;
             grid.Unloaded -= OnUnload;
+            lookup?.Dispose();
             switching = false;
             RefreshActions();
         }

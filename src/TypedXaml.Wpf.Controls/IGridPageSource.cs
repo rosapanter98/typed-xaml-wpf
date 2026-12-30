@@ -62,6 +62,7 @@ internal interface IPagedRows
     Task<int?> FindAsync(string text, int startIndex, bool backwards, CancellationToken cancellationToken = default);
     Task<object?> LoadByKeyAsync(object key, CancellationToken cancellationToken = default);
     object? GetKey(object? row);
+    bool HasKey(object? row, object key);
     int? GetMissedIndex(object? row);
     Task<object?> LoadAsync(int index, CancellationToken cancellationToken = default);
 }

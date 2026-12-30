@@ -22,6 +22,7 @@ internal static class PagingChecks
     private sealed class Provider : IGridPageSource<Loan, int>
     {
         internal int Reads, Finds;
+        internal int? DelayKey;
         internal readonly TaskCompletionSource ReadStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource FindStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource LocateStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -67,7 +68,7 @@ internal static class PagingChecks
         public async ValueTask<int?> LocateAsync(GridQuery query, int key, CancellationToken token)
         {
             if (query.Search == "shifted") return 1;
-            if (query.Search == "moving" || query.SortMember == "Id")
+            if (query.Search == "moving" || query.SortMember == "Id" || key == DelayKey)
             {
                 using var registration = token.Register(() => LocateCancelled.TrySetResult());
                 LocateStarted.TrySetResult();
@@ -283,6 +284,94 @@ internal static class PagingChecks
         Check(!closed.TryGetTarget(out _), "A long-lived provider retained its closed grid.");
         GC.KeepAlive(replacement);
         await CheckSmallViewportCache();
+        await CheckSaveAndSwitch(explicitKey: true, editDuringLookup: false);
+        await CheckSaveAndSwitch(explicitKey: false, editDuringLookup: false);
+        await CheckSaveAndSwitch(explicitKey: true, editDuringLookup: true);
+    }
+
+    private sealed class Draft
+    {
+        public string Name { get; set; } = "Loan 0";
+    }
+
+    private static async Task CheckSaveAndSwitch(bool explicitKey, bool editDuringLookup)
+    {
+        var provider = new Provider();
+        using var rows = new PagedRows<Loan, int>(provider, loan => loan.Id, 128, 6);
+        await rows.RefreshAsync();
+        var selection = new ContentControl { Content = rows[0] };
+        var grid = new DataGrid
+        {
+            ItemsSource = rows, AutoGenerateColumns = false, IsReadOnly = true, Height = 180,
+            SelectionMode = DataGridSelectionMode.Single, IsSynchronizedWithCurrentItem = false,
+            Columns = { new DataGridTextColumn { Binding = new Binding("Value.Name") } }
+        };
+        grid.SetBinding(DataGrid.SelectedItemProperty, new Binding(nameof(ContentControl.Content))
+        {
+            Source = selection, Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.Explicit
+        });
+        var field = new Field { Bind = nameof(Draft.Name) };
+        int saves = 0;
+        var form = new Form
+        {
+            Edit = new Draft(), Children = { field }, ConfirmDiscard = true,
+            SelectionPrompt = () => FormSelectionChoice.Save,
+            SaveHandler = async (_, token) =>
+            {
+                if (++saves == 2)
+                    await rows.RefreshAsync(new GridQuery("", "Name", ListSortDirection.Descending), token);
+                return FormSaveResult.Saved();
+            }
+        };
+        Form.SetGuardSelection(grid, form);
+        if (explicitKey) Form.SetSelectionKeyPath(grid, "Value.Id");
+        Paging.SetEnabled(grid, true);
+        var window = new Window
+        {
+            Content = new StackPanel { Children = { grid, form } },
+            Width = 440, Height = 320, ShowActivated = false, ShowInTaskbar = false
+        };
+        try
+        {
+            window.Show();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var editor = (TextBox)field.Editor!;
+            editor.Text = "First change";
+            grid.SelectedIndex = 1;
+            await Until(() => form.SubmitCommand.CanExecute(null), "First guarded switch did not finish.");
+            Check(saves == 1 && selection.Content == rows[1] && !form.IsDirty &&
+                rows.CachedPageCount == 1 && provider.Reads == 1, "Saving to a loaded row scanned the paged view.");
+
+            // Refreshing the collection finishes before the grid's original key is restored.
+            // Hold either that restore or the subsequent lookup of the destination.
+            provider.DelayKey = editDuringLookup ? 2 : 1;
+            editor.Text = "Second change";
+            grid.SelectedIndex = 2;
+            await provider.LocateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (editDuringLookup) editor.Text = "Newer draft";
+            provider.ReleaseLocate.TrySetResult();
+            await Until(() => form.SubmitCommand.CanExecute(null), "Refreshed guarded switch did not finish.");
+            if (editDuringLookup)
+                Check(grid.SelectedIndex == Count - 2 && editor.Text == "Newer draft" && form.IsDirty,
+                    "A delayed destination overwrote a newer edit.");
+            else
+            {
+                Check(grid.SelectedIndex == Count - 3 && grid.SelectedItem == selection.Content &&
+                    selection.Content is PagedRow<Loan> { Value.Id: 2 } && !form.IsDirty,
+                    "Saving must locate the destination by key when it moves to an unloaded page.");
+                await Until(() => grid.ItemContainerGenerator.ContainerFromIndex(Count - 3) is DataGridRow { IsSelected: true },
+                    "A relocated selection stayed outside the viewport.");
+            }
+            Check(saves == 2 && provider.Reads <= 4, "The refreshed switch repeated the write or read unrelated pages.");
+        }
+        finally
+        {
+            provider.Release();
+            form.ConfirmDiscard = false;
+            window.Close();
+            grid.ItemsSource = null;
+        }
     }
 
     private static async Task CheckSmallViewportCache()

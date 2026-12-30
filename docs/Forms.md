@@ -157,10 +157,16 @@ LoanForm.SaveHandler = async (value, token) =>
 
 Return `Saved()` only after persistence succeeds. The form accepts the current values as its new baseline. Validation failure, a failed write, an exception or a superseded edit prevents the pending switch. A failure message appears in the validation summary. While `IsSaving` is true the form disables its editors and ignores further selection requests. Honor the cancellation token when the form unloads or the caller cancels.
 
-If the save reloads the rows, add `ui:Form.SelectionKeyPath="Id"` to the guarded grid. Use a readable property path with a stable, unique string or value-type key. Without a key, the destination must still be the same row object. A missing or ambiguous destination after a successful save leaves the refreshed selection in place. If the write also replaces `Edit`, return `FormSaveResult.Saved(newDraft)` with that exact clean draft. See [Checkout's save handler](../samples/EquipmentCheckout/CheckoutViewModel.cs).
+If the save reloads a local list, add `ui:Form.SelectionKeyPath="Id"` to the guarded grid. Use a readable property path with a stable, unique string or value-type key. Without a key, the destination must still be the same row object. A missing or ambiguous destination after a successful save leaves the refreshed selection in place. If the write also replaces `Edit`, return `FormSaveResult.Saved(newDraft)` with that exact clean draft. See [Checkout's save handler](../samples/EquipmentCheckout/CheckoutViewModel.cs).
 
-In 3.9 the compiler can generate a typed comparison for a literal single-property
-key such as an integer `Id`. Both uniqueness checks still run against the grid's
+For [paged grids](LargeData.md#select-a-record-by-key), the guard uses the
+provider key automatically in 3.10. Choose a loaded row. If the save
+refreshes the query, the form looks up the destination by key without
+scanning the grid. You can omit `SelectionKeyPath`. An explicit path such as
+`Value.Id` adds a check that the value still matches after the lookup.
+
+Since 3.9, local lists can use a generated comparison for a literal
+single-property key such as an integer `Id`. Both uniqueness checks still run against the grid's
 current view. A dotted path, a different runtime row type or a key assigned in
 code can use the original runtime lookup. Raise `PropertyChanged` for every
 changed property on a notifying draft. The form now reuses comparisons for

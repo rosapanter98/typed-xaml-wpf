@@ -48,6 +48,8 @@
   for a row member and locate a selection with `LoadByKeyAsync`. Delegate
   sorting, search, F3 and key relocation to the provider. `TX0250` flags compact
   operations that would edit the rows or scan the whole result locally.
+- Save a form before switching paged rows. The guard follows the provider
+  key if the destination moves to another page during the write.
 - Publish immutable readings through `LatestSnapshot<T>` and bind a
   dashboard to `Feed.Current`. A newer pending reading replaces an older
   one before the dispatcher presents it.

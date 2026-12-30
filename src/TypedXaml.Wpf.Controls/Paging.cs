@@ -64,6 +64,10 @@ public static class Paging
         "Session", typeof(Session), typeof(Paging));
 
     private static Session? Current(DataGrid grid) => (Session?)grid.GetValue(SessionProperty);
+
+    // A save handler can refresh PagedRows directly. In that case the query
+    // completes before the grid has finished restoring its original selection.
+    internal static Task SelectionRestored(DataGrid grid) => Current(grid)?.SelectionRestored ?? Task.CompletedTask;
     private static string Member(string path) => path.StartsWith("Value.", StringComparison.Ordinal) ? path[6..] : path;
     private static string? ColumnMember(string? path)
     {
@@ -134,6 +138,7 @@ public static class Paging
         private CancellationToken caller;
         private GridQuery? requested;
         private Task afterRefresh = Task.CompletedTask;
+        internal Task SelectionRestored { get; private set; } = Task.CompletedTask;
         private object? selectedKey;
         private bool refreshing;
         private int navigation;
@@ -358,7 +363,8 @@ public static class Paging
             // together. Finish restoring the key before revealing the match.
             var version = ++navigation;
             grid.SetValue(MatchIndexKey, -1);
-            await RestoreAsync(token);
+            SelectionRestored = RestoreAsync(token);
+            await SelectionRestored;
             if (version == navigation && Active && !rows.IsRefreshing && !token.IsCancellationRequested)
                 await FindAsync(false, token);
             CheckViewport();

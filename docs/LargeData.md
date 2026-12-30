@@ -116,6 +116,13 @@ return null. Check `model.Loans.Error` for a provider failure. A successful
 key lookup, including a missing key, clears a previous key lookup failure.
 Separate page, search or refresh errors remain visible.
 
+For a [guarded form](Forms.md#save-before-switching), use the normal
+explicit two-way `SelectedItem` binding to a `PagedRow<Loan>` property.
+Keep the same `PagedRows` instance and await `Paging.RefreshAsync(Results)`
+in the save handler if the write changes the query results. The guard
+uses the provider key to find the requested row even if it moved to
+another page. A missing destination or a newer draft stops the switch.
+
 ### Implement the provider
 
 The [working SQLite provider](../tests/PagedGridBenchmark/LoanStore.cs)

@@ -451,8 +451,7 @@ public sealed class PagedRows<T, TKey> : CollectionView, IReadOnlyList<PagedRow<
             async (index, token) =>
             {
                 var row = await LoadAsync(index, token);
-                return row?.Key is TKey actual && row.Revision == revision && EqualityComparer<TKey>.Default.Equals(actual, key)
-                    ? row : null;
+                return HasKey(row, key) ? row : null;
             }, cancellationToken);
     }
 
@@ -520,6 +519,12 @@ public sealed class PagedRows<T, TKey> : CollectionView, IReadOnlyList<PagedRow<
     }
 
     object? IPagedRows.GetKey(object? row) => row is PagedRow<T> item && item.Revision == revision ? item.Key : null;
+
+    private bool HasKey(object? row, TKey key) =>
+        row is PagedRow<T> { Value: not null, Key: TKey actual } item && item.Revision == revision &&
+        EqualityComparer<TKey>.Default.Equals(actual, key);
+
+    bool IPagedRows.HasKey(object? row, object key) => key is TKey value && HasKey(row, value);
 
     int? IPagedRows.GetMissedIndex(object? row) =>
         row is PagedRow<T> { Value: null, Error: null, IsLoading: false } item && item.Revision == revision ? item.Index : null;

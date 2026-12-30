@@ -829,6 +829,236 @@ public sealed class NativeMatchFlowTests
         NativeFixture.AssertCompiles(comp73);
     }
 
+    [Fact]
+    public void Live_match_pools_branch_views_detaches_hidden_DataContext_and_clears_on_unloaded()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Match x:Name="PageHost" Value="{Bind CurrentPage}">
+                <wx:When Type="local:OrdersVm">
+                    <StackPanel>
+                        <local:CountingOrdersView />
+                        <TextBlock Text="{Bind OrderTitle}" />
+                    </StackPanel>
+                </wx:When>
+                <wx:When Type="local:SettingsVm">
+                    <StackPanel>
+                        <local:CountingSettingsView />
+                        <TextBlock Text="{Bind ThemeName}" />
+                    </StackPanel>
+                </wx:When>
+                <wx:Default>
+                    <StackPanel>
+                        <local:CountingDefaultView />
+                        <TextBlock Text="{Bind EmptyPrompt}" />
+                    </StackPanel>
+                </wx:Default>
+            </wx:Match>
+            """, dataType: "local:ShellVm", extraSource: HierarchySource + """
+                namespace NativePrepareFixture
+                {
+                    public sealed class CountingOrdersView : System.Windows.Controls.UserControl
+                    {
+                        public static int CreatedCount;
+                        public CountingOrdersView() { CreatedCount++; }
+                    }
+
+                    public sealed class CountingSettingsView : System.Windows.Controls.UserControl
+                    {
+                        public static int CreatedCount;
+                        public CountingSettingsView() { CreatedCount++; }
+                    }
+
+                    public sealed class CountingDefaultView : System.Windows.Controls.UserControl
+                    {
+                        public static int CreatedCount;
+                        public CountingDefaultView() { CreatedCount++; }
+                    }
+                }
+                """, implicitExtensions: true);
+        fixture.AssertSuccess(4);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var ordersViewType = asm.GetType("NativePrepareFixture.CountingOrdersView", true)!;
+            var settingsViewType = asm.GetType("NativePrepareFixture.CountingSettingsView", true)!;
+            var defaultViewType = asm.GetType("NativePrepareFixture.CountingDefaultView", true)!;
+
+            int OrdersCreated() => (int)ordersViewType.GetField("CreatedCount")!.GetValue(null)!;
+            int SettingsCreated() => (int)settingsViewType.GetField("CreatedCount")!.GetValue(null)!;
+            int DefaultCreated() => (int)defaultViewType.GetField("CreatedCount")!.GetValue(null)!;
+
+            dynamic vm = Create(asm, "NativePrepareFixture.ShellVm");
+            dynamic orders = Create(asm, "NativePrepareFixture.OrdersVm");
+            orders.OrderTitle = "Order #1";
+            dynamic settings = Create(asm, "NativePrepareFixture.SettingsVm");
+            settings.ThemeName = "Nord";
+            var host = (ContentControl)view.FindName("PageHost");
+
+            // Initial null -> Default realized once
+            view.DataContext = vm;
+            FlushDispatcher();
+            var defaultPanel = Assert.IsType<StackPanel>(host.Content);
+            var defaultText = Assert.IsType<TextBlock>(defaultPanel.Children[1]);
+            Assert.Equal("Select a page", defaultText.Text);
+            Assert.Same((object)vm, defaultPanel.DataContext);
+            Assert.Equal(1, DefaultCreated());
+            Assert.Equal(0, OrdersCreated());
+            Assert.Equal(0, SettingsCreated());
+
+            // Switch Default -> OrdersVm
+            vm.CurrentPage = orders;
+            FlushDispatcher();
+            var ordersPanel = Assert.IsType<StackPanel>(host.Content);
+            var ordersText = Assert.IsType<TextBlock>(ordersPanel.Children[1]);
+            Assert.Same((object)orders, ordersPanel.DataContext);
+            Assert.Equal("Order #1", ordersText.Text);
+            Assert.Null(defaultPanel.DataContext);
+            Assert.Equal(1, OrdersCreated());
+
+            // Switch OrdersVm -> SettingsVm: Orders branch detaches DataContext while hidden
+            vm.CurrentPage = settings;
+            FlushDispatcher();
+            var settingsPanel = Assert.IsType<StackPanel>(host.Content);
+            var settingsText = Assert.IsType<TextBlock>(settingsPanel.Children[1]);
+            Assert.Same((object)settings, settingsPanel.DataContext);
+            Assert.Equal("Nord", settingsText.Text);
+            Assert.Null(ordersPanel.DataContext);
+            Assert.Equal(1, SettingsCreated());
+
+            // Hidden OrdersVm mutations must not update the detached branch
+            orders.OrderTitle = "Order #2 (Updated While Hidden)";
+            FlushDispatcher();
+            Assert.NotEqual("Order #2 (Updated While Hidden)", ordersText.Text);
+
+            // Switch SettingsVm -> OrdersVm: reuses exact same realized FrameworkElement with zero extra LoadContent()
+            vm.CurrentPage = orders;
+            FlushDispatcher();
+            Assert.Same(ordersPanel, host.Content);
+            Assert.Same((object)orders, ordersPanel.DataContext);
+            Assert.Equal("Order #2 (Updated While Hidden)", ordersText.Text);
+            Assert.Null(settingsPanel.DataContext);
+            Assert.Equal(1, OrdersCreated());
+            Assert.Equal(1, SettingsCreated());
+
+            // Switch OrdersVm -> Default -> SettingsVm -> OrdersVm: all branches reused with zero extra allocations
+            vm.CurrentPage = null;
+            FlushDispatcher();
+            Assert.Same(defaultPanel, host.Content);
+            Assert.Same((object)vm, defaultPanel.DataContext);
+            Assert.Null(ordersPanel.DataContext);
+            Assert.Equal(1, DefaultCreated());
+
+            vm.CurrentPage = settings;
+            FlushDispatcher();
+            Assert.Same(settingsPanel, host.Content);
+            Assert.Same((object)settings, settingsPanel.DataContext);
+            Assert.Null(defaultPanel.DataContext);
+            Assert.Equal(1, SettingsCreated());
+
+            vm.CurrentPage = orders;
+            FlushDispatcher();
+            Assert.Same(ordersPanel, host.Content);
+            Assert.Same((object)orders, ordersPanel.DataContext);
+            Assert.Null(settingsPanel.DataContext);
+            Assert.Equal(1, OrdersCreated());
+
+            // DisconnectedSource on Match value detaches DataContext on all cached branches without pinning models
+            DependencyProperty? matchProp = null;
+            var localProps = host.GetLocalValueEnumerator();
+            while (localProps.MoveNext())
+                if (localProps.Current.Property.Name == "Match0") { matchProp = localProps.Current.Property; break; }
+            Assert.NotNull(matchProp);
+            var savedBinding = System.Windows.Data.BindingOperations.GetBindingBase(host, matchProp);
+            host.SetValue(matchProp, System.Windows.Data.BindingOperations.DisconnectedSource);
+            FlushDispatcher();
+            Assert.Null(host.Content);
+            Assert.Null(ordersPanel.DataContext);
+            Assert.Null(settingsPanel.DataContext);
+            Assert.Null(defaultPanel.DataContext);
+
+            // Reconnecting binding reuses the pooled view cleanly
+            System.Windows.Data.BindingOperations.SetBinding(host, matchProp, savedBinding!);
+            FlushDispatcher();
+            Assert.Same(ordersPanel, host.Content);
+            Assert.Same((object)orders, ordersPanel.DataContext);
+            Assert.Equal(1, OrdersCreated());
+
+            // Unloaded detaches active and cached DataContexts and releases pooled view references
+            host.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+            FlushDispatcher();
+            Assert.Null(host.Content);
+            Assert.Null(ordersPanel.DataContext);
+            Assert.Null(settingsPanel.DataContext);
+            Assert.Null(defaultPanel.DataContext);
+
+            // Re-loading after Unloaded rebuilds cleanly from template (proving pool references were cleared on Unloaded)
+            host.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            FlushDispatcher();
+            var reloadedOrdersPanel = Assert.IsType<StackPanel>(host.Content);
+            Assert.NotSame(ordersPanel, reloadedOrdersPanel);
+            Assert.Same((object)orders, reloadedOrdersPanel.DataContext);
+            Assert.Equal(2, OrdersCreated());
+        });
+    }
+
+    [Fact]
+    public void Live_match_skips_pooling_when_explicit_ContentTemplate_is_set()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Match x:Name="PageHost" Value="{Bind CurrentPage}">
+                <wx:When Type="local:OrdersVm">
+                    <StackPanel>
+                        <local:TemplateGuardOrdersView />
+                        <TextBlock Text="{Bind OrderTitle}" />
+                    </StackPanel>
+                </wx:When>
+                <wx:When Type="local:SettingsVm">
+                    <TextBlock Text="{Bind ThemeName}" />
+                </wx:When>
+            </wx:Match>
+            """, dataType: "local:ShellVm", extraSource: HierarchySource + """
+                namespace NativePrepareFixture
+                {
+                    public sealed class TemplateGuardOrdersView : System.Windows.Controls.UserControl
+                    {
+                        public static int CreatedCount;
+                        public TemplateGuardOrdersView() { CreatedCount++; }
+                    }
+                }
+                """, implicitExtensions: true);
+        fixture.AssertSuccess(3);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var ordersViewType = asm.GetType("NativePrepareFixture.TemplateGuardOrdersView", true)!;
+            int OrdersCreated() => (int)ordersViewType.GetField("CreatedCount")!.GetValue(null)!;
+
+            dynamic vm = Create(asm, "NativePrepareFixture.ShellVm");
+            dynamic orders = Create(asm, "NativePrepareFixture.OrdersVm");
+            dynamic settings = Create(asm, "NativePrepareFixture.SettingsVm");
+            var host = (ContentControl)view.FindName("PageHost");
+            host.ContentTemplate = new DataTemplate();
+
+            vm.CurrentPage = orders;
+            view.DataContext = vm;
+            FlushDispatcher();
+            var firstOrdersPanel = Assert.IsType<StackPanel>(host.Content);
+            Assert.Equal(1, OrdersCreated());
+
+            vm.CurrentPage = settings;
+            FlushDispatcher();
+            Assert.Null(firstOrdersPanel.DataContext);
+
+            vm.CurrentPage = orders;
+            FlushDispatcher();
+            var secondOrdersPanel = Assert.IsType<StackPanel>(host.Content);
+            Assert.NotSame(firstOrdersPanel, secondOrdersPanel);
+            Assert.Equal(2, OrdersCreated());
+        });
+    }
+
     private static dynamic Create(Assembly asm, string fullName) =>
         Activator.CreateInstance(asm.GetType(fullName, true)!)!;
 

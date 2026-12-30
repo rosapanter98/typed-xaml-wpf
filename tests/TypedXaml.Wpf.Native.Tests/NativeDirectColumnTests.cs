@@ -2049,7 +2049,7 @@ public sealed partial class DirectBindingTests
         var fixture = NativeTestSchema.Prepare($$"""
             <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
                 <Column Bind="Amount" Format="N2" />
-                <Column Bind="Count" />
+                <Column Bind="Count" Format="N0" />
                 <Column Bind="Rate" Format="F2" />
                 <Column Bind="Stamp" Format="yyyy-MM-dd" />
                 <Column Bind="Amount" Format="F65" />
@@ -2062,6 +2062,8 @@ public sealed partial class DirectBindingTests
             implicitProperties: true, implicitExtensions: true, directBindings: true);
 
         fixture.AssertSuccess(10);
+        Assert.Contains("private static readonly string[] formatCache", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("FormatEntry", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("FormatCached", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("stackalloc char[64]", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("new global::System.Windows.Controls", fixture.Result.GeneratedSource, StringComparison.Ordinal);
@@ -2096,17 +2098,17 @@ public sealed partial class DirectBindingTests
             var unsigned0 = Cell(row0, 8).Text;
 
             Assert.Equal("100.00", amount0);
-            Assert.Equal("12345", count0);
+            Assert.Equal("12,345", count0);
             Assert.Equal("3.50", rate0);
             Assert.Equal("2028-02-29", stamp0);
             Assert.Equal("424242", unsigned0);
+            Assert.Equal("424242", Cell(row1, 8).Text);
 
             // Different rows with equal formatted values share the exact same string reference (zero-alloc cache hit).
             Assert.True(ReferenceEquals(amount0, Cell(row1, 0).Text));
             Assert.True(ReferenceEquals(count0, Cell(row1, 1).Text));
             Assert.True(ReferenceEquals(rate0, Cell(row1, 2).Text));
             Assert.True(ReferenceEquals(stamp0, Cell(row1, 3).Text));
-            Assert.True(ReferenceEquals(unsigned0, Cell(row1, 8).Text));
 
             // Nullable temporal and numeric columns handle null -> non-null and reuse cached references.
             Assert.Equal("2028-02-29", Cell(row0, 6).Text);
@@ -2133,7 +2135,7 @@ public sealed partial class DirectBindingTests
             Assert.True(ReferenceEquals(amount0, Cell(row0, 0).Text));
 
             vm.Rows[0].Count = 67890;
-            Assert.Equal("67890", Cell(row0, 1).Text);
+            Assert.Equal("67,890", Cell(row0, 1).Text);
             vm.Rows[0].Count = 12345;
             Assert.True(ReferenceEquals(count0, Cell(row0, 1).Text));
 
@@ -2150,17 +2152,23 @@ public sealed partial class DirectBindingTests
             // Switching Language (en-US -> de-DE) formats with the new culture and never returns a stale en-US cached string.
             grid.Language = XmlLanguage.GetLanguage("de-DE");
             var amountDe0 = Cell(row0, 0).Text;
+            var countDe0 = Cell(row0, 1).Text;
             var rateDe0 = Cell(row0, 2).Text;
             Assert.Equal("100,00", amountDe0);
+            Assert.Equal("12.345", countDe0);
             Assert.Equal("3,50", rateDe0);
             Assert.False(ReferenceEquals(amount0, amountDe0));
+            Assert.False(ReferenceEquals(count0, countDe0));
             Assert.True(ReferenceEquals(amountDe0, Cell(row1, 0).Text));
+            Assert.True(ReferenceEquals(countDe0, Cell(row1, 1).Text));
             Assert.True(ReferenceEquals(rateDe0, Cell(row1, 2).Text));
+            Assert.True(ReferenceEquals(stamp0, Cell(row0, 3).Text));
             Assert.Equal("100," + new string('0', 65), Cell(row0, 4).Text);
 
             // Switching back to en-US returns en-US formatting again.
             grid.Language = XmlLanguage.GetLanguage("en-US");
             Assert.Equal("100.00", Cell(row0, 0).Text);
+            Assert.Equal("12,345", Cell(row0, 1).Text);
             Assert.Equal("3.50", Cell(row0, 2).Text);
         });
     }
@@ -2184,6 +2192,8 @@ public sealed partial class DirectBindingTests
         var modernFixture = NativeTestSchema.Prepare(gridXaml, dataType: "local:FormatCacheVm", extraSource: FormatCacheModel,
             implicitProperties: true, implicitExtensions: true, directBindings: true);
         modernFixture.AssertSuccess(8);
+        Assert.Contains("private static readonly string[] formatCache", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("FormatEntry", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("FormatCached", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("stackalloc char[64]", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("new global::System.Windows.Controls", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
@@ -2263,5 +2273,17 @@ public sealed partial class DirectBindingTests
         var stringOnlyFixture = PrepareDirectPathGrid("""<Column Bind="Name" />""", 1);
         Assert.DoesNotContain("FormatCached", stringOnlyFixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("formatCache", stringOnlyFixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        // 4. Plain unformatted integer columns (int, uint) do not emit FormatCached or formatCache.
+        var plainIntFixture = NativeTestSchema.Prepare("""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
+                <Column Bind="Count" />
+                <Column Bind="UnsignedCode" />
+            </DataGrid>
+            """, dataType: "local:FormatCacheVm", extraSource: FormatCacheModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        plainIntFixture.AssertSuccess(3);
+        Assert.DoesNotContain("FormatCached", plainIntFixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("formatCache", plainIntFixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 }

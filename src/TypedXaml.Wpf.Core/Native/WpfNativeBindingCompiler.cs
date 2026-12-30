@@ -465,9 +465,14 @@ public sealed class WpfNativeBindingCompiler
             directDataTriggers.ActiveBranches = activeBranches;
             directDataTriggers.ProfileTargets = profiling;
         }
+        var compiledTemplates = directPlanner is not null && !profiling && pathQuery is null &&
+            compilation.Language == LanguageNames.CSharp
+            ? new WpfNativeCompiledTemplates(capture.Document.Root)
+            : null;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, localization, owningViewBindings, declarativeTriggers, stateMatches,
-            boundScopeTypes, recordMarkupArgument, details, compactStyles, implicitProperties, directPlanner, flow, directDataTriggers, genericTypes);
+            boundScopeTypes, recordMarkupArgument, details, compactStyles, implicitProperties, directPlanner, flow, directDataTriggers, genericTypes,
+            compiledTemplates);
         visitor.Visit(document.RootObject, context);
         details?.Bind((template, scope, row) =>
         {
@@ -812,12 +817,24 @@ public sealed class WpfNativeBindingCompiler
             directDataTriggers.Apply(xml.Root, triggerPrefix, identity);
             directGenerated += directDataTriggers.Emit(document, identity, targetQueue);
         }
+        if (compiledTemplates is { HasEntries: true })
+        {
+            var templatePrefix = prefix;
+            var templateNs = string.IsNullOrEmpty(document.ClassNamespace)
+                ? "clr-namespace:"
+                : "clr-namespace:" + document.ClassNamespace;
+            if (xml.Root.GetNamespaceOfPrefix(templatePrefix) is null)
+                xml.Root.SetAttributeValue(XNamespace.Xmlns + templatePrefix, templateNs);
+            compiledTemplates.Apply(xml.Root, templatePrefix, identity);
+            directGenerated += compiledTemplates.Emit(document, identity);
+        }
 
         var explanations = ImmutableArray<WpfBindingExplanation>.Empty;
         if (DirectBindingsReport && directPlanner is not null)
         {
             var directColumnCount = nativeMarkup.DirectColumnCount;
-            var directCount = directPlanner.TotalEntryCount + (directDataTriggers?.TotalBindingCount ?? 0) + directColumnCount;
+            var directCount = directPlanner.TotalEntryCount + (directDataTriggers?.TotalBindingCount ?? 0) +
+                (compiledTemplates?.TotalBindingCount ?? 0) + directColumnCount;
             var fallbackCount = Math.Max(0, ordered.Length - directColumnCount);
             var totalCount = directCount + fallbackCount;
             if (totalCount > 0)
@@ -828,6 +845,9 @@ public sealed class WpfNativeBindingCompiler
                     (fallbackCount > 0 ? $" — {fallbackCount} fell back to stock WPF Binding." : "."),
                     input.FilePath, 1, 1, false));
                 explanations = WpfBindingExplanation.Describe(directPlanner, ordered, input.Text, flow, directDataTriggers, nativeMarkup);
+                if (compiledTemplates is { HasEntries: true })
+                    explanations = explanations.AddRange(compiledTemplates.DescribeExplanations(input.Text))
+                        .OrderBy(item => item.Span.Start).ToImmutableArray();
                 foreach (var explanation in explanations)
                 {
                     var start = explanation.Location.Start;
@@ -840,7 +860,8 @@ public sealed class WpfNativeBindingCompiler
         }
 
         if (adapters.Length == 0 && directPlanner is not { HasEntries: true } &&
-            directDataTriggers is not { HasEntries: true } && CompactPreviewLine is null)
+            directDataTriggers is not { HasEntries: true } &&
+            compiledTemplates is not { HasEntries: true } && CompactPreviewLine is null)
             RemoveUnusedLocalPrefix(implicitLocal);
 
         var generated = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
@@ -857,7 +878,7 @@ public sealed class WpfNativeBindingCompiler
         var requiresEventProof = !survivingEvents.IsEmpty ||
             eventReceivers.MayMapDirectHook(compilation.GetTypeByMetadataName(document.ClassFullName!));
         return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, preparedXaml,
-            generated, hint, ordered.Length + (directPlanner?.TotalEntryCount ?? 0) + (directDataTriggers?.TotalBindingCount ?? 0) + (CompactPreviewLine is null ? localization?.Count ?? 0 : 0), diagnostics.ToImmutable())
+            generated, hint, ordered.Length + (directPlanner?.TotalEntryCount ?? 0) + (directDataTriggers?.TotalBindingCount ?? 0) + (compiledTemplates?.TotalBindingCount ?? 0) + (CompactPreviewLine is null ? localization?.Count ?? 0 : 0), diagnostics.ToImmutable())
         {
             BindingExplanations = explanations,
             SourceMap = preparedSourceMap,
@@ -1233,7 +1254,7 @@ public sealed class WpfNativeBindingCompiler
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument,
         WpfNativeDetails? details, WpfNativeCompactStyles compactStyles, bool implicitProperties, WpfNativeDirectBindingPlanner? directPlanner = null,
         WpfNativeControlFlow? flow = null, WpfNativeDirectDataTriggers? directDataTriggers = null,
-        WpfNativeGenericTypes? genericTypes = null)
+        WpfNativeGenericTypes? genericTypes = null, WpfNativeCompiledTemplates? compiledTemplates = null)
     {
         internal void Visit(XamlObjectNode node, BindingContext inherited,
             WpfNativeStyleScope? setterScope = null, WpfNativeStyleScope? styleScope = null,
@@ -1794,6 +1815,9 @@ public sealed class WpfNativeBindingCompiler
                 parts?.Observe(node, scope.Type, context);
             var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, scope.Type, context)
                 ? gridViewRowType : null;
+            if (isDataTemplate && compiledTemplates is not null &&
+                compiledTemplates.TryCollect(node, scope.Type, context))
+                return;
             foreach (var child in node.ChildObjects)
             {
                 if (nativeMarkup.IsCompactColumn(child, childContext))

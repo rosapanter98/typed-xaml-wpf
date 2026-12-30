@@ -1994,4 +1994,274 @@ public sealed partial class DirectBindingTests
             """, dataType: "local:ExprOrderVm", extraSource: ExpressionColumnModel,
             implicitProperties: true, implicitExtensions: true, directBindings: true).AssertFailure("TX0215");
     }
+
+    private const string FormatCacheModel = """
+        using System;
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+        namespace NativePrepareFixture
+        {
+            public sealed class FormatCacheRow : INotifyPropertyChanged
+            {
+                private decimal amount;
+                private int count;
+                private double rate;
+                private DateTime stamp;
+                private DateTime? optionalStamp;
+                private decimal? optionalAmount;
+                public event PropertyChangedEventHandler? PropertyChanged;
+
+                public FormatCacheRow(decimal amount, int count, double rate, DateTime stamp, DateTime? optionalStamp, decimal? optionalAmount)
+                {
+                    this.amount = amount;
+                    this.count = count;
+                    this.rate = rate;
+                    this.stamp = stamp;
+                    this.optionalStamp = optionalStamp;
+                    this.optionalAmount = optionalAmount;
+                }
+
+                public decimal Amount { get => amount; set { amount = value; Raise(nameof(Amount)); } }
+                public int Count { get => count; set { count = value; Raise(nameof(Count)); } }
+                public double Rate { get => rate; set { rate = value; Raise(nameof(Rate)); } }
+                public DateTime Stamp { get => stamp; set { stamp = value; Raise(nameof(Stamp)); } }
+                public DateTime? OptionalStamp { get => optionalStamp; set { optionalStamp = value; Raise(nameof(OptionalStamp)); } }
+                public decimal? OptionalAmount { get => optionalAmount; set { optionalAmount = value; Raise(nameof(OptionalAmount)); } }
+                public uint UnsignedCode { get; set; } = 424242u;
+
+                private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
+            }
+            public sealed class FormatCacheVm
+            {
+                public ObservableCollection<FormatCacheRow> Rows { get; } =
+                [
+                    new FormatCacheRow(100m, 12345, 3.5, new DateTime(2028, 2, 29), new DateTime(2028, 2, 29), 100m),
+                    new FormatCacheRow(100m, 12345, 3.5, new DateTime(2028, 2, 29), null, null)
+                ];
+            }
+        }
+        """;
+
+    [Fact]
+    public void Direct_DataGrid_format_cache_reuses_strings_across_rows_alternating_updates_cultures_and_long_formats()
+    {
+        const string longDateFormat = "yyyy-MM-dd-yyyy-MM-dd-yyyy-MM-dd-yyyy-MM-dd-yyyy-MM-dd-yyyy-MM-dd-yyyy-MM-dd";
+        var fixture = NativeTestSchema.Prepare($$"""
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
+                <Column Bind="Amount" Format="N2" />
+                <Column Bind="Count" />
+                <Column Bind="Rate" Format="F2" />
+                <Column Bind="Stamp" Format="yyyy-MM-dd" />
+                <Column Bind="Amount" Format="F65" />
+                <Column Bind="Stamp" Format="{{longDateFormat}}" />
+                <Column Bind="OptionalStamp" Format="yyyy-MM-dd" />
+                <Column Bind="OptionalAmount" Format="N2" />
+                <Column Bind="UnsignedCode" />
+            </DataGrid>
+            """, dataType: "local:FormatCacheVm", extraSource: FormatCacheModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+
+        fixture.AssertSuccess(10);
+        Assert.Contains("FormatCached", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("stackalloc char[64]", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("new global::System.Windows.Controls", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.FormatCacheVm", true)!)!;
+            view.DataContext = vm;
+            var grid = (DataGrid)view.FindName("Grid");
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            using var host = new HwndSource(new HwndSourceParameters("DirectFormatCacheHost") { WindowStyle = 0, Width = 800, Height = 300 });
+            host.RootVisual = view;
+            dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+
+            var row0 = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var row1 = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(1);
+            Assert.NotNull(row0);
+            Assert.NotNull(row1);
+
+            TextBlock Cell(DataGridRow row, int index)
+            {
+                var tb = Assert.IsAssignableFrom<TextBlock>(grid.Columns[index].GetCellContent(row));
+                Assert.False(BindingOperations.IsDataBound(tb, TextBlock.TextProperty));
+                return tb;
+            }
+
+            var amount0 = Cell(row0, 0).Text;
+            var count0 = Cell(row0, 1).Text;
+            var rate0 = Cell(row0, 2).Text;
+            var stamp0 = Cell(row0, 3).Text;
+            var unsigned0 = Cell(row0, 8).Text;
+
+            Assert.Equal("100.00", amount0);
+            Assert.Equal("12345", count0);
+            Assert.Equal("3.50", rate0);
+            Assert.Equal("2028-02-29", stamp0);
+            Assert.Equal("424242", unsigned0);
+
+            // Different rows with equal formatted values share the exact same string reference (zero-alloc cache hit).
+            Assert.True(ReferenceEquals(amount0, Cell(row1, 0).Text));
+            Assert.True(ReferenceEquals(count0, Cell(row1, 1).Text));
+            Assert.True(ReferenceEquals(rate0, Cell(row1, 2).Text));
+            Assert.True(ReferenceEquals(stamp0, Cell(row1, 3).Text));
+            Assert.True(ReferenceEquals(unsigned0, Cell(row1, 8).Text));
+
+            // Nullable temporal and numeric columns handle null -> non-null and reuse cached references.
+            Assert.Equal("2028-02-29", Cell(row0, 6).Text);
+            Assert.Equal("", Cell(row1, 6).Text);
+            Assert.Equal("100.00", Cell(row0, 7).Text);
+            Assert.Equal("", Cell(row1, 7).Text);
+            vm.Rows[1].OptionalStamp = new DateTime(2028, 2, 29);
+            vm.Rows[1].OptionalAmount = 100m;
+            Assert.True(ReferenceEquals(Cell(row0, 6).Text, Cell(row1, 6).Text));
+            Assert.True(ReferenceEquals(Cell(row0, 7).Text, Cell(row1, 7).Text));
+
+            // Values longer than 64 chars gracefully fall back to ToString(format, culture) without throwing.
+            var expectedLongNumber = "100." + new string('0', 65);
+            var expectedLongDate = string.Join("-", Enumerable.Repeat("2028-02-29", 7));
+            Assert.True(expectedLongNumber.Length > 64);
+            Assert.True(expectedLongDate.Length > 64);
+            Assert.Equal(expectedLongNumber, Cell(row0, 4).Text);
+            Assert.Equal(expectedLongDate, Cell(row0, 5).Text);
+
+            // Alternating updates (100m -> 200m -> 100m, etc.) return the original cached string reference.
+            vm.Rows[0].Amount = 200m;
+            Assert.Equal("200.00", Cell(row0, 0).Text);
+            vm.Rows[0].Amount = 100m;
+            Assert.True(ReferenceEquals(amount0, Cell(row0, 0).Text));
+
+            vm.Rows[0].Count = 67890;
+            Assert.Equal("67890", Cell(row0, 1).Text);
+            vm.Rows[0].Count = 12345;
+            Assert.True(ReferenceEquals(count0, Cell(row0, 1).Text));
+
+            vm.Rows[0].Rate = 9.25;
+            Assert.Equal("9.25", Cell(row0, 2).Text);
+            vm.Rows[0].Rate = 3.5;
+            Assert.True(ReferenceEquals(rate0, Cell(row0, 2).Text));
+
+            vm.Rows[0].Stamp = new DateTime(2029, 3, 1);
+            Assert.Equal("2029-03-01", Cell(row0, 3).Text);
+            vm.Rows[0].Stamp = new DateTime(2028, 2, 29);
+            Assert.True(ReferenceEquals(stamp0, Cell(row0, 3).Text));
+
+            // Switching Language (en-US -> de-DE) formats with the new culture and never returns a stale en-US cached string.
+            grid.Language = XmlLanguage.GetLanguage("de-DE");
+            var amountDe0 = Cell(row0, 0).Text;
+            var rateDe0 = Cell(row0, 2).Text;
+            Assert.Equal("100,00", amountDe0);
+            Assert.Equal("3,50", rateDe0);
+            Assert.False(ReferenceEquals(amount0, amountDe0));
+            Assert.True(ReferenceEquals(amountDe0, Cell(row1, 0).Text));
+            Assert.True(ReferenceEquals(rateDe0, Cell(row1, 2).Text));
+            Assert.Equal("100," + new string('0', 65), Cell(row0, 4).Text);
+
+            // Switching back to en-US returns en-US formatting again.
+            grid.Language = XmlLanguage.GetLanguage("en-US");
+            Assert.Equal("100.00", Cell(row0, 0).Text);
+            Assert.Equal("3.50", Cell(row0, 2).Text);
+        });
+    }
+
+    [Fact]
+    public void Direct_DataGrid_format_cache_compiles_cleanly_on_csharp9_csharp73_and_net48_without_ISpanFormattable()
+    {
+        const string gridXaml = """
+            <DataGrid x:Name="Grid" ItemsSource="{Bind Rows}" CanUserAddRows="False" Language="en-US">
+                <Column Bind="Amount" Format="N2" />
+                <Column Bind="Count" />
+                <Column Bind="Rate" Format="F2" />
+                <Column Bind="Stamp" Format="yyyy-MM-dd" />
+                <Column Bind="OptionalStamp" Format="yyyy-MM-dd" />
+                <Column Bind="OptionalAmount" Format="N2" />
+                <Column Bind="UnsignedCode" />
+            </DataGrid>
+            """;
+
+        // 1. Modern .NET (ISpanFormattable present): FormatCache emitted and compiles cleanly under C# 9 and C# 7.3 with 0 warnings.
+        var modernFixture = NativeTestSchema.Prepare(gridXaml, dataType: "local:FormatCacheVm", extraSource: FormatCacheModel,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        modernFixture.AssertSuccess(8);
+        Assert.Contains("FormatCached", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("stackalloc char[64]", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("new global::System.Windows.Controls", modernFixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var modernRefs = modernFixture.Compilation.References.Append(modernFixture.Compilation.ToMetadataReference());
+        var parse9 = new CSharpParseOptions(LanguageVersion.CSharp9);
+        var tree9 = CSharpSyntaxTree.ParseText(modernFixture.Result.GeneratedSource, parse9);
+        var comp9 = CSharpCompilation.Create(
+            "DirectFormatCache9_" + Guid.NewGuid().ToString("N"),
+            [tree9],
+            modernRefs,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        NativeFixture.AssertCompiles(comp9);
+
+        var modernColumnDecl = tree9.GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.ValueText.StartsWith("__WXSG_DirectColumn_", StringComparison.Ordinal));
+        var modernColumnClass = "namespace NativePrepareFixture\n{\n" + modernColumnDecl.ToFullString() + "\n}\n";
+
+        var comp9Column = CSharpCompilation.Create(
+            "DirectFormatCacheCol9_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(modernColumnClass, parse9)],
+            modernRefs,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        NativeFixture.AssertCompiles(comp9Column);
+        Assert.DoesNotContain(comp9Column.GetDiagnostics(TestContext.Current.CancellationToken),
+            d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
+
+        var parse73 = new CSharpParseOptions(LanguageVersion.CSharp7_3);
+        var comp73Column = CSharpCompilation.Create(
+            "DirectFormatCacheCol73_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(modernColumnClass, parse73)],
+            modernRefs,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        NativeFixture.AssertCompiles(comp73Column);
+        Assert.DoesNotContain(comp73Column.GetDiagnostics(TestContext.Current.CancellationToken),
+            d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
+
+        // 2. net48 simulation (ISpanFormattable & MemoryMarshal unavailable from referenced assemblies):
+        // FormatCache is omitted and emitted code compiles cleanly under C# 7.3 with 0 warnings.
+        var net48Source = FormatCacheModel + """
+
+            namespace System
+            {
+                internal interface ISpanFormattable { }
+            }
+            namespace System.Runtime.InteropServices
+            {
+                internal static class MemoryMarshal { }
+            }
+            """;
+        var net48Fixture = NativeTestSchema.Prepare(gridXaml, dataType: "local:FormatCacheVm", extraSource: net48Source,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        net48Fixture.AssertSuccess(8);
+        Assert.DoesNotContain("FormatCached", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("FormatEntry", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("ISpanFormattable", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("stackalloc", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("new global::System.Windows.Controls", net48Fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var net48Refs = net48Fixture.Compilation.References.Append(net48Fixture.Compilation.ToMetadataReference());
+        var net48Tree = CSharpSyntaxTree.ParseText(net48Fixture.Result.GeneratedSource, parse9);
+        var net48ColumnDecl = net48Tree.GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.ValueText.StartsWith("__WXSG_DirectColumn_", StringComparison.Ordinal));
+        var net48ColumnClass = "namespace NativePrepareFixture\n{\n" + net48ColumnDecl.ToFullString() + "\n}\n";
+        var net48Comp73 = CSharpCompilation.Create(
+            "DirectFormatCacheNet48_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(net48ColumnClass, parse73)],
+            net48Refs,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        NativeFixture.AssertCompiles(net48Comp73);
+        Assert.DoesNotContain(net48Comp73.GetDiagnostics(TestContext.Current.CancellationToken),
+            d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
+
+        // 3. Non-numeric / non-temporal grids do not emit FormatCache at all.
+        var stringOnlyFixture = PrepareDirectPathGrid("""<Column Bind="Name" />""", 1);
+        Assert.DoesNotContain("FormatCached", stringOnlyFixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("formatCache", stringOnlyFixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
 }

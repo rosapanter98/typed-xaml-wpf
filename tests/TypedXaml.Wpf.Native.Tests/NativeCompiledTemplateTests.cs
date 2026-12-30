@@ -1,0 +1,541 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Threading;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using TypedXaml.Wpf.Core.Native;
+using Xunit;
+
+namespace TypedXaml.Wpf.Native.Tests;
+
+public sealed class NativeCompiledTemplateTests
+{
+    private const string ItemModelSource = """
+        using System;
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+        using System.Threading;
+
+        namespace NativePrepareFixture;
+
+        public enum ItemSeverity { Info, Warning, Critical }
+
+        public sealed class CardRow : INotifyPropertyChanged
+        {
+            private string title;
+            private int count;
+            private bool isActive;
+            private ItemSeverity severity;
+            private decimal amount;
+
+            public CardRow(string title, int count, bool isActive = true, ItemSeverity severity = ItemSeverity.Info, decimal amount = 0m)
+            {
+                this.title = title;
+                this.count = count;
+                this.isActive = isActive;
+                this.severity = severity;
+                this.amount = amount;
+            }
+
+            public event PropertyChangedEventHandler? PropertyChanged;
+
+            public int SubscriberCount => PropertyChanged?.GetInvocationList().Length ?? 0;
+
+            public string Title
+            {
+                get => Volatile.Read(ref title);
+                set { Volatile.Write(ref title, value); PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Title))); }
+            }
+
+            public int Count
+            {
+                get => Volatile.Read(ref count);
+                set { Volatile.Write(ref count, value); PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Count))); }
+            }
+
+            public bool IsActive
+            {
+                get => Volatile.Read(ref isActive);
+                set { Volatile.Write(ref isActive, value); PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsActive))); }
+            }
+
+            public ItemSeverity Severity
+            {
+                get => (ItemSeverity)Volatile.Read(ref System.Runtime.CompilerServices.Unsafe.As<ItemSeverity, int>(ref severity));
+                set
+                {
+                    Volatile.Write(ref System.Runtime.CompilerServices.Unsafe.As<ItemSeverity, int>(ref severity), (int)value);
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Severity)));
+                }
+            }
+
+            public decimal Amount
+            {
+                get => amount;
+                set { amount = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Amount))); }
+            }
+        }
+
+        public sealed class CardListVm : INotifyPropertyChanged
+        {
+            public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            public ObservableCollection<CardRow> Items { get; } =
+            [
+                new CardRow("Alpha", 42, isActive: true, severity: ItemSeverity.Warning, amount: 12.5m),
+                new CardRow("Beta", 7, isActive: false, severity: ItemSeverity.Critical, amount: 99.25m)
+            ];
+        }
+        """;
+
+    private const string CardTemplateBody = """
+        <ItemsControl x:Name="List" ItemsSource="{Bind Items}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="{x:Type local:CardRow}">
+                    <Border Background="#FF1E1E1E" CornerRadius="4" Padding="8,4">
+                        <Grid>
+                            <StackPanel>
+                                <TextBlock Text="{Bind Title}" Foreground="White" FontWeight="Bold" />
+                                <TextBlock Text="{Bind Count}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        """;
+
+    [Fact]
+    public void Compiled_DataTemplate_bypasses_BAML_hoists_frozen_resources_updates_live_and_handles_recycling_and_unload()
+    {
+        var fixture = NativeTestSchema.Prepare(CardTemplateBody, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: true);
+        fixture.AssertSuccess(3);
+
+        // PreparedXaml replaces the entire DataTemplate body with the generated Decorator host.
+        Assert.Contains("__WXSG_Template_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.Contains("Slot=\"0\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "Border"));
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "Grid"));
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "StackPanel"));
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "TextBlock"));
+        Assert.DoesNotContain("<Binding", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("__TxDirectTemplate_", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+
+        // Generated C# hoists frozen brush, corner radius, thickness, font weight, and uses private control wrappers.
+        Assert.Contains("CreateFrozenBrush(0xFF, 0x1E, 0x1E, 0x1E)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("brush.Freeze();", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("global::System.Windows.Media.Brushes.White", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("new global::System.Windows.CornerRadius(4d)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("new global::System.Windows.Thickness(8d, 4d, 8d, 4d)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("global::System.Windows.FontWeights.Bold", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        // DirectBindingsReport reports [compiled-template] explanations.
+        var compiledExplanations = fixture.Result.BindingExplanations.Where(e => e.ReasonCode == "compiled-template").ToArray();
+        Assert.Equal(2, compiledExplanations.Length);
+        Assert.All(compiledExplanations, e => Assert.Contains("[compiled-template]", e.Message, StringComparison.Ordinal));
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.CardListVm", true)!)!;
+            view.DataContext = vm;
+
+            using var host = new HwndSource(new HwndSourceParameters("CompiledTemplateHost")
+            {
+                WindowStyle = 0,
+                Width = 400,
+                Height = 260
+            });
+            host.RootVisual = view;
+            void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Pump();
+
+            var list = (ItemsControl)view.FindName("List");
+            var row0Container = list.ItemContainerGenerator.ContainerFromIndex(0);
+            var row1Container = list.ItemContainerGenerator.ContainerFromIndex(1);
+            Assert.NotNull(row0Container);
+            Assert.NotNull(row1Container);
+
+            var border0 = FindVisualChild<Border>(row0Container!);
+            var border1 = FindVisualChild<Border>(row1Container!);
+            Assert.NotNull(border0);
+            Assert.NotNull(border1);
+
+            // Hoisted & frozen SolidColorBrush singletons shared across realized rows.
+            var bg0 = Assert.IsType<SolidColorBrush>(border0!.Background);
+            var bg1 = Assert.IsType<SolidColorBrush>(border1!.Background);
+            Assert.True(bg0.IsFrozen);
+            Assert.Same(bg0, bg1);
+            Assert.Equal(Color.FromArgb(0xFF, 0x1E, 0x1E, 0x1E), bg0.Color);
+            Assert.Equal(new CornerRadius(4), border0.CornerRadius);
+            Assert.Equal(new Thickness(8, 4, 8, 4), border0.Padding);
+
+            var texts0 = FindVisualChildren<TextBlock>(border0);
+            var texts1 = FindVisualChildren<TextBlock>(border1);
+            Assert.Equal(2, texts0.Count);
+            Assert.Equal(2, texts1.Count);
+
+            var title0 = texts0[0];
+            var count0 = texts0[1];
+            var title1 = texts1[0];
+            var count1 = texts1[1];
+
+            // Zero BindingExpression on compiled template TextBlocks.
+            Assert.Null(BindingOperations.GetBindingExpression(title0, TextBlock.TextProperty));
+            Assert.Null(BindingOperations.GetBindingExpression(count0, TextBlock.TextProperty));
+
+            // Hoisted foreground brush is frozen and shared; FontWeight is Bold.
+            var fg0 = Assert.IsType<SolidColorBrush>(title0.Foreground);
+            var fg1 = Assert.IsType<SolidColorBrush>(title1.Foreground);
+            Assert.True(fg0.IsFrozen);
+            Assert.Same(fg0, fg1);
+            Assert.Equal(Colors.White, fg0.Color);
+            Assert.Equal(FontWeights.Bold, title0.FontWeight);
+
+            // Initial rendered text.
+            Assert.Equal("Alpha", title0.Text);
+            Assert.Equal("42", count0.Text);
+            Assert.Equal("Beta", title1.Text);
+            Assert.Equal("7", count1.Text);
+            Assert.Equal(1, (int)vm.Items[0].SubscriberCount);
+            Assert.Equal(1, (int)vm.Items[1].SubscriberCount);
+
+            // Live UI-thread update.
+            vm.Items[0].Title = "Alpha-UI";
+            vm.Items[0].Count = 100;
+            Assert.Equal("Alpha-UI", title0.Text);
+            Assert.Equal("100", count0.Text);
+
+            // Live worker-thread burst coalescing.
+            Task.Run(() =>
+            {
+                for (var i = 0; i < 64; i++)
+                {
+                    vm.Items[0].Title = "Worker-" + i;
+                    vm.Items[0].Count = 200 + i;
+                }
+            }).GetAwaiter().GetResult();
+            Pump();
+            Assert.Equal("Worker-63", title0.Text);
+            Assert.Equal("263", count0.Text);
+
+            // Unloaded detaches subscriptions; Loaded re-attaches and picks up missed edits.
+            host.RootVisual = null;
+            Pump();
+            Assert.Equal(0, (int)vm.Items[0].SubscriberCount);
+            Assert.Equal(0, (int)vm.Items[1].SubscriberCount);
+
+            vm.Items[0].Title = "While-Unloaded";
+            vm.Items[0].Count = 555;
+
+            host.RootVisual = view;
+            Pump();
+            Assert.Equal(1, (int)vm.Items[0].SubscriberCount);
+            Assert.Equal("While-Unloaded", title0.Text);
+            Assert.Equal("555", count0.Text);
+
+            // DisconnectedSource recycling on a standalone ContentPresenter.
+            var template = list.ItemTemplate;
+            var presenter = new ContentPresenter { Content = vm.Items[0], ContentTemplate = template };
+            presenter.ApplyTemplate();
+            var recycledTexts = FindVisualChildren<TextBlock>(presenter);
+            Assert.Equal(2, recycledTexts.Count);
+            Assert.Equal("While-Unloaded", recycledTexts[0].Text);
+            Assert.Equal("555", recycledTexts[1].Text);
+            Assert.Equal(2, (int)vm.Items[0].SubscriberCount);
+
+            // Transition to DisconnectedSource detaches immediately.
+            presenter.DataContext = BindingOperations.DisconnectedSource;
+            Assert.Equal(1, (int)vm.Items[0].SubscriberCount);
+
+            // Stale worker update while disconnected must not revive or overwrite recycled row.
+            Task.Run(() => { vm.Items[0].Title = "Stale-Edit"; }).GetAwaiter().GetResult();
+            presenter.DataContext = vm.Items[1];
+            Pump();
+            Assert.Equal("Beta", recycledTexts[0].Text);
+            Assert.Equal("7", recycledTexts[1].Text);
+            Assert.Equal(2, (int)vm.Items[1].SubscriberCount);
+
+            presenter.DataContext = BindingOperations.DisconnectedSource;
+            Assert.Equal(1, (int)vm.Items[1].SubscriberCount);
+
+            host.RootVisual = null;
+            Pump();
+            Assert.Equal(0, (int)vm.Items[0].SubscriberCount);
+            Assert.Equal(0, (int)vm.Items[1].SubscriberCount);
+        });
+    }
+
+    [Fact]
+    public void Compiled_templates_support_multiple_slots_grid_tracks_dockpanel_enums_and_language_changes()
+    {
+        const string body = """
+            <StackPanel>
+                <ItemsControl x:Name="PrimaryList" ItemsSource="{Bind Items}" Language="en-US">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="#222" BorderBrush="#444" BorderThickness="1" Margin="4" CornerRadius="2,4,6,8">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="2*" />
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="120" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="{Bind Title}" FontStyle="Italic" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Bind Amount}" TextAlignment="Right" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Text="{Bind Severity}" Opacity="0.8" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <ItemsControl x:Name="SecondaryList" ItemsSource="{Bind Items}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type local:CardRow}">
+                            <DockPanel Background="AliceBlue" LastChildFill="True">
+                                <TextBlock DockPanel.Dock="Left" Text="Active:" Margin="0,0,6,0" FontWeight="SemiBold" />
+                                <TextBlock Text="{Bind IsActive, Mode=OneTime}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+            """;
+
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(6);
+
+        Assert.Contains("Slot=\"0\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.Contains("Slot=\"1\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "Border"));
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "DockPanel"));
+        Assert.False(HasElement(fixture.Result.PreparedXaml, "TextBlock"));
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.CardListVm", true)!)!;
+            view.DataContext = vm;
+
+            using var host = new HwndSource(new HwndSourceParameters("MultiSlotHost") { WindowStyle = 0, Width = 500, Height = 300 });
+            host.RootVisual = view;
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+            var primary = (ItemsControl)view.FindName("PrimaryList");
+            var secondary = (ItemsControl)view.FindName("SecondaryList");
+
+            var p0 = primary.ItemContainerGenerator.ContainerFromIndex(0);
+            Assert.NotNull(p0);
+            var grid = FindVisualChild<Grid>(p0!);
+            Assert.NotNull(grid);
+            Assert.Equal(2, grid!.RowDefinitions.Count);
+            Assert.True(grid.RowDefinitions[0].Height.IsAuto);
+            Assert.Equal(new GridLength(2, GridUnitType.Star), grid.RowDefinitions[1].Height);
+            Assert.Equal(2, grid.ColumnDefinitions.Count);
+            Assert.Equal(new GridLength(120, GridUnitType.Pixel), grid.ColumnDefinitions[0].Width);
+            Assert.Equal(new GridLength(1, GridUnitType.Star), grid.ColumnDefinitions[1].Width);
+
+            var pTexts = FindVisualChildren<TextBlock>(grid);
+            Assert.Equal(3, pTexts.Count);
+            Assert.Equal("Alpha", pTexts[0].Text);
+            Assert.Equal(FontStyles.Italic, pTexts[0].FontStyle);
+            Assert.Equal("12.5", pTexts[1].Text);
+            Assert.Equal("Warning", pTexts[2].Text);
+
+            // Language change updates culture-sensitive numeric binding live.
+            primary.Language = XmlLanguage.GetLanguage("de-DE");
+            Assert.Equal("12,5", pTexts[1].Text);
+
+            // Secondary slot (DockPanel + OneTime bool binding).
+            var s0 = secondary.ItemContainerGenerator.ContainerFromIndex(0);
+            Assert.NotNull(s0);
+            var dock = FindVisualChild<DockPanel>(s0!);
+            Assert.NotNull(dock);
+            var sTexts = FindVisualChildren<TextBlock>(dock!);
+            Assert.Equal(2, sTexts.Count);
+            Assert.Equal("Active:", sTexts[0].Text);
+            Assert.Equal("True", sTexts[1].Text);
+
+            // Mode=OneTime does not react to later property changes.
+            vm.Items[0].IsActive = false;
+            Assert.Equal("True", sTexts[1].Text);
+        });
+    }
+
+    [Fact]
+    public void Ineligible_and_disabled_templates_fall_back_cleanly_to_stock_WPF()
+    {
+        // 1. DirectBindings = false -> stock WPF
+        var disabled = NativeTestSchema.Prepare(CardTemplateBody, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: false);
+        disabled.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Template_", disabled.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(disabled.Result.PreparedXaml, "Border"));
+        Assert.True(HasElement(disabled.Result.PreparedXaml, "TextBlock"));
+
+        // 2. IsDesignerPreview (CompactPreviewLine on <Grid Rows="*"> at line 2) -> stock WPF
+        var previewSource = NativeTestSchema.Prepare("<Grid Rows=\"*\">\n" + CardTemplateBody + "\n</Grid>",
+            dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: false);
+        var previewCompiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: true, implicitExtensions: true)
+        {
+            DirectBindings = true,
+            CompactPreviewLine = 2
+        };
+        var previewResult = previewCompiler.Prepare(previewSource.Input, previewSource.Compilation, previewSource.Options, TestContext.Current.CancellationToken);
+        Assert.True(previewResult.Success, string.Join(Environment.NewLine, previewResult.Diagnostics));
+        Assert.Equal(0, previewResult.BindingCount);
+        Assert.Empty(previewResult.GeneratedSource);
+        Assert.DoesNotContain("__WXSG_Template_", previewResult.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(previewResult.PreparedXaml, "Border"));
+
+        // 3. x:Name inside DataTemplate -> falls back so external FindName cannot break
+        var namedBody = CardTemplateBody.Replace("<TextBlock Text=\"{Bind Title}\"", "<TextBlock x:Name=\"TitleBlock\" Text=\"{Bind Title}\"");
+        var named = NativeTestSchema.Prepare(namedBody, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        named.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Template_", named.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(named.Result.PreparedXaml, "Border"));
+
+        // 4. {DynamicResource} inside DataTemplate -> falls back cleanly
+        var dynamicBody = CardTemplateBody.Replace("Background=\"#FF1E1E1E\"", "Background=\"{DynamicResource CardBg}\"");
+        var dynamicRes = NativeTestSchema.Prepare(dynamicBody, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        dynamicRes.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Template_", dynamicRes.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.True(HasElement(dynamicRes.Result.PreparedXaml, "Border"));
+
+        // 5. Missing property typo inside otherwise-eligible template still produces TX0215 error
+        var typoBody = CardTemplateBody.Replace("{Bind Title}", "{Bind DoesNotExist}");
+        var typo = NativeTestSchema.Prepare(typoBody, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        typo.AssertFailure("TX0215");
+    }
+
+    [Fact]
+    public void Emitted_compiled_template_compiles_cleanly_under_csharp9_and_csharp73()
+    {
+        var fixture = NativeTestSchema.Prepare(CardTemplateBody, dataType: "local:CardListVm", extraSource: ItemModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(3);
+        Assert.Contains("__WXSG_Template_", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+
+        // Compile full generated output under C# 9.
+        var parse9 = new CSharpParseOptions(LanguageVersion.CSharp9);
+        var tree9 = CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, parse9);
+        NativeFixture.AssertCompiles(CSharpCompilation.Create(
+            "CompiledTemplate9_" + Guid.NewGuid().ToString("N"),
+            [tree9],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)));
+
+        // Compile the emitted __WXSG_Template_* class independently under C# 7.3 (net48) with zero warnings.
+        var templateDecl = tree9.GetRoot().DescendantNodes()
+            .OfType<ClassDeclarationSyntax>()
+            .Single(c => c.Identifier.ValueText.StartsWith("__WXSG_Template_", StringComparison.Ordinal));
+        var templateClass = "namespace NativePrepareFixture\n{\n" + templateDecl.ToFullString() + "\n}\n";
+        var parse73 = new CSharpParseOptions(LanguageVersion.CSharp7_3);
+        var comp73 = CSharpCompilation.Create(
+            "CompiledTemplate73_" + Guid.NewGuid().ToString("N"),
+            [CSharpSyntaxTree.ParseText(templateClass, parse73)],
+            fixture.Compilation.References.Append(fixture.Compilation.ToMetadataReference()),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, generalDiagnosticOption: ReportDiagnostic.Error));
+        NativeFixture.AssertCompiles(comp73);
+    }
+
+    private static bool HasElement(string xaml, string localName) =>
+        XElement.Parse(xaml).Descendants(XName.Get(localName, NativeTestSchema.Presentation)).Any();
+
+    private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T typed) return typed;
+            var nested = FindVisualChild<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private static List<T> FindVisualChildren<T>(DependencyObject parent) where T : DependencyObject
+    {
+        var results = new List<T>();
+        Collect(parent, results);
+        return results;
+
+        static void Collect(DependencyObject current, List<T> list)
+        {
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(current); i++)
+            {
+                var child = VisualTreeHelper.GetChild(current, i);
+                if (child is T typed) list.Add(typed);
+                Collect(child, list);
+            }
+        }
+    }
+
+    private static (Assembly Assembly, UserControl View) LoadLiveView(NativeFixture fixture)
+    {
+        var compilation = fixture.Compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, cancellationToken: TestContext.Current.CancellationToken));
+        using var pe = new MemoryStream();
+        var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+        pe.Position = 0;
+        var asm = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromStream(pe);
+        var asmName = asm.GetName().Name!;
+        var xaml = Regex.Replace(fixture.Result.PreparedXaml, "\\s+x:Class=\"[^\"]+\"", string.Empty);
+        xaml = xaml.Replace("clr-namespace:NativePrepareFixture\"", $"clr-namespace:NativePrepareFixture;assembly={asmName}\"");
+        using var sr = new StringReader(xaml);
+        using var xr = System.Xml.XmlReader.Create(sr);
+        var schema = XamlReader.GetWpfSchemaContext();
+        using var xamlReader = new System.Xaml.XamlXmlReader(xr, schema, new System.Xaml.XamlXmlReaderSettings { LocalAssembly = asm });
+        return (asm, (UserControl)XamlReader.Load(xamlReader));
+    }
+
+    private static void RunOnSta(Action action)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                if (!dispatcher.HasShutdownStarted)
+                    dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+}

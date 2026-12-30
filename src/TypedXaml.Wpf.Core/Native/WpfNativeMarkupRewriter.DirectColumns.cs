@@ -53,6 +53,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         bool CultureSensitive,
         bool UseEnumName,
         string? CachedNumberType,
+        bool UseFormatCache,
         ColumnExpression? Expression = null)
     {
         internal bool IsExpression => Expression is not null;
@@ -61,6 +62,8 @@ internal sealed partial class WpfNativeMarkupRewriter
     private XName? directColumnOwner;
     private Dictionary<XElement, DirectColumn>? directColumns;
     private bool? supportsNumberCache;
+    private bool? supportsSpanFormat;
+    private INamedTypeSymbol? spanFormattableType;
 
     internal int DirectColumnCount => directColumns?.Count ?? 0;
 
@@ -132,6 +135,66 @@ internal sealed partial class WpfNativeMarkupRewriter
                 method.Parameters[1].Type.SpecialType == SpecialType.System_Int32);
     }
 
+    private static bool IsReadOnlySpanType(ITypeSymbol type) =>
+        type is INamedTypeSymbol
+        {
+            OriginalDefinition:
+            {
+                ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true },
+                Name: "ReadOnlySpan"
+            }
+        };
+
+    private static bool CanFormatSpan(Compilation compilation)
+    {
+        if (compilation.SyntaxTrees.FirstOrDefault()?.Options is CSharpParseOptions { LanguageVersion: < LanguageVersion.CSharp7_2 })
+            return false;
+
+        // ISpanFormattable and string(ReadOnlySpan<char>) exist on modern .NET
+        // only. Check the consumer's references, not the compiler host.
+        var spanFormattable = compilation.GetTypeByMetadataName("System.ISpanFormattable");
+        if (spanFormattable is null || SymbolEqualityComparer.Default.Equals(spanFormattable.ContainingAssembly, compilation.Assembly))
+            return false;
+
+        var memoryExtensions = compilation.GetTypeByMetadataName("System.MemoryExtensions");
+        if (memoryExtensions is null || SymbolEqualityComparer.Default.Equals(memoryExtensions.ContainingAssembly, compilation.Assembly))
+            return false;
+
+        var hasAsSpan = memoryExtensions.GetMembers("AsSpan").OfType<IMethodSymbol>().Any(method =>
+            method.IsStatic && method.DeclaredAccessibility == Accessibility.Public && method.Arity == 0 &&
+            method.Parameters.Length == 1 && method.Parameters[0].Type.SpecialType == SpecialType.System_String);
+        if (!hasAsSpan)
+            return false;
+
+        var hasSequenceEqual = memoryExtensions.GetMembers("SequenceEqual").OfType<IMethodSymbol>().Any(method =>
+            method.IsStatic && method.DeclaredAccessibility == Accessibility.Public && method.Arity == 1 &&
+            method.Parameters.Length == 2 &&
+            IsReadOnlySpanType(method.Parameters[0].Type) &&
+            IsReadOnlySpanType(method.Parameters[1].Type));
+        if (!hasSequenceEqual)
+            return false;
+
+        var stringType = compilation.GetSpecialType(SpecialType.System_String);
+        return stringType.InstanceConstructors.Any(ctor =>
+            ctor.DeclaredAccessibility == Accessibility.Public && ctor.Parameters.Length == 1 &&
+            ctor.Parameters[0].Type is INamedTypeSymbol spanType &&
+            IsReadOnlySpanType(spanType) &&
+            spanType.TypeArguments.Length == 1 &&
+            spanType.TypeArguments[0].SpecialType == SpecialType.System_Char);
+    }
+
+    private bool SupportsSpanFormat(Compilation compilation, ITypeSymbol unwrapped)
+    {
+        if (!(supportsSpanFormat ??= CanFormatSpan(compilation)))
+            return false;
+        spanFormattableType ??= compilation.GetTypeByMetadataName("System.ISpanFormattable");
+        return spanFormattableType is not null &&
+            (unwrapped.AllInterfaces.Contains(spanFormattableType, SymbolEqualityComparer.Default) ||
+             unwrapped.AllInterfaces.Any(i =>
+                 i.Name == "ISpanFormattable" &&
+                 i.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true }));
+    }
+
     private bool TryPrepareDirectColumn(XElement element, XamlPropertyAssignment bind, INamedTypeSymbol rowType, string path, ITypeSymbol type,
         string? format, BindingContext context)
     {
@@ -176,6 +239,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         var cacheNumber = unwrapped.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double &&
             (format is not null || unwrapped.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single) &&
             (supportsNumberCache ??= CanCompareNumberBits(context.Compilation));
+        var useFormatCache = IsDirectColumnFormattable(unwrapped) && SupportsSpanFormat(context.Compilation, unwrapped);
         DirectColumnOwner(context);
         directColumns ??= new();
         directColumns.Add(element, new DirectColumn(
@@ -189,7 +253,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             format,
             cultureSensitive,
             unwrapped.TypeKind == TypeKind.Enum && CanReadEnumName(unwrapped),
-            cacheNumber ? unwrapped.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : null));
+            cacheNumber ? unwrapped.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : null,
+            useFormatCache));
         return true;
     }
 
@@ -397,6 +462,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         var cacheNumber = unwrapped.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double &&
             (format is not null || unwrapped.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single) &&
             (supportsNumberCache ??= CanCompareNumberBits(context.Compilation));
+        var useFormatCache = IsDirectColumnFormattable(unwrapped) && SupportsSpanFormat(context.Compilation, unwrapped);
 
         DirectColumnOwner(context);
         directColumns ??= new();
@@ -412,6 +478,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             cultureSensitive,
             unwrapped.TypeKind == TypeKind.Enum && CanReadEnumName(unwrapped),
             cacheNumber ? unwrapped.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : null,
+            useFormatCache,
             plan));
         return true;
     }
@@ -556,14 +623,28 @@ internal sealed partial class WpfNativeMarkupRewriter
         var notifyMethod = profiling ? "Notify" : "Refresh";
         var hasExpressions = ordered.Any(c => c.IsExpression);
         var hasExpressionOwners = ordered.Any(c => c.Expression is { OwnerCount: > 0 });
+        var numberUsesSpanFormat = ordered.Any(c => c.CachedNumberType is not null) &&
+            ordered.Where(c => c.CachedNumberType is not null).All(c => c.UseFormatCache);
+        var formatCacheSlots = new int[ordered.Length];
+        var formatCacheCount = 0;
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            var col = ordered[i];
+            formatCacheSlots[i] = col.UseFormatCache && (col.CachedNumberType is null || numberUsesSpanFormat || col.IsExpression)
+                ? formatCacheCount++
+                : -1;
+        }
+        var hasFormatCache = formatCacheCount > 0;
         var readCases = new StringBuilder();
         var matchCases = new StringBuilder();
         var depthCases = new StringBuilder();
         var cultureCases = new StringBuilder();
         var numberCases = new StringBuilder();
         var expressionSlotCases = new StringBuilder();
-        foreach (var col in ordered)
+        for (var colIndex = 0; colIndex < ordered.Length; colIndex++)
         {
+            var col = ordered[colIndex];
+            var cacheSlot = formatCacheSlots[colIndex];
             var slot = col.Slot.ToString(CultureInfo.InvariantCulture);
             var depth = col.Expression?.OwnerCount ?? col.Steps.Length - 1;
             if (depth > 0)
@@ -572,8 +653,13 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (col.CultureSensitive)
                 cultureCases.Append("                    case ").Append(slot).AppendLine(": return true;");
             if (col.CachedNumberType is { } number)
+            {
                 numberCases.Append("            case ").Append(slot).Append(": return new NumberCell<")
-                    .Append(number).AppendLine(">(slot, oneTime);");
+                    .Append(number).Append(">(slot, oneTime");
+                if (numberUsesSpanFormat)
+                    numberCases.Append(", ").Append(cacheSlot.ToString(CultureInfo.InvariantCulture));
+                numberCases.AppendLine(");");
+            }
             if (col.IsExpression)
                 expressionSlotCases.Append("                    case ").Append(slot).AppendLine(": return true;");
 
@@ -614,7 +700,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
             }
             matchCases.AppendLine("                        break;");
-            EmitDirectColumnFormat(readCases, col);
+            EmitDirectColumnFormat(readCases, col, cacheSlot);
             readCases.AppendLine("                    }");
         }
 
@@ -1036,7 +1122,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
             {{WpfPropertyLinkEmitter.Emit("    ", "CellText")}}
 
-            {{(numberCases.Length == 0 ? "" : EmitNumberCell(numberCases))}}
+            {{(numberCases.Length == 0 ? "" : EmitNumberCell(numberCases, numberUsesSpanFormat))}}{{(hasFormatCache ? EmitFormatCache(formatCacheCount) : "")}}
                 private {{(numberCases.Length == 0 ? "sealed " : "")}}class CellText : global::System.Windows.Controls.TextBlock
                 {
                     private readonly int slot;
@@ -1401,7 +1487,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
     }
 
-    private static string EmitNumberCell(StringBuilder cases) => $$"""
+    private static string EmitNumberCell(StringBuilder cases, bool useSpanFormat) => $$"""
             private static CellText CreateCell(int slot, bool oneTime)
             {
                 switch (slot)
@@ -1412,21 +1498,21 @@ internal sealed partial class WpfNativeMarkupRewriter
 
             // One value per realized numeric cell. Always read the getter and
             // check the current Text, even when formatting can be skipped.
-            private sealed class NumberCell<T> : CellText where T : struct, global::System.IFormattable
+            private sealed class NumberCell<T> : CellText where T : struct, {{(useSpanFormat ? "global::System.ISpanFormattable" : "global::System.IFormattable")}}
             {
-                private T last;
+                {{(useSpanFormat ? "private readonly int cacheSlot;\n        " : "")}}private T last;
                 private string display;
                 private global::System.Globalization.CultureInfo previous;
 
-                internal NumberCell(int slot, bool oneTime) : base(slot, oneTime) { }
+                internal NumberCell(int slot, bool oneTime{{(useSpanFormat ? ", int cacheSlot" : "")}}) : base(slot, oneTime){{(useSpanFormat ? " { this.cacheSlot = cacheSlot; }" : " { }")}}
 
                 internal string Format(T value, string format, global::System.Globalization.CultureInfo culture)
                 {
                     // Numeric equality loses decimal scale and the sign of zero.
                     if (display != null && global::System.MemoryExtensions.SequenceEqual<byte>(Bits(ref last), Bits(ref value)) &&
-                        global::System.Object.ReferenceEquals(culture, previous) && culture.IsReadOnly)
+                        global::System.Object.ReferenceEquals(culture, previous) && culture != null && culture.IsReadOnly)
                         return display;
-                    var text = value.ToString(format, culture);
+                    var text = {{(useSpanFormat ? "FormatCached(cacheSlot, value, format, culture)" : "value.ToString(format, culture)")}};
                     last = value;
                     previous = culture;
                     return display = text;
@@ -1439,7 +1525,58 @@ internal sealed partial class WpfNativeMarkupRewriter
 
         """;
 
-    private static void EmitDirectColumnFormat(StringBuilder sb, DirectColumn col)
+    private static string EmitFormatCache(int cacheSlotCount) => $$"""
+            private sealed class FormatEntry
+            {
+                internal readonly int Slot;
+                internal readonly global::System.Globalization.CultureInfo Culture;
+                internal readonly string Text;
+
+                internal FormatEntry(int slot, global::System.Globalization.CultureInfo culture, string text)
+                {
+                    Slot = slot;
+                    Culture = culture;
+                    Text = text;
+                }
+            }
+
+            private static readonly FormatEntry[] formatCache = new FormatEntry[{{(cacheSlotCount * 64).ToString(CultureInfo.InvariantCulture)}}];
+
+            private static string FormatCached<T>(int cacheSlot, T value, string format, global::System.Globalization.CultureInfo culture)
+                where T : global::System.ISpanFormattable
+            {
+                if (culture == null || !culture.IsReadOnly)
+                    return value.ToString(format, culture) ?? string.Empty;
+                global::System.Span<char> buffer = stackalloc char[64];
+                if (!value.TryFormat(buffer, out int written, global::System.MemoryExtensions.AsSpan(format), culture))
+                    return value.ToString(format, culture) ?? string.Empty;
+                if (written == 0)
+                    return string.Empty;
+                global::System.ReadOnlySpan<char> formatted = buffer.Slice(0, written);
+                uint hash;
+                unchecked
+                {
+                    hash = 2166136261u;
+                    for (var i = 0; i < written; i++)
+                        hash = (hash ^ formatted[i]) * 16777619u;
+                    hash ^= (uint)global::System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(culture);
+                    hash ^= hash >> 16;
+                    hash ^= hash >> 8;
+                }
+                var index = (cacheSlot << 6) | (int)(hash & 63u);
+                var entry = global::System.Threading.Volatile.Read(ref formatCache[index]);
+                if (entry != null && entry.Slot == cacheSlot &&
+                    global::System.Object.ReferenceEquals(entry.Culture, culture) &&
+                    global::System.MemoryExtensions.SequenceEqual<char>(global::System.MemoryExtensions.AsSpan(entry.Text), formatted))
+                    return entry.Text;
+                var text = new string(formatted);
+                global::System.Threading.Volatile.Write(ref formatCache[index], new FormatEntry(cacheSlot, culture, text));
+                return text;
+            }
+
+        """;
+
+    private static void EmitDirectColumnFormat(StringBuilder sb, DirectColumn col, int formatCacheSlot)
     {
         var isNullable = col.PropertyType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
         var unwrapped = WpfExpressionPaths.UnwrapNullable(col.PropertyType);
@@ -1450,9 +1587,12 @@ internal sealed partial class WpfNativeMarkupRewriter
             var fmtArg = col.Format is null ? "null" : CodeGenUtilities.EscapeStringLiteral(col.Format);
             if (col.IsExpression)
             {
+                var fallback = formatCacheSlot >= 0
+                    ? "FormatCached(" + formatCacheSlot.ToString(CultureInfo.InvariantCulture) + ", " + val + ", " + fmtArg + ", culture)"
+                    : val + ".ToString(" + fmtArg + ", culture)";
                 sb.Append("                        return cell != null ? ((NumberCell<").Append(number).Append(">)cell).Format(")
                     .Append(val).Append(", ").Append(fmtArg).Append(", culture) : ")
-                    .Append(val).Append(".ToString(").Append(fmtArg).AppendLine(", culture);");
+                    .Append(fallback).AppendLine(";");
             }
             else
             {
@@ -1460,6 +1600,16 @@ internal sealed partial class WpfNativeMarkupRewriter
                     .Append(val).Append(", ").Append(fmtArg)
                     .AppendLine(", culture);");
             }
+            return;
+        }
+        if (formatCacheSlot >= 0)
+        {
+            if (isNullable) sb.AppendLine("                        if (!v.HasValue) return string.Empty;");
+            var fmtArg = col.Format is null ? "null" : CodeGenUtilities.EscapeStringLiteral(col.Format);
+            var cultureArg = col.CultureSensitive ? "culture" : "global::System.Globalization.CultureInfo.InvariantCulture";
+            sb.Append("                        return FormatCached(")
+                .Append(formatCacheSlot.ToString(CultureInfo.InvariantCulture)).Append(", ")
+                .Append(val).Append(", ").Append(fmtArg).Append(", ").Append(cultureArg).AppendLine(");");
             return;
         }
         if (col.Format is not null)

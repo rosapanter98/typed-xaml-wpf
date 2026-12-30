@@ -76,8 +76,10 @@ jobs:
           }
 
           $requireFloor = $env:REQUIRE_VISUAL_STUDIO_FLOOR -ceq 'true'
-          $profileNavigation = $env:VISUAL_STUDIO -eq '2026' -and
+          $profileNavigation = $env:VISUAL_STUDIO -eq '2026' -and $env:VERIFY_RELEASE_ACTIONS -ceq 'true' -and
               [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.9.0' -and [version]$vsix.VsixVersion -ge [version]'3.9'
+          $controlNavigation = $profileNavigation -and
+              [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.10.0' -and [version]$vsix.VsixVersion -ge [version]'3.10'
           if ($requireFloor) {
               if ($env:VISUAL_STUDIO -cne '2022' -or $env:FIXTURE_SDK_VERSION -cne '8.0.100') {
                   throw 'The minimum IDE check requires Visual Studio 2022 and SDK 8.0.100.'
@@ -119,6 +121,7 @@ jobs:
               $result.CompletionPassed -ne $true -or $result.MemberCompletionPassed -ne $true -or
               ($parameters.IncludeNavigation -and $result.NavigationPassed -ne $true) -or
               ($profileNavigation -and $result.ProfileNavigationPassed -ne $true) -or
+              ($controlNavigation -and ($result.ControlNavigationPassed -ne $true -or $result.ControlWatchPassed -ne $true)) -or
               ($parameters.IncludeTypeViewPreview -and $result.TypeViewPreviewPassed -ne $true) -or
               ($parameters.IncludeTypeViewPreview -and $parameters.IncludeNavigation -and $result.TypeViewApplyPassed -ne $true) -or
               ($parameters.IncludeEditor38 -and ($result.EnumCasesPassed -ne $true -or $result.ModelPickerPassed -ne $true)) -or

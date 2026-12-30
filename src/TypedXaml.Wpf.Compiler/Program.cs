@@ -703,7 +703,7 @@ internal static class Program
             {
                 var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
                 LinePositionSpan? range = null;
-                if ((error || diagnostic.Id is "TX0241" or "TX0246") && result.DiagnosticSpans.TryGetValue(diagnostic, out var span))
+                if ((error || diagnostic.Id is "TX0241" or "TX0246" or "TX0247") && result.DiagnosticSpans.TryGetValue(diagnostic, out var span))
                 {
                     authoredText ??= SourceText.From(input.Input.Text);
                     range = authoredText.Lines.GetLinePositionSpan(span);
@@ -814,8 +814,10 @@ internal static class Program
                 entry.SetAttributeValue("InputHash", page.SnapshotHash.Length == 0 ? replayHashes[page.Path] : page.SnapshotHash);
                 entry.SetAttributeValue("BindingSupport", result.BindingSupport);
             }
-            if (result.GeneratedSource.Length == 0) continue;
+            // A static named control can use the shared Debug inspector even
+            // when the page has no binding sites or per-page generated code.
             bindingSupport |= result.BindingSupport;
+            if (result.GeneratedSource.Length == 0) continue;
             var sourcePath = Confined(outputRoot, Path.Combine("bindings", Relative(result.HintName)));
             if (!files.TryAdd(sourcePath, result.GeneratedSource)) throw new InvalidDataException("Duplicate binding source output: " + result.HintName);
             output.Add(new XElement("Source", new XAttribute("Path", sourcePath),
@@ -925,9 +927,12 @@ internal static class Program
             : worker.Parse(paths, path => sourceItems[path].OpenInput(), path => sourceItems[path].SnapshotHash,
                 manifest.Arguments.Encoding, manifest.Arguments.ChecksumAlgorithm, manifest.Arguments.ParseOptions, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var references = manifest.References.Select(item => MetadataReference.CreateFromFile(item.Path,
+        static MetadataReferenceProperties Properties(ManifestItem item) =>
             MetadataReferenceProperties.Assembly.WithAliases(item.Get("Aliases").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToImmutableArray())
-                .WithEmbedInteropTypes(ParseBoolean(item.Get("EmbedInteropTypes"), "EmbedInteropTypes")))).ToImmutableArray();
+                .WithEmbedInteropTypes(ParseBoolean(item.Get("EmbedInteropTypes"), "EmbedInteropTypes"));
+        var references = worker is null
+            ? manifest.References.Select(item => MetadataReference.CreateFromFile(item.Path, Properties(item))).ToImmutableArray()
+            : worker.References.Read(manifest.References, item => (item.Path, Properties(item)), cancellationToken);
         return (trees, references);
     }
 

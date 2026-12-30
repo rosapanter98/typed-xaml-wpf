@@ -33,8 +33,16 @@ internal static partial class Program
         if (args.Length is < 2 or > 4 || !int.TryParse(args[0], out var repetitions) || repetitions < 1)
             throw new ArgumentException("Pass a positive repetition count and a new result JSON path.");
 
+#if CONDITIONAL_EXPRESSIONS
+        if (args is [_, _, "conditional-expressions" or "stock-expressions"])
+            return ConditionalExpressionProbe.Run(repetitions, args[1], args[2] == "stock-expressions");
+#endif
         if (args.Length >= 3 && (!int.TryParse(args[2], out RowCount) || RowCount < 1000))
             throw new ArgumentException("The benchmark requires at least 1,000 rows.");
+#if SUMMARIES
+        if (args is [_, _, _, "summaries"])
+            return MeasureSummaries(repetitions, args[1]);
+#endif
         var initialFocus = Keyboard.FocusedElement;
         var stock = Initialize("Stock", new StockGrid());
         var typed = Initialize("Typed", new TypedGrid());

@@ -30,6 +30,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
     private readonly List<TemplateGroup> orderedTemplateGroups = new();
     private readonly Dictionary<(int Line, int Column), Reason> fallbackReasons = new();
     private readonly bool allowTwoWay;
+    private readonly bool mayRedirectConditionalContext;
     private Reason? rejection;
     private int syntheticCounter;
 
@@ -77,10 +78,14 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         bool ReadLength = false,
         bool ExpressionUsesCulture = false,
         bool ExpressionFollowsLanguage = false,
-        bool BoolToVisibility = false)
+        bool BoolToVisibility = false,
+        WpfDirectExpressionBranches? Branches = null)
     {
         internal bool IsExpression => ExpressionCode is not null;
+        internal bool IsConditionalGuard { get; init; }
+        internal bool PreservesInputs { get; init; }
         internal string? ProfileSite { get; set; }
+        internal string? ProfilePredicate { get; init; }
     }
 
     internal sealed class TemplateGroup(XElement rootElement, INamedTypeSymbol rowType)
@@ -90,6 +95,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         internal List<DirectEntry> Entries { get; } = new();
     }
 
+    internal bool ActiveBranches { get; set; }
+    internal bool ProfileBranches { get; init; }
     internal bool HasEntries => rootEntries.Count > 0 || orderedTemplateGroups.Count > 0;
     internal WpfNativeDirectDataTriggers? DataTriggers { get; }
     internal int TotalEntryCount => rootEntries.Count + orderedTemplateGroups.Sum(g => g.Entries.Count);
@@ -126,6 +133,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         HashSet<XElement>? dataContexts = null;
         foreach (var element in root.DescendantsAndSelf())
         {
+            if (!mayRedirectConditionalContext && element.Name.LocalName is "Setter" or "Style" or "ResourceDictionary")
+                mayRedirectConditionalContext = MayRedirectConditionalContext(element);
             if (collectDataTriggers && element.Name.LocalName is "DataTrigger" or "MultiDataTrigger" &&
                 element.Name.Namespace == Presentation)
                 hasTriggers = true;
@@ -204,9 +213,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         if (element.Parent is null)
             return false;
 
-        var dataTemplateRoot = FindEnclosingDataTemplateRoot(element);
-        if ((dataTemplateRoot is null && inOtherDeferredScope) || !SharesBinderSource(element, dataTemplateRoot, sourceType))
-            return Reject("source-scope", "The element has its own DataContext, or it is inside a deferred scope.");
+        if (!TryBinderRoot(element, sourceType, context.SnapshotSource, assignment.PropertyName,
+                inOtherDeferredScope, out var dataTemplateRoot)) return false;
 
         if (!TryParseDirectBind(assignment.Value, context, out var rawPath, out var mode, out var updateTrigger,
                 out var debounceMs, out var stringFormat, out var targetNull, out var fallback, out var validateNotifyErrors, out var namedSource))
@@ -279,6 +287,16 @@ internal sealed partial class WpfNativeDirectBindingPlanner
                 ? "TwoWay" : "OneWay";
         }
 
+        if (context.SnapshotSource)
+        {
+            if (effectiveMode == "TwoWay")
+                return Reject("binding-mode", "Snapshot edits use WPF.");
+            if (mode is null && context.NativeBindingDefaults.Mode is null &&
+                WpfNativeSnapshotScope.IsSnapshotRead(rawPath, context))
+                effectiveMode = "OneTime";
+            if (effectiveMode != "OneTime" && !WpfCompiledBinding.IsReadSource(sourceType, true, false))
+                return Reject("source-scope", "A live snapshot read requires a notifying source.");
+        }
         if (effectiveMode is not ("OneWay" or "OneTime" or "TwoWay"))
             return Reject("binding-mode", "Mode=" + effectiveMode + " uses WPF.");
         if (effectiveMode == "TwoWay" && !allowTwoWay)
@@ -410,6 +428,9 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             BoolToVisibility: boolToVisibility);
 
         if (!RegisterEntry(entry, dataTemplateRoot, sourceType)) return false;
+        if (!entry.OneTime && context.Notifications is { } notifications)
+            for (var i = 0; i < steps.Length; i++)
+                notifications.Observe(assignment, steps[i].Property, i == 0 ? sourceType : steps[i - 1].PropertyType);
         // Direct paths bypass BindAttribute. Preserve editor references on the same traversal.
         if (context.NativePathQuery?.RecordPathProperty is { } record)
             for (var i = 0; i < steps.Length; i++)
@@ -461,9 +482,8 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         if (element.Parent is null)
             return false;
 
-        var dataTemplateRoot = FindEnclosingDataTemplateRoot(element);
-        if ((dataTemplateRoot is null && inOtherDeferredScope) || !SharesBinderSource(element, dataTemplateRoot, sourceType))
-            return Reject("source-scope", "The element has its own DataContext, or it is inside a deferred scope.");
+        if (!TryBinderRoot(element, sourceType, context.SnapshotSource, assignment.PropertyName,
+                inOtherDeferredScope, out var dataTemplateRoot)) return false;
 
         var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
         if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
@@ -472,20 +492,61 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             (SelectionProperties.Any(name => FindPropertyAttribute(element, name) is not null) || RequiresWpfItemsSource(element, targetOwner, context)))
             return Reject("list-expression", "A list expression with a selection, search or filter uses WPF.");
 
-        if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context, out var expression) ||
+        if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context, ActiveBranches, ProfileBranches, out var expression) ||
             expression.ResultType is not { } resultType || resultType.IsRefLikeType || resultType.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
             return Reject("multi-binding", expression.FallbackReason ?? "WPF evaluates this expression against the target property type.");
         if (!CanNameElement(element, dataTemplateRoot, context))
             return Reject("namescope", "The element is inside a control with its own XAML namescope and has no x:Name.");
 
+        return RegisterExpression(assignment, context, targetOwner, targetProp.Name, targetProp.Type,
+            element, attribute, dataTemplateRoot, sourceType, expression);
+    }
+
+    // An implicit style on an ancestor need not appear on the target or
+    // anywhere in its ancestry. Let WPF follow that context at the host.
+    private static bool MayRedirectConditionalContext(XElement element)
+    {
+        if (element.Name.LocalName == "ResourceDictionary") return element.Attribute("Source") is not null;
+        if (element.Name.LocalName == "Style")
+            return element.Attribute("BasedOn") is not null || element.Elements().Any(e => e.Name.LocalName == "Style.BasedOn");
+        var property = element.Elements().FirstOrDefault(e => e.Name.LocalName == "Setter.Property");
+        var name = (element.Attribute("Property")?.Value ?? property?.Value)?.Trim();
+        return property?.HasElements == true || string.IsNullOrEmpty(name) ||
+            name![0] == '{' || AfterDot(name) == "DataContext";
+    }
+
+    // Only eager ContentControl hosts in the view namescope can use the view
+    // session. The style still owns the Template and Visibility setters.
+    internal bool TryConditionalGuard(XAttribute directive, INamedTypeSymbol host, XamlPropertyAssignment assignment,
+        string code, BindingContext context)
+    {
+        if (!ActiveBranches || mayRedirectConditionalContext || !context.CompiledBindingsAllowed || context.SnapshotSource ||
+            context.NativePathQuery is { SupportsEditor310: false } || context.DataType is not { } sourceType ||
+            directive.Parent is not { Parent: not null } element || !SharesBinderSource(element, null, sourceType) ||
+            !CanNameElement(element, null, context)) return false;
+        foreach (var ancestor in element.AncestorsAndSelf().TakeWhile(a => a.Parent is not null))
+            if (ancestor.Name.Namespace != Presentation || ancestor.Name.LocalName is "ContentPresenter" or "ControlTemplate" or "DataTemplate" ||
+                ancestor.Attributes().Any(a => !a.IsNamespaceDeclaration && AfterDot(a.Name.LocalName) is "DataContext" or "Style") ||
+                ancestor.Elements().Any(e => e.Name.LocalName.EndsWith(".Style", StringComparison.Ordinal))) return false;
+        var boolean = context.Compilation.GetSpecialType(SpecialType.System_Boolean);
+        if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, boolean, context.WithoutElementNames(),
+                ActiveBranches, ProfileBranches, out var expression, code) || expression.Branches is null) return false;
+        return RegisterExpression(assignment, context, host, assignment.PropertyName, boolean, element, directive,
+            null, sourceType, expression, conditionalGuard: true);
+    }
+
+    private bool RegisterExpression(XamlPropertyAssignment assignment, BindingContext context, INamedTypeSymbol targetOwner,
+        string targetName, ITypeSymbol targetType, XElement element, XAttribute attribute, XElement? dataTemplateRoot,
+        INamedTypeSymbol sourceType, WpfExpressionBinding.DirectExpressionCapture expression, bool conditionalGuard = false)
+    {
         var elementName = EnsureElementName(element);
         var entry = new DirectEntry(
             element,
             attribute,
             elementName,
             targetOwner,
-            targetProp.Name,
-            targetProp.Type,
+            targetName,
+            targetType,
             sourceType,
             ImmutableArray<DirectStep>.Empty,
             OneTime: false,
@@ -495,15 +556,35 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             TargetNullValue: null,
             FallbackValue: null,
             ExpressionCode: expression.ExpressionCode,
-            ExpressionResultType: resultType,
+            ExpressionResultType: expression.ResultType,
             ExpressionObservedProperties: expression.ObservedRootProperties,
             ExpressionUsesCulture: expression.UsesCulture,
-            ExpressionFollowsLanguage: expression.FollowsLanguage);
+            ExpressionFollowsLanguage: expression.FollowsLanguage,
+            Branches: expression.Branches)
+        {
+            ProfilePredicate = expression.ProfilePredicate,
+            IsConditionalGuard = conditionalGuard,
+            PreservesInputs = expression.PreservedBranches is not null
+        };
 
-        return RegisterEntry(entry, dataTemplateRoot, sourceType);
+        if (!RegisterEntry(entry, dataTemplateRoot, sourceType)) return false;
+        if (expression.NotificationPaths is { } paths)
+            context.Notifications?.ObserveExpression(assignment, sourceType, paths, expression.PreservedBranches);
+        return true;
     }
 
-    // A session listens to one DataContext on the view or template root.
+    private bool TryBinderRoot(XElement element, INamedTypeSymbol sourceType, bool snapshot, string property,
+        bool deferred, out XElement? root)
+    {
+        root = snapshot ? WpfNativeSnapshotScope.DirectRoot(element) : FindEnclosingDataTemplateRoot(element);
+        if (snapshot && (root is null || deferred || property == "DataContext"))
+            return Reject("source-scope", "The snapshot requires a stock panel in the view's namescope.");
+        if (root is null && deferred || !SharesBinderSource(element, root, sourceType))
+            return Reject("source-scope", "The element has its own DataContext, or it is inside a deferred scope.");
+        return true;
+    }
+
+    // A session listens to one DataContext on the view, snapshot panel or template root.
     // Child contexts can change independently, even when the CLR type is identical.
     private bool SharesBinderSource(XElement element, XElement? templateRoot, INamedTypeSymbol sourceType)
     {
@@ -611,6 +692,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         {
             foreach (var entry in rootEntries)
             {
+                if (entry.IsConditionalGuard) continue; // Already expanded into a style Trigger.
                 if (entry.Attribute.Parent is not null) entry.Attribute.Remove();
                 else if (entry.Element.Attribute(entry.TargetPropertyName) is { } rewritten) rewritten.Remove();
             }

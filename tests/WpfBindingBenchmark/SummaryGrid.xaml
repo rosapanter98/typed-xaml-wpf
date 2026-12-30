@@ -1,0 +1,19 @@
+<DataGrid x:Class="WpfBindingBenchmark.SummaryGrid"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:local="clr-namespace:WpfBindingBenchmark"
+          xmlns:tx="urn:typed-xaml"
+          tx:DataGrid.RowType="local:SummaryRow" ItemsSource="{Binding Rows}"
+          Language="en-US" AutoGenerateColumns="False" CanUserAddRows="False"
+          EnableRowVirtualization="True" EnableColumnVirtualization="False" ColumnWidth="86">
+    <DataGrid.Columns>
+        <tx:Column Header="Quantity" Bind="Quantity" Editable="True" Summary="Sum" />
+        <tx:Column Header="Cost" Bind="Cost" Editable="True" Summary="Sum" />
+        <tx:Column Header="Packed" Bind="Packed" Editable="True" Summary="Sum" />
+        <tx:Column Header="Weight" Bind="Weight" Editable="True" Summary="Sum" />
+        <tx:Column Header="On hand" Bind="OnHand" Editable="True" Summary="Sum" />
+        <tx:Column Header="Reserved" Bind="Reserved" Editable="True" Summary="Sum" />
+        <tx:Column Header="Returns" Bind="Returns" Editable="True" Summary="Sum" />
+        <tx:Column Header="Tax" Bind="Tax" Editable="True" Summary="Sum" />
+    </DataGrid.Columns>
+</DataGrid>

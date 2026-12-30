@@ -39,5 +39,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\src\TypedXaml.Wpf.Build.Tasks\NativeInputFile.cs" Link="NativeInputFile.cs" />
+    <Compile Include="..\..\src\TypedXaml.Wpf.Tool\VerifyHost.cs" Link="VerifyHost.cs" />
+    <Compile Include="..\..\src\TypedXaml.Wpf.Tool\VerifyResults.cs" Link="VerifyResults.cs" />
   </ItemGroup>
 </Project>

@@ -167,7 +167,10 @@
     </TypedXaml.Wpf.Build.Tasks.WxsgRestoreNativeAdditionalFiles>
     <PropertyGroup>
       <!-- The temporary Csc compiles the same model and generated helpers as the parent. -->
+      <_TypedXamlRestoredParent>true</_TypedXamlRestoredParent>
       <DefineConstants Condition="'$(_WxsgNativeParentDefines)' != ''">$(_WxsgNativeParentDefines)</DefineConstants>
+      <_TypedXamlVerifyingParent>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_WxsgNativeParentDefines)', '(^|[;,\s])TYPEDXAML_WPF_VERIFY($|[;,\s])'))</_TypedXamlVerifyingParent>
+      <StartupObject Condition="'$(_TypedXamlVerifyingParent)' == 'true' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe')">TypedXaml.Wpf.Diagnostics.BindingScenarioHost</StartupObject>
       <LangVersion Condition="'$(_WxsgNativeParentLangVersion)' != ''">$(_WxsgNativeParentLangVersion)</LangVersion>
       <!-- The final Csc still checks and emits every implementation. If the host
            locks DefineConstants the child simply compiles the full binder. -->
@@ -176,6 +179,67 @@
     <ItemGroup>
       <AdditionalFiles Remove="@(AdditionalFiles)" />
       <AdditionalFiles Include="@(_WxsgNativeTemporaryAdditional)" />
+    </ItemGroup>
+    <!-- WPF recreates the temporary project from evaluated items and generated
+         files. Include the host when the *parent* opted in during its build. -->
+    <ItemGroup Condition="'$(_TypedXamlVerifyingParent)' == 'true'">
+      <Compile Remove="$(MSBuildThisFileDirectory)TypedXaml.Wpf.Verification.cs" />
+      <Compile Include="$(MSBuildThisFileDirectory)TypedXaml.Wpf.Verification.cs" Visible="false" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Modern WPF reads type metadata from its throwaway project. Compile all
+       normal inputs and peer generators, but leave method bodies and PDBs to
+       the parent's Csc. /refonly drops internal members unless the assembly has
+       a friend. Name the temporary assembly itself so WPF can still resolve
+       internal properties. Qualify the friend with the ECMA key because the
+       compiler can also receive signing instructions from source or a response
+       file. This attribute is never added to the application assembly. -->
+  <Target Name="_TypedXamlMarkupMetadata" BeforeTargets="CoreCompile"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlMarkupReferenceAssembly)' != 'false' and
+                     '$(_TypedXamlRestoredParent)' == 'true' and '$(_TargetAssemblyProjectName)' != '' and
+                     '$(WpfXsgCSharpMode)' == 'true' and $(MSBuildProjectName.EndsWith('_wpftmp')) and
+                     '$(MSBuildRuntimeType)' == 'Core' and '$(TargetFrameworkIdentifier)' == '.NETCoreApp' and
+                     '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and
+                     '$(GenerateTemporaryTargetAssemblyDebuggingInformation)' != 'true' and
+                     '$(SignAssembly)' != 'true' and '$(PublicSign)' != 'true' and '$(DelaySign)' != 'true' and
+                     '$(AssemblyOriginatorKeyFile)' == '' and '$(KeyOriginatorFile)' == '' and '$(KeyContainerName)' == '' and
+                     '$(ProduceOnlyReferenceAssembly)' == '' and '$(IntermediateOutputPath)' != '' and
+                     $([System.Text.RegularExpressions.Regex]::IsMatch('$(AssemblyName)', '^[A-Za-z0-9_.-]+$'))">
+    <PropertyGroup>
+      <ProduceOnlyReferenceAssembly>true</ProduceOnlyReferenceAssembly>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(ProduceOnlyReferenceAssembly)' == 'true'">
+      <!-- Keep the inherited debug switches. Csc validates Source Link and
+           embedded sources even though /refonly doesn't write a PDB. -->
+      <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(ProduceOnlyReferenceAssembly)' == 'true'">
+      <IntermediateRefAssembly Remove="@(IntermediateRefAssembly)" />
+      <_TypedXamlMarkupAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+        <_Parameter1>$(AssemblyName), PublicKey=00000000000000000400000000000000</_Parameter1>
+      </_TypedXamlMarkupAttribute>
+    </ItemGroup>
+    <!-- One intermediate per assembly, even across failed compiler invocations.
+         Like the SDK AssemblyInfo input it belongs to the normal Clean list. -->
+    <WriteCodeFragment Language="C#" AssemblyAttributes="@(_TypedXamlMarkupAttribute)"
+                       OutputFile="$(IntermediateOutputPath)$(AssemblyName).TypedXaml.Markup.g.cs"
+                       Condition="'$(ProduceOnlyReferenceAssembly)' == 'true'">
+      <Output TaskParameter="OutputFile" ItemName="Compile" />
+      <Output TaskParameter="OutputFile" ItemName="FileWrites" />
+    </WriteCodeFragment>
+  </Target>
+
+  <!-- WPF does not merge FileWrites from the temporary project. The parent
+       collects them on success and on Build failure, including a failed
+       temporary Csc that never finishes GenerateTemporaryTargetAssembly. -->
+  <Target Name="_TypedXamlTrackMarkupMetadata" BeforeTargets="_CleanGetCurrentAndPriorFileWrites"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(_TargetAssemblyProjectName)' == '' and
+                     '$(IntermediateOutputPath)' != '' and '$(DesignTimeBuild)' != 'true' and
+                     $([System.Text.RegularExpressions.Regex]::IsMatch('$(AssemblyName)', '^[A-Za-z0-9_.-]+$')) and
+                     Exists('$(IntermediateOutputPath)$(AssemblyName).TypedXaml.Markup.g.cs')">
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)$(AssemblyName).TypedXaml.Markup.g.cs" />
     </ItemGroup>
   </Target>
 
@@ -191,6 +255,8 @@
   <Target Name="_TypedXamlResolveCompilerSettings"
           BeforeTargets="PrepareForBuild;GenerateMSBuildEditorConfigFileShouldRun;_WxsgSelectNativeDesignTimeXaml;_WxsgPrepareNativeXamlCSharp;_WxsgMapNativeCSharp"
           Condition="'$(TypedXamlEnabled)' == 'true'">
+    <Error Code="TX0304" Condition="'$(_TargetAssemblyProjectName)' == '' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_VERIFY($|[;,\s])'))"
+           Text="Remove TYPEDXAML_WPF_VERIFY from DefineConstants. It is reserved for dotnet typed-xaml verify." />
     <ItemGroup>
       <_TypedXamlRenamedSetting Include="TypedXamlNativeTimeoutSeconds" Condition="'$(TypedXamlNativeTimeoutSeconds)' != ''"
                                 Replacement="TypedXamlCompilerTimeoutSeconds" OriginalValue="$(TypedXamlNativeTimeoutSeconds)" NewValue="$(TypedXamlCompilerTimeoutSeconds)" />
@@ -226,6 +292,24 @@
                               $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])DEBUG($|[;,\s])'))">
       <DefineConstants>$(DefineConstants);TYPEDXAML_WPF_BINDING_PROFILER</DefineConstants>
     </PropertyGroup>
+    <!-- The CLI asks for a separate entry point on exactly one executable.
+         Project references and WPF temporary projects keep their own settings. -->
+    <PropertyGroup Condition="'$(TypedXamlVerificationProject)' == '$(MSBuildProjectFullPath)' and '$(_TargetAssemblyProjectName)' == '' and
+                              '$(DesignTimeBuild)' != 'true' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe') and
+                              '$(Configuration)' == 'Debug' and '$(TypedXamlBindingProfiler)' == 'true' and
+                              $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_BINDING_PROFILER($|[;,\s])'))">
+      <_TypedXamlVerificationMode Condition="'$(TypedXamlDirectBindings)' == 'true'">Direct</_TypedXamlVerificationMode>
+      <_TypedXamlVerificationMode Condition="'$(TypedXamlDirectBindings)' == 'false'">Wpf</_TypedXamlVerificationMode>
+      <StartupObject>TypedXaml.Wpf.Diagnostics.BindingScenarioHost</StartupObject>
+      <DefineConstants>$(DefineConstants);TYPEDXAML_WPF_VERIFY</DefineConstants>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_TypedXamlVerificationMode)' != ''">
+      <Compile Include="$(MSBuildThisFileDirectory)TypedXaml.Wpf.Verification.cs" Link="TypedXaml.Wpf.Verification.g.cs" Visible="false" />
+    </ItemGroup>
+    <Error Code="TX0304" Condition="'$(_TypedXamlVerificationMode)' != '' and
+             ('$(StartupObject)' != 'TypedXaml.Wpf.Diagnostics.BindingScenarioHost' or
+              !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_VERIFY($|[;,\s])')))"
+           Text="Verification must be able to set StartupObject and DefineConstants on the application project." />
     <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlBatchWorkerText)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_BATCH_WORKER_TEXT($|[;,\s])'))">
       <DefineConstants>$(DefineConstants);TYPEDXAML_WPF_BATCH_WORKER_TEXT</DefineConstants>
     </PropertyGroup>
@@ -236,6 +320,13 @@
     </PropertyGroup>
     <Error Code="TX0304" Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlSharedDispatcherQueue)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_SHARED_DISPATCHER_QUEUE($|[;,\s])'))"
            Text="TypedXamlSharedDispatcherQueue could not set its compiler symbol. Set DefineConstants in the project instead of locking it on the command line." />
+    <PropertyGroup Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlActiveBranches)' == 'true' and
+                              '$(TypedXamlHotReload)' != 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPED_XAML_EXPRESSION_HOT_RELOAD($|[;,\s])'))">
+      <_TypedXamlUseActiveBranches>true</_TypedXamlUseActiveBranches>
+      <DefineConstants Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_ACTIVE_BRANCHES($|[;,\s])'))">$(DefineConstants);TYPEDXAML_WPF_ACTIVE_BRANCHES</DefineConstants>
+    </PropertyGroup>
+    <Error Code="TX0304" Condition="'$(_TypedXamlUseActiveBranches)' == 'true' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])TYPEDXAML_WPF_ACTIVE_BRANCHES($|[;,\s])'))"
+           Text="TypedXamlActiveBranches could not set its compiler symbol. Set DefineConstants in the project instead of locking it on the command line." />
   </Target>
 
   <Target Name="_TypedXamlValidateOptions" BeforeTargets="PrepareForBuild;_WxsgSelectNativeXaml;_WxsgSelectNativeDesignTimeXaml"
@@ -289,6 +380,7 @@
       <_TypedXamlSupportsEditor38>true</_TypedXamlSupportsEditor38>
       <_TypedXamlSupportsGrid39>true</_TypedXamlSupportsGrid39>
       <_TypedXamlSupportsEditor39>true</_TypedXamlSupportsEditor39>
+      <_TypedXamlSupportsEditor310>true</_TypedXamlSupportsEditor310>
       <_TypedXamlSupportsColumnEditors>true</_TypedXamlSupportsColumnEditors>
       <_TypedXamlSupportsEditableColumns>true</_TypedXamlSupportsEditableColumns>
       <_TypedXamlSupportsButtonStyles>true</_TypedXamlSupportsButtonStyles>
@@ -300,7 +392,7 @@
       <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews;_TypedXamlSupportsCollections25;_TypedXamlSupportsGrid34;_TypedXamlSupportsGrid35;_TypedXamlSupportsEditor36;_TypedXamlSupportsColumnEditors;_TypedXamlSupportsEditableColumns;_TypedXamlSupportsButtonStyles" />
       <CompilerVisibleProperty Include="_TypedXamlSupportsGrid37;_TypedXamlSupportsEditor37" />
       <CompilerVisibleProperty Include="_TypedXamlSupportsGrid38;_TypedXamlSupportsEditor38" />
-      <CompilerVisibleProperty Include="_TypedXamlSupportsGrid39;_TypedXamlSupportsEditor39" />
+      <CompilerVisibleProperty Include="_TypedXamlSupportsGrid39;_TypedXamlSupportsEditor39;_TypedXamlSupportsEditor310" />
       <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlAutomaticSelection" Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />

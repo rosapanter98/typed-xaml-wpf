@@ -120,7 +120,8 @@ internal static class WpfNativeBindingEmitter
         string? factoryOwnerName = null,
         bool includeLocalSupport = true,
         bool includeOwningViewSource = false,
-        bool exposeRunning = false)
+        bool exposeRunning = false,
+        WpfBindingProfileEmitter? profiler = null)
     {
         if (bindings.IsDefaultOrEmpty)
         {
@@ -187,6 +188,8 @@ internal static class WpfNativeBindingEmitter
                 builder.AppendLine(memberIndent + "        case " + index.ToString(CultureInfo.InvariantCulture) + ":");
                 foreach (var statement in binding.Statements)
                     builder.AppendLine(memberIndent + "            " + statement);
+                if (profiler?.Adapter(bindings[index].Line, bindings[index].Column) is { } site)
+                    builder.AppendLine(memberIndent + "            " + site + ".Attach(" + BindingParameter + ");");
                 builder.AppendLine(memberIndent + "            return" + (includeLocalSupport ? " " + BindingParameter : "") + ";");
             }
             builder.AppendLine(memberIndent + "        default: throw new global::System.ArgumentOutOfRangeException(nameof(id), id, \"Unknown compiled binding id.\");");
@@ -211,7 +214,7 @@ internal static class WpfNativeBindingEmitter
         if (bindings.Any(binding => binding.FrameworkPayload is { FrameworkId: "WPF", BindingKind: WpfNativeCommandCalls.BindingKind }))
         {
             builder.AppendLine();
-            WpfNativeCommandEmitter.EmitHelpers(builder, memberIndent, exposeRunning);
+            WpfNativeCommandEmitter.EmitHelpers(builder, memberIndent, exposeRunning, profiler is not null);
         }
         if (bindings.Any(binding => binding.FrameworkPayload is { FrameworkId: "WPF", BindingKind: WpfNativeFormHandlers.BindingKind }))
             WpfNativeFormHandlers.EmitHelpers(builder, memberIndent, document);

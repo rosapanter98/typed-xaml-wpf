@@ -74,6 +74,12 @@ try {
         throw "Unexpected runtime dependencies in $bin."
     }
     & ./samples/EquipmentCheckout/eng/Test-CheckoutPopups.ps1 -AppDll "$bin/ControlsSmoke.dll" -OutputDirectory $OutputRoot -Probe Controls
+    if ([version]($version.Split('-')[0]) -ge [version]'3.10.0') {
+        dotnet build tests/LatestSnapshotSmoke/LatestSnapshotSmoke.csproj @common --artifacts-path "$OutputRoot/snapshots"
+        if ($LASTEXITCODE) { throw 'The snapshot package consumer failed to build.' }
+        dotnet "$OutputRoot/snapshots/bin/LatestSnapshotSmoke/release/LatestSnapshotSmoke.dll" --verify
+        if ($LASTEXITCODE) { throw 'The hidden WPF snapshot checks failed.' }
+    }
     if ((Get-FileHash -LiteralPath $archive).Hash -cne $hash -or
         (Get-FileHash -LiteralPath (Join-Path $feed (Split-Path $receipt.PackagePath -Leaf))).Hash -cne $receipt.PackageSHA256) {
         throw 'Package contents changed during verification.'

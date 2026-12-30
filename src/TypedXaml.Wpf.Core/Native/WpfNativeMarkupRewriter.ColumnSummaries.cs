@@ -30,6 +30,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         SummaryPathSegment[] Segments,
         bool LeafIsNullableValue,
         bool LeafIsReference,
+        bool MayBeComputed,
         string AccumulatorType,
         string? Format,
         ColumnExpression? Expression);
@@ -222,6 +223,13 @@ internal sealed partial class WpfNativeMarkupRewriter
             _ => string.Empty
         };
 
+        // A read-only getter can depend on other values on the row. Preserve its
+        // previous refresh when another summarized property raises a notification.
+        bool MayCompute(string name) => TypeMemberFinder.FindProperty(rowType, name) is not
+            { IsVirtual: false, IsOverride: false, IsAbstract: false, SetMethod.IsInitOnly: false };
+        var mayBeComputed = kind != ColumnSummaryKind.Count && (expression is null
+            ? MayCompute(segments[0].Member)
+            : expression.Paths.Any(path => MayCompute(path[0].PropertyName)));
         ColumnSummaryOwner(context);
         columnSummaries ??= new();
         columnSummaries.Add(element, new ColumnSummary(
@@ -232,6 +240,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             segments,
             leafIsNullable,
             leafIsReference,
+            mayBeComputed,
             accumulator,
             format,
             expression));
@@ -322,13 +331,24 @@ internal sealed partial class WpfNativeMarkupRewriter
                 ? expression.Paths.SelectMany(path => path.Select(step => step.PropertyName))
                 : s.Segments.Select(segment => segment.Member))
             .Distinct(StringComparer.Ordinal).Select(name => (name, s.Slot)));
-        var relevant = string.Join(" || ", properties.GroupBy(p => p.name, StringComparer.Ordinal).Select(group =>
+        var notifications = new StringBuilder();
+        var fallback = observed.Length <= 1 || ordered.Length > 32 ||
+                observed.Any(s => s.MayBeComputed && HasNestedReceiver(s))
+            ? -1 : observed.Where(s => s.MayBeComputed).Aggregate(0, (bits, s) => bits | (1 << s.Slot));
+        foreach (var group in properties.GroupBy(p => p.name, StringComparer.Ordinal))
         {
-            var match = "name == " + CodeGenUtilities.EscapeStringLiteral(group.Key);
-            if (group.Count() == observed.Length) return match;
-            var active = string.Join(" || ", group.Select(p => "block.Owner.Observes(" + p.Slot.ToString(CultureInfo.InvariantCulture) + ")"));
-            return match + " && (" + active + ")";
-        }));
+            // A changed nested owner can alter the block's shared subscriptions. Keep the
+            // full refresh for those paths and for views too wide for a single atomic mask.
+            var mask = fallback == -1 || group.Any(p => HasNestedReceiver(ordered[p.Slot]))
+                ? -1 : group.Aggregate(fallback, (bits, p) => bits | (1 << p.Slot));
+            notifications.Append("                                case ").Append(CodeGenUtilities.EscapeStringLiteral(group.Key)).AppendLine(":");
+            if (group.Count() < observed.Length)
+            {
+                var active = string.Join(" || ", group.Select(p => "block.Owner.Observes(" + p.Slot.ToString(CultureInfo.InvariantCulture) + ")"));
+                notifications.Append("                                    if (!(").Append(active).AppendLine(")) return;");
+            }
+            notifications.Append("                                    slots = ").Append(mask.ToString(CultureInfo.InvariantCulture)).AppendLine("; break;");
+        }
         var observeSlot = string.Join(" || ", observed.Select(s => "slot == " + s.Slot.ToString(CultureInfo.InvariantCulture)));
 
         var formatHelper = needsFormat ? """
@@ -473,12 +493,15 @@ internal sealed partial class WpfNativeMarkupRewriter
                                 source.PropertyChanged -= Handler;
                             return;
                         }
-                        var name = args?.PropertyName;
-                        if (string.IsNullOrEmpty(name){{(relevant.Length == 0 ? "" : " || " + relevant)}})
+                        int slots;
+                        switch (args?.PropertyName)
                         {
-                            block.Invalidate();
-                            block.Owner.ScheduleUpdate();
+                            case null:
+                            case "": slots = -1; break;
+            {{notifications}}                            default: return;
                         }
+                        block.Invalidate(slots);
+                        block.Owner.ScheduleUpdate();
                     }
                 }
 
@@ -493,8 +516,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                     private Listener listener;
                     private global::System.Collections.Generic.HashSet<object> sources, next;
                     private bool hasSilentReceiver;
-                    private int pending = 1;
-                    internal bool Dirty;
+                    private int pending = -1;
+                    private int dirtySlots;
+                    private bool RefreshSubscriptions => dirtySlots == -1;
 
                     internal Block(SummaryState owner) { Owner = owner; }
 
@@ -503,20 +527,36 @@ internal sealed partial class WpfNativeMarkupRewriter
                     int global::System.Collections.Generic.IEqualityComparer<object>.GetHashCode(object value) =>
                         global::System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
 
-                    internal void Begin(bool recalculateAll)
+                    internal int Begin(bool recalculateAll)
                     {
-                        Dirty = global::System.Threading.Interlocked.Exchange(ref pending, 0) != 0 || recalculateAll;
+                        // A racing notification schedules a fresh dispatcher pass.
+                        if (!recalculateAll && global::System.Threading.Volatile.Read(ref pending) == 0) return 0;
+                        dirtySlots = global::System.Threading.Interlocked.Exchange(ref pending, 0);
                         // Drop cached Min/Max objects even for slots that have left the grid.
-                        if (recalculateAll) global::System.Array.Clear(Results, 0, Results.Length);
+                        if (recalculateAll)
+                        {
+                            dirtySlots = -1;
+                            global::System.Array.Clear(Results, 0, Results.Length);
+                        }
                         // Drop provisional subscriptions from a failed read before retrying.
                         if (next != null) DiscardPending();
-                        if (Dirty) hasSilentReceiver = false;
+                        if (RefreshSubscriptions) hasSilentReceiver = false;
+                        return dirtySlots;
                     }
-                    internal void Invalidate() => global::System.Threading.Interlocked.Exchange(ref pending, 1);
+
+                    internal bool NeedsRead(int slot) => (dirtySlots & (1 << slot)) != 0;
+                    internal void Invalidate(int slots = -1)
+                    {
+                        if (slots == -1) { global::System.Threading.Interlocked.Exchange(ref pending, -1); return; }
+                        // Notifications can race one another and the dispatcher's snapshot.
+                        int prior;
+                        do { prior = global::System.Threading.Volatile.Read(ref pending); }
+                        while (global::System.Threading.Interlocked.CompareExchange(ref pending, prior | slots, prior) != prior);
+                    }
 
                     internal void Watch(object value, bool nested = false)
                     {
-                        if (!Dirty) return;
+                        if (!RefreshSubscriptions) return;
                         if (!(value is global::System.ComponentModel.INotifyPropertyChanged source))
                         {
                             if (nested) hasSilentReceiver = true;
@@ -551,13 +591,13 @@ internal sealed partial class WpfNativeMarkupRewriter
                                 DiscardPending();
                             }
                             sources = null;
-                            Dirty = false;
+                            dirtySlots = 0;
                             return false;
                         }
                         if (!completed)
                         {
                             Invalidate();
-                            if (!Dirty) return sources != null;
+                            if (!RefreshSubscriptions) return sources != null;
                             // A getter may have failed before reaching later rows or columns.
                             // Keep the last complete set and the current attempt until retry.
                             // A rebuild must still retire rows no longer present in the view.
@@ -566,7 +606,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                             {{(recovery.Length == 0 ? "" : "Owner.RecoverNested(this);")}}
                             if (!reset) return sources != null || next != null;
                         }
-                        if (Dirty)
+                        if (dirtySlots == 0) return sources != null;
+                        if (RefreshSubscriptions)
                         {
                             if (sources != null)
                                 foreach (var item in sources)
@@ -574,8 +615,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                                         ((global::System.ComponentModel.INotifyPropertyChanged)item).PropertyChanged -= listener.Handler;
                             sources = next;
                             next = null;
-                            Dirty = false;
                         }
+                        dirtySlots = 0;
                         return sources != null;
                     }
 
@@ -826,7 +867,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                             refreshCallback = callback = () =>
                             {
                                 global::System.Threading.Interlocked.Exchange(ref refreshPending, 0);
-                                if (attached) Update(rebuild);
+                                // WPF may pump DataBind inside CommitEdit, before a silent setter runs.
+                                // Let the pending background edit pass consume both invalidations.
+                                if (attached && editRefreshPending == 0) Update(rebuild);
                             };
                         var onAbort = abortCallback;
                         if (onAbort == null)
@@ -950,7 +993,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                         else if (activeSlots == null) return;
                         if (!observesRows) { {{(countOnly.Length == 0 ? "" : "UpdateCounts(reset); ")}}return; }
                         if (!reset && blocks.Count == 0) return;
-                        foreach (var block in blocks) block.Begin(refreshAll);
+                        // A reset can remove entire blocks, changing every aggregate.
+                        int changed = reset ? -1 : 0;
+                        foreach (var block in blocks) changed |= block.Begin(refreshAll);
                         var culture = ResolveCulture(grid);
                         var completed = false;
                         try
@@ -959,7 +1004,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                             {
                                 var column = columns[i];
                                 var slot = GetSlot(column);
-                                if (slot < 0) continue;
+                                if (slot < 0 || (changed & (1 << slot)) == 0) continue;
                                 var next = Compute(slot, blocks, culture);
                                 Publish(column, next);
                             }
@@ -1181,7 +1226,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                             var total = default({{part}});
                             foreach (var block in blocks)
                             {
-                                if (block.Dirty) block.Results[slot] = Read(block, default({{part}}));
+                                if (block.NeedsRead(slot)) block.Results[slot] = Read(block, default({{part}}));
                                 total = Merge(total, ({{part}})block.Results[slot]);
                             }
                             {{retry}}
@@ -1189,6 +1234,10 @@ internal sealed partial class WpfNativeMarkupRewriter
                         }
             """);
     }
+
+    private static bool HasNestedReceiver(ColumnSummary summary) =>
+        summary.Expression is { } expression ? expression.OwnerCount > 0
+            : summary.Segments.Take(summary.Segments.Length - 1).Any(segment => segment.IsReference);
 
     // A row or nested receiver may have changed before the getter failed.
     // Revisit the surviving receivers only on failure, without evaluating any
@@ -1198,9 +1247,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         var cases = new StringBuilder();
         foreach (var summary in observed)
         {
-            var nested = summary.Expression is { } expression ? expression.OwnerCount > 0
-                : summary.Segments.Take(summary.Segments.Length - 1).Any(segment => segment.IsReference);
-            if (!nested) continue;
+            if (!HasNestedReceiver(summary)) continue;
             cases.Append("                                case ").Append(summary.Slot.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
             cases.AppendLine("                                {");
             EmitRowRead(cases, summary, out _, ownersOnly: true);

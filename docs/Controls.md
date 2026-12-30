@@ -34,6 +34,8 @@ See the [3.0 upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/
 
 | Control | Use it for |
 | --- | --- |
+| [`PagedRows` and `Paging`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/LargeData.md#page-a-read-only-grid) | Scroll, search and sort a read-only data set without loading it all into memory |
+| [`LatestSnapshot`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/LargeData.md#show-the-latest-reading) | Display the newest complete reading when producers outpace the UI |
 | [`Form`, `Section`, `FormActions`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md) | Edit a draft, track changes and save or revert fields |
 | [`ValidationSummary`, `ConfirmButton`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md) | Navigate errors or confirm a command |
 | `Field` | One labeled editor inferred from a property and its annotations |

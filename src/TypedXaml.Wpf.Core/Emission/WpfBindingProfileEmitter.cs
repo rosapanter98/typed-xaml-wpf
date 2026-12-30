@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Native;
 using XamlToCSharpGenerator.Core.Models;
@@ -12,7 +13,7 @@ namespace TypedXaml.Wpf.Core.Emission;
 
 // Every page contributes fields to one assembly-local partial type. Registering
 // sites at type initialization also lists templates that have never been shown.
-// There is no dictionary lookup, reflection over a view or event subscription.
+// The optional per-control observations use weak keys and no event subscriptions.
 internal sealed class WpfBindingProfileEmitter
 {
     private const string Owner = "global::TypedXaml.Wpf.Diagnostics.BindingProfiler";
@@ -20,6 +21,7 @@ internal sealed class WpfBindingProfileEmitter
     private readonly string file;
     private readonly WpfBindingProfileSource source;
     private readonly StringBuilder fields = new();
+    private readonly Dictionary<(int Line, int Column), string> adapters = new();
     private int next;
 
     internal static bool Enabled(CSharpParseOptions? options) =>
@@ -65,11 +67,23 @@ internal sealed class WpfBindingProfileEmitter
         {
             if (triggerSites?.Contains((binding.Line, binding.Column)) == true ||
                 markup.TryGetDirectColumn(binding.Line, binding.Column, out _, out _)) continue;
-            var type = binding.ClrPropertyOwnerTypeName ?? "Element";
-            Add(binding.Line, binding.Column, "binding",
-                type.Substring(type.LastIndexOf('.') + 1) + "." + binding.PropertyName, "wpf");
+            // A period inside Picker<global::Demo.Supplier> belongs to the
+            // type argument, not the owner of the target property.
+            var owner = binding.ClrPropertyOwnerTypeName is { } name
+                ? SyntaxFactory.ParseTypeName(name) switch
+                {
+                    QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+                    AliasQualifiedNameSyntax alias => alias.Name.Identifier.ValueText,
+                    SimpleNameSyntax simple => simple.Identifier.ValueText,
+                    _ => "Element"
+                } : "Element";
+            adapters[(binding.Line, binding.Column)] = Add(binding.Line, binding.Column, "binding",
+                owner + "." + binding.PropertyName, "wpf");
         }
     }
+
+    internal string? Adapter(int line, int column) =>
+        adapters.TryGetValue((line, column), out var site) ? site : null;
 
     internal string Add(int line, int column, string member, string target, string engine)
     {
@@ -91,7 +105,9 @@ internal sealed class WpfBindingProfileEmitter
         "\nnamespace TypedXaml.Wpf.Diagnostics\n{\n    internal static partial class BindingProfiler\n    {\n" +
         fields + "    }\n}\n";
 
-    internal const string Runtime = """
+    internal static string Runtime => AggregateRuntime + WpfBindingExplanationEmitter.Emit();
+
+    private const string AggregateRuntime = """
         #nullable enable
         namespace TypedXaml.Wpf.Diagnostics
         {
@@ -108,20 +124,41 @@ internal sealed class WpfBindingProfileEmitter
 
                 static BindingProfiler() { }
 
+        #if TYPEDXAML_WPF_VERIFY
+                static partial void CountScenarioSites(ref int direct, ref int exercised, ref int wpf, ref bool truncated)
+                {
+                    Site[] snapshot;
+                    lock (Store.Sites)
+                    {
+                        truncated = Store.Truncated;
+                        snapshot = Store.Sites.ToArray();
+                    }
+                    foreach (var site in snapshot)
+                    {
+                        if (site.engine == "wpf") { wpf++; continue; }
+                        direct++;
+                        lock (site) if (site.evaluations > 0) exercised++;
+                    }
+                }
+        #endif
+
                 private static Site Register(string file, int line, int column, string member, string target, string engine,
                     string documentHash, string siteId)
                 {
-                    if (Store.Sites.Count >= 4096)
+                    lock (Store.Sites)
                     {
-                        Store.Truncated = true;
-                        return Store.Overflow;
+                        if (Store.Sites.Count >= 4096)
+                        {
+                            Store.Truncated = true;
+                            return Store.Overflow;
+                        }
+                        var site = new Site(file, line, column, member, target, engine, documentHash, siteId);
+                        Store.Sites.Add(site);
+                        return site;
                     }
-                    var site = new Site(file, line, column, member, target, engine, documentHash, siteId);
-                    Store.Sites.Add(site);
-                    return site;
                 }
 
-                internal sealed class Site
+                internal sealed partial class Site
                 {
                     internal readonly string file, member, target, engine, documentHash, siteId;
                     internal readonly int line, column;
@@ -144,17 +181,24 @@ internal sealed class WpfBindingProfileEmitter
                     private readonly Site site;
                     private readonly long start;
                     internal bool Wrote, Failed, Transitioned;
+                    internal Observation? Observation;
+                    internal long Ticket;
+                    internal bool? Branch;
 
                     internal Sample(Site site)
                     {
                         this.site = site;
                         Wrote = Failed = Transitioned = false;
+                        Observation = null;
+                        Ticket = 0;
+                        Branch = null;
                         start = global::System.Diagnostics.Stopwatch.GetTimestamp();
                     }
 
                     internal void End()
                     {
                         var elapsed = global::System.Diagnostics.Stopwatch.GetTimestamp() - start;
+                        Observation?.Complete(Ticket, Failed, Branch);
                         lock (site)
                         {
                             site.evaluations++;
@@ -274,15 +318,24 @@ internal sealed class WpfBindingProfileEmitter
                 internal static void Reset()
                 {
                     Dispatch.Reset();
-                    foreach (var site in Store.Sites)
+                    Site[] snapshot;
+                    lock (Store.Sites) snapshot = Store.Sites.ToArray();
+                    foreach (var site in snapshot)
                         lock (site)
                             site.notifications = site.evaluations = site.writes = site.failures = site.elapsedTicks = site.transitions = 0;
                 }
 
                 internal static void Save(string path)
                 {
-                    var bindings = new global::System.Collections.Generic.List<object>(Store.Sites.Count);
-                    foreach (var site in Store.Sites)
+                    Site[] snapshot;
+                    bool truncated;
+                    lock (Store.Sites)
+                    {
+                        snapshot = Store.Sites.ToArray();
+                        truncated = Store.Truncated;
+                    }
+                    var bindings = new global::System.Collections.Generic.List<object>(snapshot.Length);
+                    foreach (var site in snapshot)
                     {
                         lock (site)
                         {
@@ -301,7 +354,7 @@ internal sealed class WpfBindingProfileEmitter
                     {
                         schemaVersion = 2,
                         timestampFrequency = global::System.Diagnostics.Stopwatch.Frequency,
-                        truncated = Store.Truncated,
+                        truncated,
                         bindings, dispatcher = Dispatch.Snapshot()
                     };
                     global::System.IO.File.WriteAllText(path, global::System.Text.Json.JsonSerializer.Serialize(report));

@@ -51,7 +51,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     }
 
     internal void QueueColumnList(XamlObjectNode node, INamedTypeSymbol? gridType, XamlPropertyAssignment list,
-        INamedTypeSymbol? rowType, BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
+        INamedTypeSymbol? rowType, BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool pagedRows)
     {
         if (list.Condition is not null || !context.Document.IsClassBacked ||
             !WpfDataGridRowType.IsStockGrid(gridType, context))
@@ -105,9 +105,11 @@ internal sealed partial class WpfNativeMarkupRewriter
 
             ITypeSymbol type;
             string expression;
+            var path = WpfNativePaging.ColumnPath(name, pagedRows, rowType, context);
             try
             {
-                if (!WpfCompiledBinding.TryBindColumn(list, name, span, row, WpfCompiledBinding.ColumnEdit.None, out type, out expression)) continue;
+                if (!WpfCompiledBinding.TryBindColumn(list, path, span, row, WpfCompiledBinding.ColumnEdit.None,
+                    out type, out expression, implicitPagedValue: path != name)) continue;
             }
             catch (WpfPendingBindingValidationException pending) when (
                 ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
@@ -121,7 +123,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             var check = type.SpecialType == SpecialType.System_Boolean || nullableBool;
             var target = new XAttribute("Binding", "");
             columns.Add(new XElement(wpf + (check ? "DataGridCheckBoxColumn" : "DataGridTextColumn"),
-                new XAttribute("Header", name), new XAttribute("SortMemberPath", name),
+                new XAttribute("Header", name), new XAttribute("SortMemberPath", path),
                 new XAttribute("IsReadOnly", "True"), nullableBool ? new XAttribute("IsThreeState", "True") : null, target,
                 ColumnAlignment.Display(check)));
             RegisterColumn(list, expression, target, bindings);

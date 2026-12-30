@@ -101,7 +101,7 @@ internal sealed class WpfNativeEventCalls
             var bindingAssignment = assignment with { PropertyName = "IsEnabled", Value = "{= " + guard + "}" };
             var boolType = context.Compilation.GetSpecialType(SpecialType.System_Boolean);
             if (!WpfExpressionBinding.TryBind(bindingAssignment, boolType, context.WithoutElementNames(), out guardBinding,
-                    targetOwner: receiver, targetProperty: "IsEnabled", eventGuard: true))
+                    targetOwner: receiver, targetProperty: "IsEnabled", eventGuard: assignment))
             {
                 Report(context, assignment, "When must be a reactive Boolean expression on the view model.");
                 return true;

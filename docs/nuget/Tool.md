@@ -8,7 +8,7 @@ On Windows, run these commands from your repository with the .NET 10 or 11 SDK.
 Replace `MyApp.csproj` with your project path.
 
 ~~~powershell
-dotnet tool install --global TypedXaml.Wpf.Tool --version 3.9.0
+dotnet tool install --global TypedXaml.Wpf.Tool --version 3.10.0
 dotnet typed-xaml doctor .\MyApp.sln
 dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --write-baseline bindings.json
@@ -23,6 +23,8 @@ dotnet typed-xaml analyze .\MyApp.sln --perf --fix --apply
 dotnet typed-xaml migrate .\MyApp.csproj
 dotnet typed-xaml fix .\MyApp.csproj --json
 dotnet typed-xaml watch .\MyApp.csproj
+dotnet typed-xaml verify .\MyApp.csproj --scenario MyApp.Checks.Rename
+dotnet typed-xaml explain .\save.json
 ~~~
 
 `doctor` inspects WPF projects and solutions for `<UseWPF>`, package/tool version
@@ -37,6 +39,13 @@ To adopt the check in an existing project, capture a baseline once with
 `--write-baseline`, review it and use `--baseline` with `--fail-on-new-broken`
 in CI. The tool matches each project and framework independently, even after
 lines move. It never overwrites an existing baseline.
+
+Use [verify](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md#verify-a-wpf-interaction)
+to build a trusted WPF application with direct bindings off and on. Both
+processes run your named scenario in place of normal startup. Use explicit
+assertions and isolated test data. A comparison requires an exercised
+direct binding. Use [explain](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md#explain-a-control)
+to inspect a saved Debug control capture without starting the app.
 
 Run `dotnet typed-xaml profile bindings.json` to inspect a local Debug
 capture. Use `--sort failures` or `--sort notifications --top 10` to find

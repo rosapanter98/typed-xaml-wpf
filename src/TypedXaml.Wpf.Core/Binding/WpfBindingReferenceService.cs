@@ -23,6 +23,10 @@ public sealed record WpfBindingPropertyReference(TextSpan Span, IPropertySymbol 
 // Handler methods participate in navigation and Quick Info, never property rename edits.
 internal readonly record struct WpfFormHandlerReference(TextSpan ValueSpan, TextSpan MethodSpan, IMethodSymbol Method);
 
+// Keep the authored generic control separate from the generated subclass used by BAML.
+internal readonly record struct WpfGenericTypeReference(TextSpan Directive, TextSpan Argument,
+    INamedTypeSymbol Control, ITypeSymbol Type, bool Inferred);
+
 /// <summary>Resolves property references in Native typed binding paths and reactive expressions.</summary>
 public static class WpfBindingReferenceService
 {
@@ -53,7 +57,9 @@ public static class WpfBindingReferenceService
         bool includeDeferredImages = false, ImmutableArray<WpfBindingExplanation>.Builder? explanations = null,
         bool directTwoWayBindings = false, ImmutableArray<WpfLocalizationReference>.Builder? localizations = null,
         bool supportsEditor36 = true, bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsEditor38 = true,
-        bool supportsGrid39 = true, bool supportsEditor39 = true, ImmutableArray<WpfFormHandlerReference>.Builder? handlers = null)
+        bool supportsGrid39 = true, bool supportsEditor39 = true, ImmutableArray<WpfFormHandlerReference>.Builder? handlers = null,
+        ImmutableArray<WpfNotificationCorrection>.Builder? notifications = null, bool supportsEditor310 = true,
+        ImmutableArray<WpfGenericTypeReference>.Builder? genericTypes = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -76,13 +82,21 @@ public static class WpfBindingReferenceService
             SupportsEditor38 = supportsEditor38,
             SupportsGrid39 = supportsGrid39,
             SupportsEditor39 = supportsEditor39,
+            SupportsEditor310 = supportsEditor310,
             DirectTwoWayBindings = directTwoWayBindings,
             RecordPathProperty = RecordPath,
             // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.
             RecordImageProperty = includeDeferredImages ? RecordImage : null,
             RecordExpressionProperty = directOnly ? null : RecordExpression,
             RecordLocalization = supportsEditor36 && localizations is not null ? RecordLocalization : null,
-            RecordHandler = supportsEditor39 && handlers is not null ? RecordHandler : null
+            RecordHandler = supportsEditor39 && handlers is not null ? RecordHandler : null,
+            RecordGenericType = !supportsEditor310 || genericTypes is null ? null : (line, column, control) =>
+                authored.RecordGenericType(line, column, control, genericTypes),
+            RecordMissingNotification = !supportsEditor310 || notifications is null ? null : (line, column, source, computed) =>
+            {
+                if (authored.FindAttributeValueSpan(line, column) is { } value)
+                    notifications.Add(new WpfNotificationCorrection(value, source, computed));
+            }
         };
         WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken,
             implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);

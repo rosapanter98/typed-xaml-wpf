@@ -18,6 +18,21 @@ reopening the app or using **Reload** in the optional loan workspace.
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
+### Verify an edit and save in 3.10
+
+With the 3.10 CLI and packages available, run this from the sample folder.
+
+```powershell
+dotnet typed-xaml verify EquipmentCheckout.csproj --scenario EquipmentCheckout.Verification.LoanBindingScenario.EditAndSave
+```
+
+The [scenario](Verification/LoanBindingScenario.cs) opens the loan
+workspace on a hidden presentation source in two processes. Each uses a
+fresh in-memory SQLite database. It clears the borrower, confirms that
+Save is disabled and checks the command explanation. It then corrects
+the name, saves and reads the loan back. The [comparison](../../docs/BindingProfiler.md#verify-a-wpf-interaction)
+requires matching observations and successful assertions on both runs.
+
 ### Check the 3.9 form and binding modes
 
 The [loan workspace](Views/LoanWorkspace.xaml) uses typed validation and

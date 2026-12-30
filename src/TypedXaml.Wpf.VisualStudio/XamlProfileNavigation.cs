@@ -18,21 +18,25 @@ internal static class XamlProfileNavigation
 {
     internal const int MaxBytes = 16 * 1024 * 1024;
     internal const string Stale = "The XAML has changed or this measurement is stale. Rebuild and capture a new profile.";
-    internal sealed class Site(string file, int line, int column, string documentHash, string siteId)
+    internal sealed class Site(string file, int line, int column, string documentHash, string siteId, bool control = false)
     {
         internal string File { get; } = file;
         internal int Line { get; } = line;
         internal int Column { get; } = column;
         internal string DocumentHash { get; } = documentHash;
         internal string SiteId { get; } = siteId;
+        internal bool Control { get; } = control;
     }
 
-    internal static bool LocalFile(string path, string extension) =>
-        path.Length >= 4 && path[1] == ':' && path[2] is '\\' or '/' &&
+    internal static bool LocalFile(string? path, string extension) =>
+        !string.IsNullOrEmpty(path) && path!.Length >= 4 &&
+        path[0] is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') &&
+        path[1] == ':' && path[2] is '\\' or '/' &&
         path.EndsWith(extension, StringComparison.OrdinalIgnoreCase);
 
     internal static bool LooksLikeCapture(string prefix)
     {
+        if (XamlControlQuickInfoProvider.LooksLikeCapture(prefix)) return true;
         var entries = prefix.IndexOf("\"bindings\"", StringComparison.Ordinal);
         if (entries < 0 || !prefix.TrimStart().StartsWith("{", StringComparison.Ordinal)) return false;
         // CLI reports have a sort and summary before the array. Only the raw
@@ -49,16 +53,26 @@ internal static class XamlProfileNavigation
     {
         token.ThrowIfCancellationRequested();
         if (caret < 0 || caret >= text.Length || text.Length > MaxBytes) return default;
-        var byteCount = Encoding.UTF8.GetByteCount(text);
-        if (byteCount > MaxBytes) return default;
-        // Encode to one buffer without allocating a second copy of the prefix.
-        if (caret > 0 && char.IsSurrogatePair(text, caret - 1)) caret--;
-        var bytes = new byte[byteCount];
-        var at = Encoding.UTF8.GetBytes(text, 0, caret, bytes, 0);
-        Encoding.UTF8.GetBytes(text, caret, text.Length - caret, bytes, at);
+        if (XamlControlQuickInfoProvider.LooksLikeCapture(text.Substring(0, Math.Min(512, text.Length))))
+            return (XamlControlQuickInfoProvider.Read(text, caret, token)?.Site, null);
+        if (Encode(text, caret, MaxBytes, out var at) is not { } bytes) return default;
         try { return ReadEntry(bytes, at, token); }
         catch (JsonException) { return default; }
         catch (InvalidOperationException) { return default; } // Invalid JSON string escape.
+    }
+
+    internal static byte[]? Encode(string text, int caret, int limit, out int at)
+    {
+        at = 0;
+        if (caret < 0 || caret >= text.Length || text.Length > limit) return null;
+        var byteCount = Encoding.UTF8.GetByteCount(text);
+        if (byteCount > limit) return null;
+        // Encode to one buffer without allocating a second copy of the prefix.
+        if (caret > 0 && char.IsSurrogatePair(text, caret - 1)) caret--;
+        var bytes = new byte[byteCount];
+        at = Encoding.UTF8.GetBytes(text, 0, caret, bytes, 0);
+        Encoding.UTF8.GetBytes(text, caret, text.Length - caret, bytes, at);
+        return bytes;
     }
 
     private static (Site? Entry, string? Error) ReadEntry(byte[] bytes, int at, CancellationToken token)
@@ -141,7 +155,8 @@ internal static class XamlProfileNavigation
         {
             token.ThrowIfCancellationRequested();
             if (!XamlBindingQuickFixProvider.IsNativeProject(project) ||
-                !XamlBindingQuickFixProvider.SupportsEditor39(project)) continue;
+                !(site.Control ? XamlBindingQuickFixProvider.SupportsEditor310(project)
+                    : XamlBindingQuickFixProvider.SupportsEditor39(project))) continue;
             var options = project.AnalyzerOptions;
             foreach (var file in options.AdditionalFiles)
             {
@@ -158,7 +173,9 @@ internal static class XamlProfileNavigation
     internal static (XamlBindingNavigation.Target? Target, string? Error) Resolve(Site site,
         IReadOnlyCollection<AdditionalText> pages, IReadOnlyDictionary<string, SourceText?> open, CancellationToken token)
     {
-        if (pages.Count == 0) return (null, "This profile's XAML file is not in a loaded Typed XAML 3.9 project.");
+        if (pages.Count == 0) return (null, site.Control
+            ? "This capture's XAML file is not in a loaded Typed XAML 3.10 project."
+            : "This profile's XAML file is not in a loaded Typed XAML 3.9 project.");
         XamlBindingNavigation.Target? match = null;
         foreach (var group in pages.GroupBy(page => Path.GetFullPath(page.Path), StringComparer.OrdinalIgnoreCase))
         {

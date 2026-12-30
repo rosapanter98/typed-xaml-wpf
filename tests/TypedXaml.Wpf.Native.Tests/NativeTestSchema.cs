@@ -42,7 +42,8 @@ internal sealed record NativeFixture(CSharpCompilation Compilation, XamlFileInpu
             Assert.DoesNotContain("new global::System.Windows.Controls",
                 Result.GeneratedSource.Replace("new global::System.Windows.Controls.BooleanToVisibilityConverter()", "", StringComparison.Ordinal),
                 StringComparison.Ordinal);
-            AssertCompiles(Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(Result.GeneratedSource)));
+            AssertCompiles(Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(Result.GeneratedSource,
+                (CSharpParseOptions)Compilation.SyntaxTrees.First().Options)));
         }
     }
 
@@ -74,10 +75,11 @@ internal static class NativeTestSchema
     internal static NativeFixture Prepare(string body, string? dataType = "local:Model", string declarations = "",
         bool omittedHeaders = false, string extraSource = "", MetadataReference? reference = null, bool implicitProperties = false,
         bool implicitExtensions = false, bool directBindings = false, bool directBindingsReport = false,
-        bool directTwoWay = true)
+        bool directTwoWay = true, string[]? defines = null)
     {
-        var trees = new List<SyntaxTree> { CSharpSyntaxTree.ParseText(Source) };
-        if (extraSource.Length != 0) trees.Add(CSharpSyntaxTree.ParseText(extraSource));
+        var parse = defines is null ? null : CSharpParseOptions.Default.WithPreprocessorSymbols(defines);
+        var trees = new List<SyntaxTree> { CSharpSyntaxTree.ParseText(Source, parse) };
+        if (extraSource.Length != 0) trees.Add(CSharpSyntaxTree.ParseText(extraSource, parse));
         var references = reference is null ? References : References.Add(reference);
         var compilation = CSharpCompilation.Create("NativeSchema_" + Guid.NewGuid().ToString("N"), trees, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary).WithNullableContextOptions(NullableContextOptions.Enable));

@@ -47,7 +47,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     internal void QueueCompactColumn(XamlObjectNode grid, INamedTypeSymbol? gridType, XamlObjectNode column,
         XamlPropertyElement? container, INamedTypeSymbol? rowType, BindingContext context,
-        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
+        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool pagedRows)
     {
         if (!context.Document.IsClassBacked || !WpfDataGridRowType.IsStockGrid(gridType, context) ||
             container is not null && !WpfDataGridRowType.IsColumnsProperty(container, grid.XmlNamespace, gridType, context))
@@ -98,6 +98,22 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             isReadOnly = editable is null ? value : !value;
         }
+        if (pagedRows && !isReadOnly)
+        {
+            WpfNativePaging.Report(context, flag ?? column.PropertyAssignments.First(p =>
+                p.XmlNamespace.Length == 0 && p.PropertyName is "Lookup" or "Editor"),
+                "Use a read-only column and edit the selected record outside the grid.");
+            return;
+        }
+        if (pagedRows && column.PropertyAssignments.FirstOrDefault(p =>
+                p is { XmlNamespace.Length: 0, PropertyName: "Summary" }) is { } summary)
+        {
+            WpfNativePaging.Report(context, summary, "Request the aggregate from the provider instead of scanning every page.");
+            return;
+        }
+        if (pagedRows && column.PropertyAssignments.FirstOrDefault(p =>
+                p is { XmlNamespace.Length: 0, PropertyName: "SortMemberPath" }) is { } sortPath)
+            WpfNativePaging.ValidateSortPath(sortPath, rowType, context);
         string? formatProbe = null;
         if (context.NativePathQuery is { ProbeMember: { } marker, Members: { } members } query &&
             column.PropertyAssignments.Any(p => p.PropertyName == marker && p.XmlNamespace.Length == 0))
@@ -111,13 +127,13 @@ internal sealed partial class WpfNativeMarkupRewriter
                     members.Add(name);
             }
             var hasRange = Has("FilterMin") || Has("FilterMax");
-            if (!HasHeaderTemplate(column) && (query.SupportsGrid37 ||
+            if (!pagedRows && !HasHeaderTemplate(column) && (query.SupportsGrid37 ||
                 !column.PropertyAssignments.Any(p => p is { XmlNamespace.Length: 0, PropertyName: "Bind" } &&
                     TryExtractColumnExpression(p, context.WithXmlNamespaces(column.XmlNamespaces), out _))))
                 Offer("Summary");
             // Column queries require a private view of the original typed source.
             // Only direct string members participate in the text predicates.
-            if (grid.PropertyAssignments.Any(p => p is { XmlNamespace.Length: 0, PropertyName: "ItemsSource" } &&
+            if (!pagedRows && grid.PropertyAssignments.Any(p => p is { XmlNamespace.Length: 0, PropertyName: "ItemsSource" } &&
                     WpfCompiledBinding.IsDirectMarker(p.Value, context)))
             {
                 var pathOption = column.PropertyAssignments.FirstOrDefault(p => p is { XmlNamespace.Length: 0, PropertyName: "Bind" });
@@ -137,13 +153,16 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (lookup || editor) return;
             if (Has("Format"))
             {
-                if (flag is not null || !"Editable".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
+                if (pagedRows || flag is not null || !"Editable".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
             }
             else
             {
-                if (flag is null) Offer("Editable");
-                if (!hasRange && !UsesFilterHeader(column)) Offer("Lookup");
-                if (flag is null || !isReadOnly) Offer("Editor");
+                if (!pagedRows)
+                {
+                    if (flag is null) Offer("Editable");
+                    if (!hasRange && !UsesFilterHeader(column)) Offer("Lookup");
+                    if (flag is null || !isReadOnly) Offer("Editor");
+                }
                 if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
             }
             formatProbe = marker;
@@ -290,8 +309,10 @@ internal sealed partial class WpfNativeMarkupRewriter
             var edit = formatProbe is not null && format is not null ? ColumnEdit.Standard :
                 isReadOnly ? ColumnEdit.None : lookup ? ColumnEdit.Lookup :
                 editor ? ColumnEdit.Template : ColumnEdit.Standard;
+            var authoredPath = path;
+            path = WpfNativePaging.ColumnPath(path, pagedRows, rowType, context);
             var bound = WpfCompiledBinding.TryBindColumn(bind, path, span, context.WithDataType(rowType),
-                edit, out var type, out var expression, format);
+                edit, out var type, out var expression, format, implicitPagedValue: path != authoredPath);
             if (context.NativePathQuery is { ProbeMember: { } summaryMarker, Members: not null } summaryQuery &&
                 summaryAssignment?.Value.Trim() == summaryMarker)
             {
@@ -351,6 +372,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (writes && !IsDesignerPreview && path.IndexOf('.') >= 0)
                 GuardNestedEdit(element, container is null ? element.Parent! : element.Parent!.Parent!, context);
             var target = new XAttribute(targetName, "{Binding " + path + ", Mode=" + (writes ? "TwoWay" : "OneWay") + "}");
+            if (path != authoredPath && element.Attribute("SortMemberPath") is null)
+                element.SetAttributeValue("SortMemberPath", path);
             RegisterColumn(bind, expression, target, bindings, editable: writes);
             (compactColumns ??= new()).Add((element, matches[0], target, isReadOnly,
                 check && !lookup && !editor, nullable && !lookup && !editor, container is null, auto is null, isCompiledClipboard, false));

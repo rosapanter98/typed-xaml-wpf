@@ -173,7 +173,7 @@ internal static class LifetimeChecks
         Dispatcher.PushFrame(frame);
     }
 
-    private static void Collect()
+    internal static void Collect()
     {
         for (int i = 0; i < 6; i++)
         {

@@ -492,6 +492,20 @@ try {
     Require-Diagnostic $promotedWarning 'TX0210' $warningLine[0].LineNumber $warningColumn
     Assert-Same $cachedWarning.Native $promotedWarning.Native 'Promoting a cached warning changed the publication.'
 
+    if ([version]($version.Split('-')[0]) -ge [version]'3.10.0') {
+        # Moving a warning should update its location and leave the clean dictionary alone.
+        [IO.File]::WriteAllText($selected, [Environment]::NewLine + $warningView)
+        $moved = Build-Phase '16-moved-warning' -AdditionalArguments ($validation + $profileArgs)
+        Require-Diagnostic $moved 'TX0210' ($warningLine[0].LineNumber + 1) $warningColumn -Severity warning
+        Assert-BuildProfile $moved 'cache miss (XAML changed SelectedView.xaml) | 2 pages, 1 reused, 1 regenerated'
+        [IO.File]::WriteAllText($selected, $edited)
+        $fixed = Build-Phase '17-repaired-warning' -AdditionalArguments ($validation + $profileArgs + '-warnaserror:TX0210')
+        Assert-BuildProfile $fixed 'cache miss (XAML changed SelectedView.xaml) | 2 pages, 1 reused, 1 regenerated'
+        if (Select-String -LiteralPath $fixed.Log -Quiet -SimpleMatch 'MissingForReplay') {
+            throw 'An obsolete binding warning survived the edit to its own page.'
+        }
+    }
+
     # A relocated publication is recognized only at the same project-relative intermediate path.
     $ownerSource = Join-Path $OutputRoot 'owner-source'
     $ownerCopy = Join-Path $OutputRoot 'owner-copy'

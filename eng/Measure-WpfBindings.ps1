@@ -7,7 +7,11 @@ param(
     [ValidateRange(1000, 1000000)][int]$RowCount = 10000,
     [switch]$Collections,
     [switch]$DirectTemplates,
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
+    [switch]$ConditionalExpressions,
+    [switch]$ActiveBranches,
+    [switch]$StockMultiBinding,
+    [switch]$Summaries
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The WPF binding benchmark requires Windows.' }
@@ -27,6 +31,25 @@ $version = [string]$receipt.PackageVersion
 if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
     [version]($version.Split('-')[0]) -lt [version]'0.2.0') {
     throw 'The benchmark needs a verified Typed XAML 0.2 or later package.'
+}
+if ($ActiveBranches -and !$ConditionalExpressions) {
+    throw 'Use ActiveBranches with ConditionalExpressions.'
+}
+if ($StockMultiBinding -and (!$ConditionalExpressions -or $ActiveBranches)) {
+    throw 'Use StockMultiBinding with ConditionalExpressions without ActiveBranches.'
+}
+if ($Summaries) {
+    if ($Collections -or $DirectTemplates -or $ConditionalExpressions) { throw 'Run Summaries separately.' }
+    if ([version]($version.Split('-')[0]) -lt [version]'3.5.0') { throw 'Summaries requires Typed XAML 3.5 or later.' }
+    if (!$PSBoundParameters.ContainsKey('RowCount')) { $RowCount = 250000 }
+    if (!$PSBoundParameters.ContainsKey('Repetitions')) { $Repetitions = 6 }
+}
+if ($ConditionalExpressions) {
+    if ($Collections -or $DirectTemplates -or $PSBoundParameters.ContainsKey('RowCount')) {
+        throw 'Run ConditionalExpressions separately, without grid options.'
+    }
+    # Two full rotations of the twelve workloads.
+    if (!$PSBoundParameters.ContainsKey('Repetitions')) { $Repetitions = 24 }
 }
 if ($DirectTemplates) {
     if ($Collections) { throw 'Run DirectTemplates separately from Collections.' }
@@ -50,6 +73,8 @@ $files = @('Program.cs','CollectionProbe.cs','ThumbnailProbe.cs','StockGrid.xaml
     'DirectBindingProbe.cs','StockCard.xaml','TypedCard.xaml')
 if ($typedSearch) { $files += 'QueryGrid.xaml' }
 if ($DirectTemplates) { $files += 'DirectTemplateProbe.cs', 'StockCellsGrid.xaml', 'DirectCellsGrid.xaml' }
+if ($ConditionalExpressions) { $files += 'ConditionalExpressionProbe.cs', 'ConditionalCard.xaml' }
+if ($Summaries) { $files += 'SummaryProbe.cs', 'SummaryGrid.xaml' }
 foreach ($file in $files) {
     Copy-Item -LiteralPath (Join-Path $fixture $file) -Destination $source
 }
@@ -94,6 +119,9 @@ try {
         '-p:ImportDirectoryPackagesProps=false')
     if ($typedSearch) { $buildOptions += '-p:UseTypedSearch=true' }
     if ($DirectTemplates) { $buildOptions += '-p:UseDirectTemplates=true', '-p:TypedXamlDirectBindings=true' }
+    if ($ConditionalExpressions) { $buildOptions += '-p:UseConditionalExpressions=true', '-p:TypedXamlDirectBindings=true' }
+    if ($ActiveBranches) { $buildOptions += '-p:TypedXamlActiveBranches=true' }
+    if ($Summaries) { $buildOptions += '-p:UseSummaries=true' }
     & dotnet build WpfBindingBenchmark.csproj @buildOptions *> $buildLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $buildLog -Tail 30 | Write-Host
@@ -112,9 +140,102 @@ try {
     $arguments = @($Repetitions, $measurementsPath, $RowCount)
     if ($Collections) { $arguments += 'collections' }
     if ($DirectTemplates) { $arguments += 'direct-templates' }
+    if ($ConditionalExpressions) { $arguments = @($Repetitions, $measurementsPath, 'conditional-expressions') }
+    if ($StockMultiBinding) { $arguments[2] = 'stock-expressions' }
+    if ($Summaries) { $arguments += 'summaries' }
     & dotnet $dll @arguments
-    if ($LASTEXITCODE -ne 0) { throw 'The detached grid benchmark failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The detached binding benchmark failed.' }
     $run = Get-Content -LiteralPath $measurementsPath -Raw | ConvertFrom-Json
+    $result = [ordered]@{
+        Package = @{ Id = $packageId; Version = $version; SHA256 = $hash }
+        DotNetSdk = $sdk
+        TargetFramework = $targetFramework
+        Runtime = $run.Runtime
+        Host = [Runtime.InteropServices.RuntimeInformation]::OSDescription
+        Architecture = $run.Architecture
+    }
+    if ($Summaries) {
+        $summary = foreach ($width in 1,64) {
+            $runs = @($run.Measurements | Where-Object RowsChanged -EQ $width)
+            if ($runs.Count -ne $Repetitions) { throw "Missing summary measurements for $width changed rows." }
+            [pscustomobject]@{
+                RowsChanged = $width
+                MedianMicroseconds = [Math]::Round((Get-WpfBenchmarkMedian $runs.Microseconds), 2)
+                AllocatedBytes = [Math]::Round((Get-WpfBenchmarkMedian $runs.AllocatedBytes))
+                QuantityReads = Get-WpfBenchmarkMedian $runs.QuantityReads
+                UnrelatedReads = Get-WpfBenchmarkMedian $runs.UnrelatedReads
+            }
+        }
+        $result += [ordered]@{
+            RowCount = $run.RowCount
+            SummaryColumns = $run.SummaryColumns
+            BatchesPerMeasurement = $run.BatchesPerMeasurement
+            WarmupBatches = $run.WarmupBatches
+            Repetitions = $Repetitions
+            Summary = $summary
+            Measurements = $run.Measurements
+        }
+        $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+        $summary | Format-Table -AutoSize
+        return
+    }
+    if ($ConditionalExpressions) {
+        if ($run.StockMultiBinding -ne [bool]$StockMultiBinding) { throw 'Wrong conditional binding engine.' }
+        $summary = foreach ($workload in 'ActiveLatest', 'InactiveLatest', 'ActiveFrozen', 'InactiveFrozen', 'Switch',
+            'ActiveAnd', 'InactiveAnd', 'ActiveOr', 'InactiveOr', 'ActiveNested', 'InactiveNested', 'NestedSwitch') {
+            $runs = @($run.Measurements | Where-Object Workload -CEQ $workload)
+            if ($runs.Count -ne $Repetitions) { throw "Missing $workload measurements." }
+            # Prove the requested route actually ran. Older packages can accept
+            # an unknown MSBuild property while continuing to read the predicate.
+            $predicates = if ($ActiveBranches -and $workload.StartsWith('Inactive')) { 0 } else { $run.Updates }
+            $inner = if ($workload.Contains('Nested')) { $predicates } else { 0 }
+            $leaves = if ($workload -in 'InactiveAnd', 'InactiveOr') { 0 } else { $predicates }
+            foreach ($sample in $runs) {
+                if ($StockMultiBinding) {
+                    # WPF rereads the changed child binding and reuses the other inputs.
+                    $readCounter = switch -Regex ($workload) {
+                        '^Switch$' { 'PredicateReads' }
+                        '^NestedSwitch$' { 'InnerReads' }
+                        '(Frozen|Or)$' { 'FrozenReads' }
+                        default { 'LatestReads' }
+                    }
+                    if ($sample.$readCounter -ne $run.Updates -or
+                        $sample.PredicateReads + $sample.InnerReads + $sample.LatestReads + $sample.FrozenReads -ne $run.Updates) {
+                        throw "Unexpected stock $workload getter counts in repetition $($sample.Repetition)."
+                    }
+                    continue
+                }
+                if ($sample.PredicateReads -ne $predicates -or $sample.InnerReads -ne $inner -or
+                    $sample.LatestReads + $sample.FrozenReads -ne $leaves -or
+                    ($workload -eq 'ActiveNested' -and $sample.LatestReads -ne $leaves) -or
+                    ($workload -eq 'InactiveNested' -and $sample.FrozenReads -ne $leaves) -or
+                    ($workload -eq 'NestedSwitch' -and $sample.LatestReads -ne $leaves / 2)) {
+                    throw "Unexpected $workload getter counts in repetition $($sample.Repetition)."
+                }
+            }
+            [pscustomobject]@{
+                Workload = $workload
+                MedianMilliseconds = [Math]::Round((Get-WpfBenchmarkMedian $runs.Milliseconds), 3)
+                AllocatedBytes = Get-WpfBenchmarkMedian $runs.AllocatedBytes
+                PredicateReads = Get-WpfBenchmarkMedian $runs.PredicateReads
+                InnerReads = Get-WpfBenchmarkMedian $runs.InnerReads
+                LatestReads = Get-WpfBenchmarkMedian $runs.LatestReads
+                FrozenReads = Get-WpfBenchmarkMedian $runs.FrozenReads
+            }
+        }
+        $result += [ordered]@{
+            ActiveBranches = [bool]$ActiveBranches
+            StockMultiBinding = [bool]$StockMultiBinding
+            Updates = $run.Updates
+            Warmup = $run.Warmup
+            Repetitions = $Repetitions
+            Summary = $summary
+            Measurements = $run.Measurements
+        }
+        $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+        $summary | Format-Table -AutoSize
+        return
+    }
     $modes = if ($DirectTemplates) { 'Stock', 'Direct' } else { 'Stock', 'Typed' }
     $workloads = if ($DirectTemplates) {
         'Flat', 'Dotted', 'Style', 'Template', 'Multi', 'Amount', 'Status', 'TwoLabels', 'SameAmount'
@@ -141,13 +262,7 @@ try {
         }
     }
 
-    $result = [ordered]@{
-        Package = @{ Id = $packageId; Version = $version; SHA256 = $hash }
-        DotNetSdk = $sdk
-        TargetFramework = $targetFramework
-        Runtime = $run.Runtime
-        Host = [Runtime.InteropServices.RuntimeInformation]::OSDescription
-        Architecture = $run.Architecture
+    $result += [ordered]@{
         RowCount = $run.RowCount
         ScrollSteps = $run.ScrollSteps
         WarmupPairs = $run.WarmupPairs

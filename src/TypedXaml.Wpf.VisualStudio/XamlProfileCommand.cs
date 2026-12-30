@@ -67,7 +67,13 @@ internal sealed class XamlProfileCommand : ICommandHandler<GoToDefinitionCommand
             !documents.TryGetTextDocument(args.SubjectBuffer, out var document) ||
             !XamlProfileNavigation.LocalFile(document.FilePath, ".json")) return false;
         ThreadHelper.ThrowIfNotOnUIThread();
-        return supportedHost ??= services.GetService(typeof(SVsShell)) is IVsShell shell &&
+        return supportedHost ??= IsSupportedHost(services);
+    }
+
+    internal static bool IsSupportedHost(IServiceProvider services)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        return services.GetService(typeof(SVsShell)) is IVsShell shell &&
             shell.GetProperty((int)__VSSPROPID5.VSSPROPID_ReleaseVersion, out var release) >= 0 &&
             SupportsHost(release);
     }

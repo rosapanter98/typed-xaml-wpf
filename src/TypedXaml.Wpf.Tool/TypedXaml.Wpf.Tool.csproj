@@ -44,6 +44,8 @@
     <!-- The SDK hosts our build logger. Do not ship MSBuild with the tool. -->
     <PackageReference Include="Microsoft.Build.Framework" Version="17.8.43" PrivateAssets="all" ExcludeAssets="runtime" />
     <Compile Include="..\Shared\CompactProjectEdit.cs" Link="CompactProjectEdit.cs" />
+    <Compile Include="..\Shared\ControlExplanationCapture.cs" Link="ControlExplanationCapture.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Core\Emission\WpfControlExplanationCauses.cs" Link="WpfControlExplanationCauses.cs" />
     <Compile Include="..\TypedXaml.Wpf.Compiler\BindingRepairReport.cs" Link="BindingRepairReport.cs" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../eng/ExpressionHotReload/Watch.targets;../../eng/ExpressionHotReload/ExpressionRefresh.cs"

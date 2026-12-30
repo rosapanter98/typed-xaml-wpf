@@ -20,10 +20,12 @@ internal static class NativeCSharpSourceParser
         CSharpParseOptions options, CancellationToken cancellationToken) =>
         ParseCore(paths, path => new Input(read(path), null), options, cancellationToken);
 
-    // Keep only immutable, authored input trees from the last request. No generated
-    // trees, generators, semantic models, references or compilations survive here.
+    // Keep only immutable inputs from the last request. No generated trees,
+    // generators, semantic models or compilations survive here.
     internal sealed class WorkerCache
     {
+        internal NativeReferenceCache References { get; } = new();
+
         private const int MaxFiles = 4096;
         private const int MaxCharacters = 4 * 1024 * 1024;
         private readonly Dictionary<string, (string Hash, SyntaxTree Tree)> previous = new(StringComparer.Ordinal);

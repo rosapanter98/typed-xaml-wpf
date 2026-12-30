@@ -696,8 +696,12 @@ $environment = @{
     PATH = "$installedTools$([IO.Path]::PathSeparator)$env:PATH"
 }
 $previous = @{}
+$previousEncoding = [Console]::OutputEncoding
 Push-Location $repo
 try {
+    # Native output redirected via *> is decoded using the host code page.
+    # Preserve the CLI's UTF-8 diagnostics on non-UTF-8 Windows desktops.
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     New-Item -ItemType Directory -Path $environment.DOTNET_CLI_HOME,$environment.TEMP | Out-Null
     foreach ($name in $environment.Keys) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -1680,6 +1684,7 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
     }
     $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
 } finally {
+    [Console]::OutputEncoding = $previousEncoding
     Pop-Location
     foreach ($name in $previous.Keys) {
         $value = $previous[$name]

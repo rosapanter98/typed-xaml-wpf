@@ -18,6 +18,7 @@ using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Operations;
 using Microsoft.VisualStudio.TextManager.Interop;
+using TypedXaml.Wpf.Core.Binding;
 using TextSpan = Microsoft.CodeAnalysis.Text.TextSpan;
 
 namespace TypedXaml.Wpf.VisualStudio;
@@ -62,7 +63,8 @@ internal sealed class XamlNavigationAction : ISuggestedAction
 
     internal static async Task<XamlNavigationAction?> CreateAsync(VisualStudioWorkspace workspace,
         IServiceProvider services, IVsEditorAdaptersFactoryService adapters, string path, SnapshotSpan selection,
-        CancellationToken token, ITextBufferUndoManagerProvider? undoManagers = null)
+        CancellationToken token, ITextBufferUndoManagerProvider? undoManagers = null,
+        List<WpfNotificationCorrection.Edit>? notifications = null)
     {
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
         var request = new Request(workspace, services, adapters, selection.Snapshot, undoManagers);
@@ -80,9 +82,10 @@ internal sealed class XamlNavigationAction : ISuggestedAction
         if (!string.Equals(extension, ".xaml", StringComparison.OrdinalIgnoreCase) || !MayContainBinding(selection) ||
             services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||
             XamlProjectOwnership.FindOwners(vs, path) is not { Count: > 0 } owners) return null;
+        var navigateCommands = XamlProfileCommand.IsSupportedHost(services);
         var target = await Task.Run(() => XamlBindingNavigation.FindDefinitionAsync(
             XamlProjectOwnership.Contexts(request.Solution, owners, token), owners, path,
-            selection.Snapshot.GetText(), span, token), token).ConfigureAwait(false);
+            selection.Snapshot.GetText(), span, token, notifications, navigateCommands), token).ConfigureAwait(false);
         return target is null || !request.IsCurrent ? null :
             new XamlNavigationAction(request, $"Go to Definition of '{target.Name}'", target);
     }
@@ -94,7 +97,11 @@ internal sealed class XamlNavigationAction : ISuggestedAction
         var snapshot = selection.Snapshot;
         for (var i = selection.Start.Position - 1; i >= 0 && snapshot[i] != '<'; i--)
             if (snapshot[i] is '{' or '&' ||
+                snapshot[i] == ':' && i + 14 <= snapshot.Length && snapshot.GetText(i, 14) == ":TypeArguments" ||
                 snapshot[i] is 'W' or 'B' && i + 4 <= snapshot.Length && snapshot.GetText(i, 4) is "When" or "Bind")
+                return true;
+        for (var i = selection.Start.Position; i < snapshot.Length && snapshot[i] is not ('=' or '>' or '<' or ' ' or '\t' or '\r' or '\n'); i++)
+            if (snapshot[i] == ':' && i + 14 <= snapshot.Length && snapshot.GetText(i, 14) == ":TypeArguments")
                 return true;
         return false;
     }

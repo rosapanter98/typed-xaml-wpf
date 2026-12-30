@@ -1,7 +1,6 @@
 #requires -Version 7.0
-# Legacy-format publication reproducer: package91 is expected to fail retention.
-# A new publisher needs protocol-aware all-old/all-new and coherent-context tests;
-# this probe's raw native/** inventory is not sufficient acceptance for that format.
+# Use the publication protocol emitted by the verified consumer. The legacy
+# mutable-manifest reproducer below expects package91 to fail retention.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
@@ -44,6 +43,16 @@ $cachedArchive = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/
 if (-not (Test-Path -LiteralPath $cachedArchive) -or
     (Get-FileHash -LiteralPath $cachedArchive -Algorithm SHA256).Hash -cne $packageHash) {
     throw 'The verified cache must already contain the exact package; no download fallback is allowed.'
+}
+# Locking outputs.xml cannot exercise an immutable v2 commit. Use the same
+# blocked commit, locked object, retry and coherent-context checks as CI.
+$smokeRoot = Join-Path $VerificationRoot 'smoke/obj/NativePackageSmoke/release/wxsg'
+if (Test-Path -LiteralPath $smokeRoot -PathType Container) {
+    . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
+    if ((Read-WxsgPublication $smokeRoot).Version -eq 2) {
+        & (Join-Path $PSScriptRoot 'Test-NativeAtomicPublication.ps1') -VerificationRoot $VerificationRoot -OutputRoot $OutputRoot
+        return
+    }
 }
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 $source = Join-Path $OutputRoot 'source'

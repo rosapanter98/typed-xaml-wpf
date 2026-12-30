@@ -124,8 +124,13 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         provider.GlobalOptions.TryGetValue("build_property._TypedXamlDesignTimeResourceConstants", out var constantFingerprints);
         var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced,
             preferStockBindings: false, sharedSupportOwner: null, constantFingerprints, implicitProperties,
-            implicitExtensions: implicitExtensions);
-        return new AnalysisSnapshot(files, documents, bindings, options, validatePaths, implicitProperties);
+            implicitExtensions: implicitExtensions)
+        {
+            DirectBindings = WpfNativeBindingCompiler.UseActiveBranches(compilation) &&
+                WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlDirectBindings"),
+            DirectTwoWayBindings = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlDirectTwoWayBindings")
+        };
+        return new AnalysisSnapshot(files, documents, bindings, options, validatePaths, implicitProperties, implicitExtensions);
     }
 
     private static void AnalyzeInput(AdditionalFileAnalysisContext context, AnalysisSnapshot prepared,
@@ -180,9 +185,13 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
 
     private sealed class AnalysisSnapshot(ConditionalWeakTable<AdditionalText, FileSnapshot> files,
         IReadOnlyDictionary<string, XamlDocumentModel> documents, WpfNativeBindingCompiler bindings,
-        GeneratorOptions options, bool validatePaths, bool implicitProperties)
+        GeneratorOptions options, bool validatePaths, bool implicitProperties, bool implicitExtensions)
     {
-        public WpfNativeDesignTimeCompiler Declarations { get; } = new() { ImplicitProperties = implicitProperties };
+        public WpfNativeDesignTimeCompiler Declarations { get; } = new()
+        {
+            ImplicitProperties = implicitProperties,
+            ImplicitExtensions = implicitExtensions
+        };
         public ConditionalWeakTable<AdditionalText, FileSnapshot> Files { get; } = files;
         public IReadOnlyDictionary<string, XamlDocumentModel> Documents { get; } = documents;
         public WpfNativeBindingCompiler Bindings { get; } = bindings;

@@ -165,8 +165,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 else
                 {
                     var inputs = Path.Combine(staging, NativeTemporaryContext.ManifestFileName);
-                    WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources, constantEvidence, snapshotHashes,
-                        peerHashes, sharedInputs, publication));
+                    WriteCompilerRequest(inputs, manifest, referencedResources, constantEvidence, snapshotHashes,
+                        peerHashes, sharedInputs, publication);
                     var warnings = new List<BuildWarningEventArgs>();
                     // Only the previous verified publication knows which generators ran.
                     // Keep SDK, Toolkit, peer-free and explicit workers isolated.
@@ -206,7 +206,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     Log.LogMessage(MessageImportance.Low, "Typed XAML reused {0} of {1} prepared pages.", reused.Count, Pages.Length);
                 }
                 using var mutation = store.AcquireMutation(ThrowIfCancelled);
-                var prepared = store.Prepare(manifest, signature, candidate, candidateRoot, staging, publication);
+                var prepared = store.Prepare(manifest, signature, candidate, candidateRoot, staging, publication, sharedInputs);
                 SetOutputs(prepared);
                 lock (gate)
                 {
@@ -281,7 +281,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         return false;
     }
 
-    private static string CompilerRequest(XmlDocument manifest, ITaskItem[] referencedResources, string constantEvidence,
+    private static void WriteCompilerRequest(string outputPath, XmlDocument manifest, ITaskItem[] referencedResources, string constantEvidence,
         Dictionary<string, string> snapshotHashes, Dictionary<string, string> peerHashes, string sharedInputs, NativePublication? previous)
     {
         var request = (XmlDocument)manifest.CloneNode(deep: true);
@@ -289,8 +289,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // Individual reference snapshots are not part of the compiler request.
         request.DocumentElement!.SetAttribute("SharedInputs", NativeInputFile.SnapshotNamespace, sharedInputs);
         var prior = previous?.Document.DocumentElement;
-        // Real warnings require a full replay under the current policy. Informational
-        // coverage can follow unchanged pages.
+        // Keep diagnostic ordering and warning promotion in the compiler's
+        // normal page pass. Informational coverage can follow unchanged pages.
         if (previous is not null && prior is not null && prior.GetAttribute("SharedInputs") == sharedInputs &&
             prior.HasAttribute("BindingContext") && !previous.HasBlockingWarnings)
         {
@@ -298,7 +298,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             foreach (var page in previous.Outputs.Where(entry => entry.Name == "Page"))
             {
                 var orig = page.GetAttribute("OriginalPath");
-                if (!pages.ContainsKey(orig)) pages.Add(orig, page);
+                if (!previous.NeedsWarningCheck(orig) && !pages.ContainsKey(orig)) pages.Add(orig, page);
             }
             request.DocumentElement!.SetAttribute("PreviousBindingContext", NativeInputFile.SnapshotNamespace,
                 prior.GetAttribute("BindingContext"));
@@ -351,7 +351,11 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         var entries = request.SelectNodes("/NativeCompilation/ReferencedResourcePages/Item")!;
         for (int i = 0; i < referencedResources.Length; i++)
             ((XmlElement)entries[i]!).SetAttribute("CatalogContent", referencedResources[i].GetMetadata("CatalogContent"));
-        return request.OuterXml;
+        // Each request lives in a new private staging directory. Stream it
+        // directly instead of building a second UTF-16 copy for comparison.
+        using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        using var writer = new XmlTextWriter(new StreamWriter(output, new UTF8Encoding(false), 16384));
+        request.WriteTo(writer);
     }
 
     private XmlDocument CreateManifest(ITaskItem[] referencedResources, string constantEvidence)
@@ -446,7 +450,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
 
     // The compiler treats a wildcard anywhere in the comma-separated list as
     // peer-free. Avoid hashing the SDK generator directories in that case.
-    private bool CheckSdkGenerators => Version.TryParse(SdkVersion, out var sdk) && sdk.Major is 10 or 11 &&
+    private bool CheckSdkGenerators =>
+        !string.IsNullOrWhiteSpace(SdkVersion) &&
+        Version.TryParse(SdkVersion.Split('-', '+')[0], out var sdk) && sdk.Major is 10 or 11 &&
         !string.IsNullOrWhiteSpace(TargetFramework) &&
         (string.IsNullOrWhiteSpace(SkipGenerators) || !SkipGenerators.Split(',').Any(item => item.Trim() == "*"));
 
@@ -709,7 +715,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         var endLine = 0;
         var endColumn = 0;
         if (!match.Success || !TryParseCoordinate("line", out var row) || !TryParseCoordinate("column", out var column) ||
-            match.Groups["endLine"].Success && (match.Groups["severity"].Value != "error" && match.Groups["code"].Value is not ("TX0241" or "TX0246") ||
+            match.Groups["endLine"].Success && (match.Groups["severity"].Value != "error" && match.Groups["code"].Value is not ("TX0241" or "TX0246" or "TX0247") ||
                 !TryParseCoordinate("endLine", out endLine) || !TryParseCoordinate("endColumn", out endColumn)))
             return false;
         var file = match.Groups["file"].Value;
@@ -796,11 +802,5 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         using var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
         xml.Load(reader);
         return xml;
-    }
-    private static void WriteIfChanged(string path, string value)
-    {
-        if (File.Exists(path) && File.ReadAllText(path) == value) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, value, new UTF8Encoding(false));
     }
 }

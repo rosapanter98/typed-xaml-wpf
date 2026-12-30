@@ -93,6 +93,25 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
+## What's new in 3.10.0
+
+The compiler warns about [missing Toolkit notifications](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Diagnostics.md#tx0247)
+and checks the value types of typed bindings against custom dependency
+property registrations. A supplier bound to a customer selection can now
+fail at the XAML line instead of opening with a blank picker.
+Try [active branch tracking](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#skip-updates-from-inactive-branches)
+when a nested condition often ignores a changing value. During a rebuild
+the compiler can reuse verified references and WPF can compile only the
+metadata it needs from a temporary assembly.
+Use [generic child controls](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/WpfCompatibility.md#generic-controls)
+with `tx:TypeArguments="local:Supplier"` or infer the type from a collection
+with `tx:TypeArguments="Auto"`.
+The [CLI](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md)
+explains control captures and compares WPF interactions. Inspect a named
+control in Watch with **Ctrl+.** in Visual Studio 2026 and the Debug profiler.
+Optional Controls support [paged data and live readings](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/LargeData.md).
+Use `Bind="Name"` on a compact paged column and `LoadByKeyAsync` to locate a row.
+
 ## What's new in 3.9.0
 
 - [Compare two Debug captures](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md)

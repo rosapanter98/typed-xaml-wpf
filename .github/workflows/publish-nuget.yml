@@ -368,7 +368,7 @@ jobs:
               throw "Expected the core build SDK $env:BUILD_SDK. Selected $sdk."
           }
 
-      - name: Test migration, package-free ejection and watch with the release archive
+      - name: Test migration, package-free ejection, watch and WPF scenario verification
         id: migration
         shell: pwsh
         env:
@@ -399,6 +399,16 @@ jobs:
                   $watch.ConsumerSdk -cne $buildSdk -or $watch.LibraryPackageSHA256 -cne $candidate.PackageSHA256 -or
                   $watch.ToolPackageSHA256 -cne $result.PackageSHA256) {
                   throw 'The installed watch command did not verify the candidate tool and WPF package.'
+              }
+          }
+          if ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.10.0') {
+              $checks = "$output-verify"
+              & ./eng/Test-BindingVerify.ps1 -VerificationRoot $env:VERIFIED_ROOT -ToolRoot $output -OutputRoot $checks
+              $scenarios = Get-Content -LiteralPath (Join-Path $checks 'result.json') -Raw | ConvertFrom-Json
+              if ($scenarios.Passed -ne $true -or $scenarios.PackageVersion -cne $candidate.PackageVersion -or
+                  $scenarios.ConsumerSdk -cne $buildSdk -or $scenarios.LibraryPackageSHA256 -cne $candidate.PackageSHA256 -or
+                  $scenarios.ToolPackageSHA256 -cne $result.PackageSHA256) {
+                  throw 'WPF scenario verification did not run against the candidate tool and WPF package.'
               }
           }
 
@@ -529,6 +539,9 @@ jobs:
               $controls.CoreSHA256 -ne $env:CORE_HASH -or
               (Get-FileHash -LiteralPath $controls.PackagePath).Hash -cne $controls.PackageSHA256) {
               throw 'The controls did not pass against the release candidate.'
+          }
+          if ([version]($controls.PackageVersion.Split('-')[0]) -ge [version]'3.10.0') {
+              & ./eng/Measure-PagedGrid.ps1 -VerificationRoot $verified -ControlsRoot $output -OutputRoot "$output-paging" -RowCount 100000 -Jumps 5 -Repetitions 1
           }
           "archive=$($controls.PackagePath)" >> $env:GITHUB_OUTPUT
           "sha256=$($controls.PackageSHA256)" >> $env:GITHUB_OUTPUT
@@ -827,6 +840,7 @@ jobs:
           if ($candidate -gt [version]'3.6.0') { $baselines += '3.6.0' }
           if ($candidate -gt [version]'3.7.0') { $baselines += '3.7.0' }
           if ($candidate -gt [version]'3.8.0') { $baselines += '3.8.0' }
+          if ($candidate -gt [version]'3.9.0') { $baselines += '3.9.0' }
           foreach ($baseline in $baselines) {
               $output = "$env:VERIFIED_ROOT-upgrade-$baseline"
               & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $env:VERIFIED_ROOT -Baseline $baseline -OutputRoot $output

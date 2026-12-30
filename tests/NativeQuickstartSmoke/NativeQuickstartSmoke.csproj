@@ -6,4 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <!-- Test-NativeQuickstart copies these into the generated Toolkit consumer. -->
+  <ItemGroup>
+    <Compile Remove="Toolkit/**/*.cs" />
+    <Page Remove="Toolkit/**/*.xaml" />
+  </ItemGroup>
 </Project>

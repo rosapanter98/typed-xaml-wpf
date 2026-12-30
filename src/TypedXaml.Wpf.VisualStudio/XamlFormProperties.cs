@@ -112,6 +112,7 @@ internal static class XamlFormProperties
         "DataGrid.FilterHeaderDelay" => "Wait this many milliseconds after typing in a generated text filter before refreshing the grid. Use a non-negative integer. The default is 0.",
         "DataGrid.SearchMode" => "Filter (default) limits rows to matches. Find reveals the first match in the current view without changing selection or totals. Press F3 or Shift+F3 in the grid to move between matches.",
         "GridPaste.FillDown" => WpfTypedXamlSyntaxCompletion.DescribeMember("FillDown"),
+        "Paging.Enabled" or "Paging.Search" or "Paging.Find" => WpfTypedXamlSyntaxCompletion.DescribeMember(property),
         "DataGrid.DeferFilterRefresh" => "Apply search and filter changes together on the next dispatcher turn. Enabled by default with filter headers.",
         "Column.FilterHeader" => "Show or hide a filter on this text, enum or Boolean column. Use a bound Filter instead for view-model state.",
         "Column.FilterMin" => "Bind an inclusive minimum on the grid view model for this numeric or DateOnly path. A null bound leaves the range open. Combine with FilterMax for a closed range.",
@@ -199,6 +200,15 @@ internal static class XamlFormProperties
         var attribute = AttributeAt(input, compilation, options, span.Start);
         if (attribute?.Parent is not { } element) return null;
         var name = attribute.Name;
+        if (name.NamespaceName == WpfNativeImplicitProperties.ControlsNamespace &&
+            name.LocalName is "Paging.Enabled" or "Paging.Search" or "Paging.Find")
+        {
+            if (!XamlBindingQuickFixProvider.SupportsEditor310(project) ||
+                element.Name != XName.Get("DataGrid", WpfXmlNamespaces.Presentation) ||
+                !WpfTypedXamlSyntaxCompletion.SupportsPagingMember(compilation, name.LocalName.Substring("Paging.".Length)))
+                return null;
+            return (span, input.Text.Substring(span.Start, span.Length) + Environment.NewLine + Description(name.LocalName));
+        }
         if (name == XName.Get("GridPaste.FillDown", WpfNativeImplicitProperties.ControlsNamespace))
         {
             if (!SupportsGrid39(project) || element.Name != XName.Get("DataGrid", WpfXmlNamespaces.Presentation) ||
@@ -305,7 +315,8 @@ internal static class XamlFormProperties
             supportsGrid35: grid35, supportsEditor36: XamlBindingQuickFixProvider.SupportsEditor36(project),
             supportsGrid37: grid37, supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project),
             supportsGrid38: SupportsGrid38(project), supportsEditor38: XamlBindingQuickFixProvider.SupportsEditor38(project),
-            supportsGrid39: SupportsGrid39(project), supportsEditor39: XamlBindingQuickFixProvider.SupportsEditor39(project));
+            supportsGrid39: SupportsGrid39(project), supportsEditor39: XamlBindingQuickFixProvider.SupportsEditor39(project),
+            supportsEditor310: XamlBindingQuickFixProvider.SupportsEditor310(project));
         return members is not null && members.Members.Contains(alias)
             ? (span, (columnOption ? canonical : prefix + ":" + canonical) + Environment.NewLine + description) : null;
     }

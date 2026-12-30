@@ -5,7 +5,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static class AiRules
 {
     private const string RulesContent = """
-        # TypedXaml.Wpf 3.9 reference
+        # TypedXaml.Wpf 3.10 reference
 
         This WPF project uses `TypedXaml.Wpf` for compile-time checked XAML. Declare `xmlns:tx="urn:typed-xaml"` on the root for the qualified forms below.
 
@@ -79,6 +79,13 @@ internal static class AiRules
         ## Control flow
         - `<tx:If When="{Bind Flag}"><Main/><tx:Else><Fallback/></tx:Else></tx:If>` or `tx:Load="{= HasSelection &amp;&amp; !IsBusy}"` on a visual child. Both take a Boolean property or expression. The subtree is recreated on each load.
         - `TX0246` warns when a conditional branch can remove a TextBox before its text reaches the model. Commit explicit updates first or use `Visibility` to preserve the editor. Choose `UpdateSourceTrigger=PropertyChanged` only when per-keystroke updates suit the form.
+        - For `TX0247`, check whether a Toolkit observable member announces changes to the computed property used by XAML. Add `[NotifyPropertyChangedFor(nameof(Total))]` to the input when needed.
+        - For `TX0248`, match the bound value to the registered dependency property type. Use a converter only for intentional conversions.
+        - Use `tx:TypeArguments="local:Supplier"` on a generic child control in an x:Class view or `tx:TypeArguments="Auto"` for a single typed collection path. For `TX0249` check scope, constraints and template types. Reserve `x:TypeArguments` for a generic root.
+        - For optional Controls `PagedRows<T,TKey>`, use `ui:Paging.Enabled="True"`, read-only compact columns such as `Bind="Name"` (or `Bind="Value.Name"`) and provider sort/search. Keep row virtualization on. Select by key with `LoadByKeyAsync` and `SelectedItem`. `TX0250` flags operations that would scan unloaded rows.
+        - `LatestSnapshot<T>` can discard intermediate immutable readings. Bind a dashboard to `DataContext="{Bind Feed.Current}"`. Never coalesce commands, edits or alarms.
+        - In a trusted WPF executable run `dotnet typed-xaml verify App.csproj --scenario App.Checks.Run` with explicit assertions and disposable data. Inspect a Debug control capture with `dotnet typed-xaml explain save.json`.
+        - For frequently inactive direct expressions or MultiDataTrigger conditions, measure `TypedXamlActiveBranches` with `TypedXamlDirectBindings`. Use side-effect-free getters with correct change notifications. Active branch tracking defaults to off.
         - `<tx:Switch Value="{Bind EnumProp}"><tx:Case Is="Ready"><Main/></tx:Case><tx:Default><Fallback/></tx:Default></tx:Switch>` (enum `Is` values validated at compile time).
         - Use `<tx:Match Value="{Bind Page}">` with `<tx:When Type="local:OrdersVm"><TextBlock Text="{Bind OrderTitle}" /></tx:When>` to bind against a runtime subtype. Put derived types first and an optional `<tx:Default>` last. `TX0218` reports incompatible or unreachable branches.
         - `<tx:For Each="{Bind Items}"><Row/><tx:Empty><EmptyView/></tx:Empty></tx:For>`.

@@ -17,6 +17,8 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\src\TypedXaml.Wpf.Compiler\NativeCSharpSourceParser.cs" Link="NativeCSharpSourceParser.cs" />
+    <Compile Include="..\..\src\TypedXaml.Wpf.Compiler\NativeReferenceCache.cs" Link="NativeReferenceCache.cs" />
+    <Compile Include="..\..\src\TypedXaml.Wpf.Build.Tasks\NativeInputFile.cs" Link="NativeInputFile.cs" />
     <Compile Include="..\..\src\TypedXaml.Wpf.Compiler\GeneratorWorkerPolicy.cs" Link="GeneratorWorkerPolicy.cs" />
     <Compile Include="..\..\src\TypedXaml.Wpf.Build.Tasks\NativeFileBatch.cs" Link="NativeFileBatch.cs" />
     <Compile Include="..\..\src\TypedXaml.Wpf.Build.Tasks\NativeCompilerLaunch.cs" Link="NativeCompilerLaunch.cs" />

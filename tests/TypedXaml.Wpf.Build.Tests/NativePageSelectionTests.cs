@@ -7,6 +7,54 @@ namespace TypedXaml.Wpf.Build.Tests;
 
 public sealed class NativePageSelectionTests
 {
+    [Fact]
+    public async Task Generic_child_alone_selects_for_build_and_design_time_until_the_directive_is_removed()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml generic selection ");
+        try
+        {
+            const string page = """
+                <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:Example" x:Class="Example.Editor">
+                    <local:Picker g:TypeArguments="local:Supplier"/>
+                </UserControl>
+                """;
+            var path = Path.Combine(directory.FullName, "Editor.xaml");
+            File.WriteAllText(path, page);
+            var project = Path.Combine(directory.FullName, "Select.proj");
+            var task = Path.Combine(AppContext.BaseDirectory, "TypedXaml.Wpf.Build.Tasks.dll");
+            new XElement("Project",
+                new XElement("UsingTask", new XAttribute("TaskName", "WxsgSelectXaml"), new XAttribute("AssemblyFile", task)),
+                new XElement("Target", new XAttribute("Name", "Select"),
+                    new XElement("WxsgSelectXaml", new XAttribute("Pages", "Editor.xaml"),
+                        new XAttribute("DefaultCompile", "auto"), new XAttribute("ProjectDirectory", directory.FullName),
+                        new XAttribute("CollectDesignTimeInputs", true), new XAttribute("GlobalXmlnsPrefixes", "g=urn:typed-xaml"),
+                        new XAttribute("ManifestFile", Path.Combine(directory.FullName, "obj", "selection.inputs")),
+                        new XElement("Output", new XAttribute("TaskParameter", "SelectedPages"), new XAttribute("ItemName", "Selected")),
+                        new XElement("Output", new XAttribute("TaskParameter", "NativePages"), new XAttribute("ItemName", "Native")),
+                        new XElement("Output", new XAttribute("TaskParameter", "SelectionChanged"), new XAttribute("PropertyName", "Changed"))),
+                    new XElement("Message", new XAttribute("Importance", "high"),
+                        new XAttribute("Text", "Changed=$(Changed) Automatic=[@(Selected->'%(TypedXamlAutomaticSelection)')] Native=[@(Native)]")))).Save(project);
+
+            await Check("Changed=True Automatic=[true] Native=[]");
+            await Check("Changed=False Automatic=[true] Native=[]");
+            File.WriteAllText(path, page.Replace(" g:TypeArguments=\"local:Supplier\"", ""));
+            await Check("Changed=True Automatic=[] Native=[Editor.xaml]");
+
+            async Task Check(string expected)
+            {
+                var result = await BuildTaskTestHost.Run(project, "Select");
+                Assert.True(result.ExitCode == 0, result.Text);
+                Assert.Contains(expected, result.Text, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("true")]
     [InlineData("auto")]

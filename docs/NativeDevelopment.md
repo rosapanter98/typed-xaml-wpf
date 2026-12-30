@@ -321,7 +321,9 @@ still validate ordinary resource dictionaries when the count is zero.
 
 - For a page edit, the message lists up to three edited XAML file names.
   A binding context change or previous warnings can force unchanged pages
-  through validation again. Regenerated pages can produce identical output.
+  through validation again. With 3.10, warnings `TX0210`, `TX0246` and
+  `TX0247` require rechecking the affected pages only. Regenerated pages
+  can produce identical output.
 - `shared inputs changed` groups C# sources, references, generator inputs,
   configuration and page membership or metadata. These share one fingerprint.
   `no valid publication` covers a first build and damaged or missing outputs.
@@ -410,6 +412,21 @@ The worker can reuse authored C# syntax trees from its previous request
 (up to 4,096 files and 4,194,304 characters). It reopens and verifies
 each source and checks its path, parse options, encoding and checksum
 algorithm before reuse. Generated trees and compilations are rebuilt.
+
+In 3.10 the worker can also keep single-module assembly references from
+the previous request, up to 1,024 entries and 32 MiB of file content. It
+checks the position, path, aliases, reference properties and the hash of
+the complete file before reusing a reference. Replacing a DLL with one of
+the same size and timestamp still invalidates it. Other references go
+through Roslyn's file loader.
+
+For eligible unsigned C# projects targeting modern .NET on Core MSBuild,
+the SDK's temporary WPF markup project compiles metadata only. The
+temporary assembly declares a friend so the compiler keeps internal
+members needed by BAML. The parent compiles normally, with no additional
+friend. Set `TypedXamlMarkupReferenceAssembly` to `false` if custom tooling
+needs temporary method bodies. Desktop MSBuild, .NET Framework and
+explicitly signed projects keep their usual markup pipeline.
 
 The worker holds memory until its node exits, 60 seconds of inactivity or
 32 requests. A failed, cancelled or timed-out request retires the worker
@@ -842,6 +859,10 @@ On Visual Studio 2026 with the 3.9 compiler and extension, `-IncludeNavigation`
 also opens a version 2 binding capture. The observer checks that a stale
 editor buffer prevents navigation, then verifies the exact XAML location in
 the matching buffer. The receipt records `ProfileNavigationPassed`.
+With 3.10, the same check opens a control explanation and checks Quick
+Info, stale-source protection and F12 on the binding. This result is
+recorded separately as `ControlNavigationPassed`. The observer also checks
+the Watch preview for a named control and records `ControlWatchPassed`.
 
 Add `-IncludeOrdinaryBindingQuickAction` to check the stock binding typo repair.
 The probe uses the editor's Quick Actions service, applies the VSIX action,
@@ -1041,6 +1062,99 @@ Each view reads `Contract.Loan.Type.FullName` through a member supplied by
 the SDK's JSON generator. Both runs keep generators enabled. Run automatic
 reuse comparisons outside CI.
 
+### Edit one of 200 views
+
+To compare an ordinary edit against stock WPF, use two equivalent projects
+in one MSBuild host. Run this once per package with a fresh output directory.
+
+~~~powershell
+./eng/Measure-WpfBuild.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run 'stock') -ViewCounts 200 -AutomaticCompilerReuse -SharedCSharp -AgainstStock -Repetitions 8
+~~~
+
+The stock project has no Typed XAML package. The other project uses the
+default compiler reuse policy. The script checks both edited values, worker
+identity and repeatable assembly hashes within each project. Each block
+of four pairs balances which project builds first for both edited values.
+Use a multiple of four repetitions.
+
+On Windows x64 with SDK 10.0.405, each project had 200 views with two
+one-way bindings per view. Each edit changed a literal `Tag` on one view.
+Both projects exercised the WPF local-type pass and requested shared C#
+compilation. The fixture needs no peer-generated members. We ran 3.9,
+an earlier 3.10 build and the final 3.10 build, then reversed the order.
+Each run discarded two warm-up pairs and measured eight pairs. The table
+shows medians for each phase and the separately timed whole build.
+
+| Project | Edits | Typed XAML preparation | WPF markup | C# compilation | Whole build |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock WPF | 48 | — | 344 ms | 262 ms | 808 ms |
+| 3.9 | 16 | 215 ms | 461 ms | 436 ms | 1,370 ms |
+| 3.10 before the build changes | 16 | 163 ms | 452 ms | 437 ms | 1,284 ms |
+| 3.10 | 16 | 156 ms | 406 ms | 377 ms | 1,184 ms |
+
+The final build took 13.5% less time than 3.9. It still needed about
+376 ms more than stock WPF. Preparing XAML accounts for some of that gap.
+WPF also processes the rewritten markup and C# compiles the generated
+binding code. These timings describe a warm edit in a retained MSBuild
+host. Visual Studio's desktop MSBuild uses a different temporary assembly
+path.
+
+### Command-line builds of 200 views
+
+Running `Measure-WpfBuild.ps1` with `-ViewCounts 200 -Repetitions 2`
+starts a new `dotnet build` process with build servers disabled for each
+measurement. We ran each package twice in opposite orders, for four
+samples per typed project and eight stock samples per case. The medians
+exclude restore and the separate clean command.
+
+| Operation | Stock WPF | 3.9 | 3.10 |
+| --- | ---: | ---: | ---: |
+| Build after clean | 3,612 ms | 6,140 ms | 5,902 ms |
+| Edit one XAML view | 3,609 ms | 5,661 ms | 5,443 ms |
+| Edit an unrelated C# method | 3,565 ms | 5,770 ms | 5,550 ms |
+| No change immediately after the XAML edit | 585 ms | 736 ms | 788 ms |
+
+The no-change difference did not repeat. In a separate run on the
+same projects after the C# edit, we rotated all six build orders four
+times. Across 24 unchanged builds per configuration, the medians were
+1,040 ms for stock WPF, 1,350 ms for 3.9 and 1,296 ms for 3.10.
+Assembly and publication timestamps stayed unchanged. Logs before
+and after the run confirmed that MSBuild skipped C# compilation.
+The stock baseline also shifted substantially between runs, so these
+results do not establish a consistent change in no-op performance.
+
+### Edit with an outstanding warning
+
+Add `-WithPageWarning` to a compiler reuse run with at least three
+views to keep `TX0246` in the first view while editing another one.
+Use the same flags on 3.9 and 3.10. Compare both the number of regenerated
+pages and end-to-end build time. `-CheckBindingReports` also moves the
+warning page and verifies all `TX0241` source spans after reuse.
+
+For example, this run keeps one pending-edit warning in `View0001.xaml`
+and changes `View0100.xaml` on every build.
+
+~~~powershell
+./eng/Measure-WpfBuild.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run 'warning') -ViewCounts 200 -AutomaticCompilerReuse -SharedCSharp -WithPageWarning -Repetitions 4
+~~~
+
+On Windows x64 with SDK 10.0.405, two runs of each local package in
+opposite orders gave these medians. Each run excluded the first pair,
+then alternated fresh and reused compiler processes for four pairs.
+The script checked the page counts, one warning at the original page
+and consistent output assemblies for each edited value.
+
+| Compiler process | 3.9 preparation | 3.10 preparation | 3.9 whole build | 3.10 whole build |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh | 1,093 ms | 849 ms | 2,174 ms | 1,855 ms |
+| Reused | 353 ms | 170 ms | 1,467 ms | 1,166 ms |
+
+Version 3.9 regenerated all 200 pages. Version 3.10 retained 198 and
+regenerated the edited page and the page with the warning. With a reused
+compiler, the median preparation time fell by 52% and the whole build
+took 20.5% less time. Both run orders showed the improvement. WPF markup
+compilation and C# compilation still account for most of the elapsed time.
+
 Each mode uses one MSBuild host and submits separate incremental WPF builds
 with shared C# compilation disabled by default. Add `-SharedCSharp` to
 request Roslyn's compiler server for both legs. This does not change the
@@ -1142,6 +1256,48 @@ drives WPF's virtualizing panel through 100 offsets and checks each target's
 bound value. The update workload increments every row, drains layout and
 binding work, and verifies the final visible value. The detached grids preserve
 keyboard focus and the output records every sample.
+
+Use `-ConditionalExpressions` to measure direct expressions with
+inactive, active and changing conditions. Repeat in fresh directories
+with `-ActiveBranches` on 3.10 and `-StockMultiBinding` for the WPF
+comparison. The four text targets cover a conditional, AND, OR and a
+nested conditional. Each run verifies displayed values, the binding
+engine and source reads before reporting timings. WPF caches the other
+inputs when one child binding changes. Use multiples of 12 repetitions
+for balanced ordering. Check the always-active case for the cost of
+tracking a guard.
+
+For a grid with eight editable sums, add `-Summaries -RowCount 250000 -Repetitions 6`
+instead. The fixture updates one quantity or 64 scattered quantities
+and drains the dispatcher per batch. It checks all eight visible totals
+and counts reads of the seven other columns.
+
+For the large-data checks, run the matching optional Controls package
+against the same core archive. Each output folder must be new.
+
+~~~powershell
+$controls = Join-Path $run 'controls'
+./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $controls
+./eng/Measure-PagedGrid.ps1 -VerificationRoot $verified -ControlsRoot $controls -OutputRoot (Join-Path $run 'paging') -RowCount 1000000 -Repetitions 6 -Jumps 24
+dotnet "$controls/snapshots/bin/LatestSnapshotSmoke/release/LatestSnapshotSmoke.dll" --measure
+~~~
+
+The grid benchmark creates its own SQLite file. It checks a one-page
+cache first, then compares an eagerly loaded list to a six-page cache
+in alternating processes. Both grids virtualize their UI. Repeat with
+`-WpfBindings` in a fresh folder to isolate paging from direct cells.
+The snapshot run verifies paired values and a trigger, then measures
+dispatcher delivery under paced and bursty input. Run timings away from
+builds and interactive workloads. See [performance measurements](BindingComparison.md).
+
+After `Test-WpfMigrationTool.ps1`, run the installed command against a
+small app with a scenario that must pass and three that must fail.
+The check also reads a disabled button's capture with `dotnet typed-xaml explain`.
+Pass the migration script's output directory as `$toolRoot`.
+
+~~~powershell
+./eng/Test-BindingVerify.ps1 -VerificationRoot $verified -ToolRoot $toolRoot -OutputRoot (Join-Path $run 'verify')
+~~~
 
 For the [2.4 comparison](BindingComparison.md#collections-in-24), add
 `-Collections -RowCount 100000 -Repetitions 3` to `Measure-WpfBindings.ps1`.
@@ -1469,21 +1625,22 @@ gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $cand
 gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f full-matrix=true -f live-editor=both
 ```
 
-Before tagging 3.9, check that the dry run and Windows CI both passed on
+Before tagging 3.10, check that the dry run and Windows CI both passed on
 the exact release commit. Confirm both Visual Studio 2022 and 2026 passed
 the migration preview. The 2026 job also checks Cancel, Apply and one Undo,
-the model picker, the **Add missing enum cases** action and navigation from
-a binding capture to its XAML source.
+the model picker, the **Add missing enum cases** action, the Watch
+preview and navigation from both kinds of diagnostic capture to their
+XAML source.
 The dry run builds the selected commit and its pinned compiler with Git line
 endings and produces the package and symbols for review.
 
-For 3.9.0, rehearse the stable version on the integrated commit with
+For 3.10.0, rehearse the stable version on the integrated commit with
 `publish=false`, `publish-vsix=false` and `include-controls=true`. Once the
 core package passes verification, migration, VSIX, samples, installed
 consumers, desktop checks, compatibility, reproduction and ARM64 can run in
 parallel. Publication requires success from all nine jobs, including the core build.
 The compatibility job checks the exact package hash,
-upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0, 3.5.0, 3.6.0, 3.7.0 and 3.8.0 and rolls back
+upgrades a .NET 10 WPF app from 1.5.0, 2.10.2, 3.0.0, 3.3.0, 3.5.0, 3.6.0, 3.7.0, 3.8.0 and 3.9.0 and rolls back
 each time without clearing `bin` or `obj`. It also checks 34 consecutive
 Toolkit edits across compiler retirement. These checks block publication.
 A publishing run checks all selected NuGet IDs for conflicting contents

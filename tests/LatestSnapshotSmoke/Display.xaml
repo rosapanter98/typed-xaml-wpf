@@ -1,0 +1,30 @@
+<UserControl x:Class="LatestSnapshotSmoke.Display" DataType="Dashboard">
+    <UserControl.Resources>
+        <DataTemplate x:Key="Stock">
+            <StackPanel>
+                <TextBlock x:Name="Channel" Text="{Binding Channel, Mode=OneTime}" />
+                <TextBlock x:Name="Value" Text="{Binding Value, Mode=OneTime}" />
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Alert}" Value="True">
+                    <Setter TargetName="Channel" Property="Opacity" Value="0.5" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </UserControl.Resources>
+    <ContentPresenter x:Name="Surface" Content="{Bind Feed.Current}">
+        <ContentPresenter.ContentTemplate>
+            <DataTemplate DataType="{x:Type local:Reading}">
+                <StackPanel>
+                    <TextBlock x:Name="Channel" Text="{Bind Channel, Mode=OneTime}" />
+                    <TextBlock x:Name="Value" Text="{Bind Value, Mode=OneTime}" />
+                </StackPanel>
+                <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Bind Alert}" Value="True">
+                        <Setter TargetName="Channel" Property="Opacity" Value="0.5" />
+                    </DataTrigger>
+                </DataTemplate.Triggers>
+            </DataTemplate>
+        </ContentPresenter.ContentTemplate>
+    </ContentPresenter>
+</UserControl>

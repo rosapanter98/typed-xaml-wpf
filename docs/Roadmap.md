@@ -1,8 +1,31 @@
 # Typed XAML for WPF roadmap
 
-Read the [3.9 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
+Read the [3.10 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
+
+## 3.10.0 · From a model change to the visible result
+
+1. Catch [missing Toolkit notifications](Diagnostics.md#tx0247) at the
+   affected XAML, offer a C# correction and reject
+   [incompatible typed selections](Diagnostics.md#tx0248).
+2. [Skip inactive expression work](BindingComparison.md#binding-updates-and-summaries-in-310)
+   in nested conditions and conditional content. [Speed up repeated builds](NativeDevelopment.md#benchmark-wpf-builds)
+   by reusing verified references, compiling temporary markup metadata
+   and retaining unaffected pages when another view has a warning.
+3. Use [generic child controls](WpfCompatibility.md#generic-controls) with
+   checked item templates and inferred types.
+4. [Inspect a named control in Watch](BindingProfiler.md#explain-a-control),
+   follow commands to their C# handlers and
+   [compare an interaction](BindingProfiler.md#verify-a-wpf-interaction)
+   across binding modes.
+5. [Page large grids](LargeData.md) through a typed data source,
+   locate a selection by key and
+   present consistent revisions of a live data feed.
+
+Before tagging, repeat the [release checks](NativeDevelopment.md#release-a-version)
+on the exact candidate commit. Include an in-place upgrade and rollback
+from 3.9.0, both live editor jobs and a dry run with publishing disabled.
 
 ## 3.9.0 · Working with large grids and edited records
 
@@ -22,10 +45,6 @@ and the [release procedure](NativeDevelopment.md#release-a-version) covers publi
 5. Explain why a build reused or regenerated XAML. Reuse the compiler on
    eligible SDK builds and [watch saved expression edits](ExpressionHotReload.md)
    with the installed CLI. Run migration and extension checks in parallel.
-
-Before tagging, repeat the [release checks](NativeDevelopment.md#release-a-version)
-on the exact candidate commit. Include an in-place upgrade and rollback
-from 3.8.0, both live editor jobs and a dry run with publishing disabled.
 
 ## 3.8.0 · Migration, editing and runtime diagnostics
 

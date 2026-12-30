@@ -58,12 +58,14 @@ internal sealed class NativeBuildProfile
             hashes[page.GetAttribute("OriginalPath")] = page.GetAttribute("InputHash");
         var names = new List<string>(3);
         int changed = 0, rechecked = 0;
+        bool recheckedWarning = false;
         foreach (XmlElement page in candidate.SelectNodes("/NativeOutputs/Page")!)
         {
             if (hashes.TryGetValue(page.GetAttribute("OriginalPath"), out var prior) &&
                 prior.Length != 0 && prior == page.GetAttribute("InputHash"))
             {
                 rechecked++;
+                recheckedWarning |= previous.NeedsWarningCheck(page.GetAttribute("OriginalPath"));
                 continue;
             }
             changed++;
@@ -75,7 +77,8 @@ internal sealed class NativeBuildProfile
         {
             string cause = previous.HasBlockingWarnings ? "previous warnings" :
                 previous.Document.DocumentElement!.GetAttribute("BindingContext") !=
-                candidate.DocumentElement!.GetAttribute("BindingContext") ? "binding context changed" : "reuse unavailable";
+                candidate.DocumentElement!.GetAttribute("BindingContext") ? "binding context changed" :
+                recheckedWarning ? "previous warnings" : "reuse unavailable";
             reason += $", {rechecked} rechecked, {cause}";
         }
 

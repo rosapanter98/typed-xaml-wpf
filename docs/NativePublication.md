@@ -79,8 +79,11 @@ For a project with several selected pages, a local edit to a standard WPF
 factory, source map and event checks for untouched pages. The compiler still
 reads the current XAML and runs the project's generators. Changes to generated
 members, XAML base classes, application resources, dictionaries or other
-shared inputs trigger fresh preparation. A previous run with warnings also
-gets a full pass on edits, preserving the diagnostic order.
+shared inputs trigger fresh preparation. Starting in 3.10, an edit also
+rechecks pages with `TX0210`, `TX0246` or `TX0247` in the previous build.
+Clean pages can still be reused. Other warnings require a full pass. This
+keeps warnings in page order and applies the current warning policy before
+replacing the previous publication.
 
 The build task takes the reusable files from the last verified record. It
 checks their hashes again before committing the new publication. A diagnostic

@@ -1176,7 +1176,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
                     private void DetachSource()
                     {
-                        DetachPath(0);
+                        {{(profiling ? "Profile[slot].Forget(this);\n            " : "")}}DetachPath(0);
                         source = null;
                         rowLink?.Detach();
                         global::System.Threading.Interlocked.Exchange(ref pending, 0);
@@ -1278,7 +1278,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                                     var lang = Language;
                                     cachedCulture = lang != null ? lang.GetSpecificCulture() : global::System.Globalization.CultureInfo.InvariantCulture;
                                 }
-                                {{(profiling ? "var sample = Profile[slot].Begin(); try {\n                    " : "")}}var next = ReadText(this, slot, currentRow, cachedCulture, firstChange{{(profiling ? ", out sample.Failed" : "")}});
+                                {{(profiling ? "var sample = currentRow == null ? Profile[slot].Begin() : Profile[slot].Begin(this, TextProperty); try {\n                    " : "")}}var next = ReadText(this, slot, currentRow, cachedCulture, firstChange{{(profiling ? ", out sample.Failed" : "")}});
                                 firstChange = 0; // A reentrant change may affect a different owner.
                                 if (!suspended && !dirty && !string.Equals(Text, next, global::System.StringComparison.Ordinal))
                                     {{(profiling ? "{ Text = next; sample.Wrote = true; }\n                    } catch { sample.Failed = true; throw; } finally { sample.End(); }" : "Text = next;")}}

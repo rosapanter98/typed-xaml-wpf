@@ -237,6 +237,9 @@ jobs:
           & ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $output
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true) { throw "Controls verification failed. See $output." }
+          if ([version]($result.PackageVersion.Split('-')[0]) -ge [version]'3.10.0') {
+              & ./eng/Measure-PagedGrid.ps1 -VerificationRoot $verified -ControlsRoot $output -OutputRoot "$output-paging" -RowCount 100000 -Jumps 5 -Repetitions 1
+          }
 
       - name: Build the examples gallery with the verified package
         shell: pwsh
@@ -476,7 +479,7 @@ jobs:
           $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path
           "VERIFIED_ROOT=$verified" >> $env:GITHUB_ENV
 
-      - name: Test WPF migration, package-free ejection and installed watch
+      - name: Test migration, package-free ejection, watch and WPF scenario verification
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-migration-$env:GITHUB_RUN_ATTEMPT"
@@ -501,6 +504,16 @@ jobs:
                   $watch.ConsumerSdk -cne $buildSdk -or $watch.LibraryPackageSHA256 -cne $candidate.PackageSHA256 -or
                   $watch.ToolPackageSHA256 -cne $result.PackageSHA256) {
                   throw 'The installed watch command did not verify the candidate tool and WPF package.'
+              }
+          }
+          if ([version]($candidate.PackageVersion.Split('-')[0]) -ge [version]'3.10.0') {
+              $checks = "$output-verify"
+              & ./eng/Test-BindingVerify.ps1 -VerificationRoot $env:VERIFIED_ROOT -ToolRoot $output -OutputRoot $checks
+              $scenarios = Get-Content -LiteralPath (Join-Path $checks 'result.json') -Raw | ConvertFrom-Json
+              if ($scenarios.Passed -ne $true -or $scenarios.PackageVersion -cne $candidate.PackageVersion -or
+                  $scenarios.ConsumerSdk -cne $buildSdk -or $scenarios.LibraryPackageSHA256 -cne $candidate.PackageSHA256 -or
+                  $scenarios.ToolPackageSHA256 -cne $result.PackageSHA256) {
+                  throw 'WPF scenario verification did not run against the candidate tool and WPF package.'
               }
           }
 

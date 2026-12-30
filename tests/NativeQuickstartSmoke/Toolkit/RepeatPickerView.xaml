@@ -1,0 +1,9 @@
+<UserControl x:Class="CheckoutDemo.RepeatPickerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:CheckoutDemo"
+             xmlns:tx="urn:typed-xaml"
+             x:DataType="local:Loan">
+    <local:Picker x:Name="Vendor" tx:TypeArguments="Auto"
+                  Options="{Bind Suppliers}" Selected="{Bind Supplier}" />
+</UserControl>

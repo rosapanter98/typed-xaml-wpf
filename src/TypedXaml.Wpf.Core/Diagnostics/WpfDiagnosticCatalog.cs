@@ -154,7 +154,11 @@ public static class WpfDiagnosticCatalog
             Create("TX0243", "Invalid WPF localization"),
             Create("TX0244", "Incomplete WPF translations", DiagnosticSeverity.Warning),
             Create("TX0245", "Missing WPF enum switch cases", DiagnosticSeverity.Warning),
-            Create("TX0246", "Conditional content can discard a pending text edit", DiagnosticSeverity.Warning)
+            Create("TX0246", "Conditional content can discard a pending text edit", DiagnosticSeverity.Warning),
+            Create("TX0247", "Missing dependent property notification", DiagnosticSeverity.Warning),
+            Create("TX0248", "Incompatible compiled binding source and target types"),
+            Create("TX0249", "Invalid generic WPF child control"),
+            Create("TX0250", "Unsupported local operation on paged rows")
         };
         return descriptors.ToImmutableDictionary(descriptor => descriptor.Id, StringComparer.Ordinal);
     }

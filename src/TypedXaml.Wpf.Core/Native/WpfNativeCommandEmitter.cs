@@ -8,8 +8,9 @@ internal static class WpfNativeCommandEmitter
     private const string NotifyRunning = "\n                PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(IsRunning)));";
     internal const string ConverterName = "__WXSG_MethodCommandConverter";
 
-    internal static void EmitHelpers(StringBuilder builder, string indent, bool exposeRunning)
+    internal static void EmitHelpers(StringBuilder builder, string indent, bool exposeRunning, bool profile)
     {
+        string Observe(string line) => profile ? "\n            " + line : "";
         builder.AppendLine(indent + "private sealed class " + ConverterName + "<TModel, TParent> : global::System.Windows.Data.IMultiValueConverter");
         foreach (var line in $$"""
             where TModel : class
@@ -57,12 +58,12 @@ internal static class WpfNativeCommandEmitter
                     private readonly global::System.WeakReference<TModel> context = new global::System.WeakReference<TModel>(null);
                     private readonly global::System.WeakReference<TParent> parentContext;
                     private readonly __WXSG_MethodCommandConverter<TModel, TParent> converter;
-                    private bool running;{{(exposeRunning ? BusyProperties : "")}}
+                    private bool running;{{(exposeRunning ? BusyProperties : "")}}{{Observe("private readonly global::TypedXaml.Wpf.Diagnostics.BindingProfiler.MethodState observation;")}}
 
                     internal MethodCommand(global::System.Windows.DependencyObject target, __WXSG_MethodCommandConverter<TModel, TParent> converter)
                     {
                         this.target = new global::System.WeakReference<global::System.Windows.DependencyObject>(target);
-                        this.converter = converter;
+                        this.converter = converter;{{Observe("    observation = global::TypedXaml.Wpf.Diagnostics.BindingProfiler.ObserveMethod(this);")}}
                         if (converter.usesParent)
                             parentContext = new global::System.WeakReference<TParent>(null);
                     }
@@ -71,7 +72,7 @@ internal static class WpfNativeCommandEmitter
 
                     internal void Update(TModel model, TParent parent)
                     {
-                        context.SetTarget(model);
+                        context.SetTarget(model);{{Observe("    observation.Reset();")}}
                         parentContext?.SetTarget(parent);
                         OnCanExecuteChanged();
                     }
@@ -96,7 +97,7 @@ internal static class WpfNativeCommandEmitter
                         model = null;
                         parent = null;
                         if (running || !target.TryGetTarget(out binding) || !binding.CheckAccess())
-                            return false;
+                            return false;{{Observe("    observation.Reset();")}}
                         var current = converter.attachedCommand == null
                             ? (binding as global::System.Windows.Input.ICommandSource)?.Command
                             : binding.GetValue(converter.attachedCommand);
@@ -126,7 +127,7 @@ internal static class WpfNativeCommandEmitter
                     {
                         try
                         {
-                            return converter.guard == null || converter.guard(model, parent);
+                            return {{(profile ? "observation.Check(converter.guard, model, parent)" : "converter.guard == null || converter.guard(model, parent)")}};
                         }
                         {{WpfNativeEventCalls.GuardExceptionFilter}}
                         {
@@ -137,7 +138,7 @@ internal static class WpfNativeCommandEmitter
 
                     private async void RunAsync(TModel model, TParent parent)
                     {
-                        running = true;
+                        running = true;{{Observe("    observation.Running = true;")}}
                         try
                         {
                             OnCanExecuteChanged();{{(exposeRunning ? NotifyRunning : "")}}
@@ -145,7 +146,7 @@ internal static class WpfNativeCommandEmitter
                         }
                         finally
                         {
-                            running = false;
+                            running = false;{{Observe("        observation.Running = false;")}}
                             OnCanExecuteChanged();{{(exposeRunning ? NotifyRunning : "")}}
                         }
                     }

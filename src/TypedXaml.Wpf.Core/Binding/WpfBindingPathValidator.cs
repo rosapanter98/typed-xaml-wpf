@@ -133,9 +133,10 @@ internal static partial class WpfBindingPathValidator
         BindingObserver? observe = null, bool implicitExtensions = false)
     {
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
+        var genericChildren = preparation?.HasGenericChildren == true;
         var context = new BindingContext(document, compilation, XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation),
             diagnostics, false, false, false, recordMissingBindingMember: recordMissingBindingMember,
-            implicitExtensions: implicitExtensions);
+            implicitExtensions: preparation?.ImplicitExtensions ?? implicitExtensions);
         if (resourceDictionary)
         {
             var root = document.RootObject;
@@ -152,7 +153,7 @@ internal static partial class WpfBindingPathValidator
         var codeBehindDataType = findings is not null && observe is null
             ? InferCodeBehindDataContextType(document, compilation, cancellationToken) : null;
         var pageNames = nativeRowTypes && findings is null
-            ? new Lazy<PageNames>(() => CollectPageNames(context, cancellationToken)) : null;
+            ? new Lazy<PageNames>(() => CollectPageNames(context, cancellationToken, genericChildren)) : null;
         Walk(document.RootObject, context);
         return diagnostics.Where(diagnostic => diagnostic.Id is DiagnosticId or ElementPathDiagnosticId or
             DefaultTwoWayDiagnosticId or ItemPathDiagnosticId).ToImmutableArray();
@@ -163,7 +164,10 @@ internal static partial class WpfBindingPathValidator
             bool inheritedCodeBehindHint = false)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, parent.WithXmlNamespaces(node.XmlNamespaces));
+            var nodeContext = parent.WithXmlNamespaces(node.XmlNamespaces);
+            var genericType = genericChildren && WpfNativeGenericTypes.HasDirective(node)
+                ? WpfNativeGenericTypes.Resolve(node, nodeContext) : null;
+            var type = genericType ?? TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, nodeContext);
             // Unsupported scope annotations are diagnosed by native preparation.
             // This entry point must never open such scopes on its own.
             if (resourceDictionary && !string.IsNullOrWhiteSpace(node.DataType) &&
@@ -186,7 +190,8 @@ internal static partial class WpfBindingPathValidator
             if (isClasslessControlTemplate)
                 parent = parent.WithoutCompiledBindings();
             var scope = WpfSemanticBinder.ResolveObjectScope(node, parent,
-                inferNativeDataTemplate: resourceDictionary || nativeRowTypes, nativeItemsSourceType: itemTemplateSource);
+                inferNativeDataTemplate: resourceDictionary || nativeRowTypes, nativeItemsSourceType: itemTemplateSource,
+                nativeObjectType: genericType);
             var current = scope.Context;
             if (findings is not null && node.DataType is null && current.DataType is not null &&
                 StyleMaySetDataContext(node, type, current, resources))

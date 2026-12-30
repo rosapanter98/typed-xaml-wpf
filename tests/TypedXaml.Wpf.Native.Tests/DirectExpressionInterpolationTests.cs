@@ -19,6 +19,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using TypedXaml.Wpf.Core.Native;
 using XamlToCSharpGenerator.Core.Models;
 using Xunit;
+using static TypedXaml.Wpf.Native.Tests.NativeDirectView;
 
 namespace TypedXaml.Wpf.Native.Tests;
 
@@ -426,10 +427,15 @@ public sealed class DirectExpressionInterpolationTests
             declarations: "xmlns:tx=\"urn:typed-xaml\" ", extraSource: ModelSource,
             implicitProperties: true, implicitExtensions: true, directBindings: true);
 
-    private static (Assembly Assembly, UserControl View) LoadLiveView(NativeFixture fixture)
+}
+
+internal static class NativeDirectView
+{
+    internal static (Assembly Assembly, UserControl View) LoadLiveView(NativeFixture fixture)
     {
         var compilation = fixture.Compilation.AddSyntaxTrees(
-            CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, cancellationToken: TestContext.Current.CancellationToken));
+            CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options,
+                cancellationToken: TestContext.Current.CancellationToken));
         using var pe = new MemoryStream();
         var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
@@ -438,7 +444,7 @@ public sealed class DirectExpressionInterpolationTests
         return (asm, ParseLiveView(asm, fixture.Result.PreparedXaml));
     }
 
-    private static UserControl ParseLiveView(Assembly asm, string preparedXaml)
+    internal static UserControl ParseLiveView(Assembly asm, string preparedXaml)
     {
         var asmName = asm.GetName().Name!;
         var xaml = Regex.Replace(preparedXaml, "\\s+x:Class=\"[^\"]+\"", string.Empty);
@@ -450,7 +456,7 @@ public sealed class DirectExpressionInterpolationTests
         return (UserControl)XamlReader.Load(xamlReader);
     }
 
-    private static void RunOnSta(Action action)
+    internal static void RunOnSta(Action action)
     {
         Exception? failure = null;
         var thread = new Thread(() =>

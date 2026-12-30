@@ -1,5 +1,57 @@
 # Changelog
 
+## [3.10.0]
+
+### Check the model behind a binding
+
+- Warn when a computed property used by XAML relies on a Toolkit observable
+  member that does not announce the change (`TX0247`). Preview the C#
+  attribute from the binding in Visual Studio.
+- Catch incompatible typed bindings to custom dependency properties with
+  known registrations (`TX0248`). Converters and ordinary WPF bindings
+  retain their existing behavior.
+
+### Reduce repeated work
+
+- Opt in to `TypedXamlActiveBranches` with direct bindings to skip updates
+  from inactive branches in nested expressions, eligible `tx:If` and
+  `tx:Load` conditions and trigger rules.
+- Reuse verified assembly references in the compiler worker and skip
+  generating method bodies in eligible temporary WPF markup assemblies.
+  Set `TypedXamlMarkupReferenceAssembly=false` to use the usual temporary assembly.
+- Recheck pages with `TX0210`, `TX0246` or `TX0247` while retaining other
+  unchanged pages on eligible builds.
+- Refresh affected grid summaries after a named property change and include
+  pending edits to nested values when the same row also raises a notification.
+
+### Reuse generic controls
+
+- Close generic child controls with `tx:TypeArguments` or infer an item type
+  from a typed collection using `Auto`. Check the selection and inline item
+  template against the actual types. Report construction errors as `TX0249`.
+
+### Explain and verify a view
+
+- Inspect a live control's value source, command state and recent binding
+  activity in a Debug capture. Read it with `dotnet typed-xaml explain`
+  and follow a binding back to the XAML in Visual Studio 2026.
+- Copy a Watch expression for a named control with **Ctrl+.** and the Debug
+  profiler. Follow a Toolkit command to its handler or guard. Inspect the
+  last `When` result on generated method commands without running the guard again.
+- Run a trusted WPF scenario twice with `dotnet typed-xaml verify`. Compare
+  observations, require passing assertions and report the number of direct
+  sites that ran.
+
+### Load large grids and live data with Controls
+
+- Page a read-only DataGrid through `PagedRows<T, TKey>`. Write `Bind="Name"`
+  for a row member and locate a selection with `LoadByKeyAsync`. Delegate
+  sorting, search, F3 and key relocation to the provider. `TX0250` flags compact
+  operations that would edit the rows or scan the whole result locally.
+- Publish immutable readings through `LatestSnapshot<T>` and bind a
+  dashboard to `Feed.Current`. A newer pending reading replaces an older
+  one before the dispatcher presents it.
+
 ## [3.9.0]
 
 ### Find and edit rows

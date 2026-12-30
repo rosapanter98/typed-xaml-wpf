@@ -4,6 +4,23 @@ Visual Studio editor support for [TypedXaml.Wpf](https://rosapanter98.github.io/
 
 ![Typed XAML for WPF in Visual Studio](https://rosapanter98.github.io/typed-xaml-wpf/vsix-showcase.jpg)
 
+## What's new in 3.10.0
+
+With a 3.10 compiler, select the computed property in a typed binding
+that reports [TX0247](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Diagnostics.md#tx0247).
+Preview the missing `NotifyPropertyChangedFor` attribute in the Toolkit
+view model. The action requires an unambiguous, editable declaration.
+Complete and navigate generic control types in `tx:TypeArguments`.
+With the matching Controls package, IntelliSense follows `PagedRows`
+through compact columns such as `Bind="Name"` and `LatestSnapshot` through `Current`.
+In Visual Studio 2026, enable the Debug binding profiler and press **Ctrl+.**
+on a named page control to copy its Watch expression. Paste it while paused
+on the UI thread in the view. For Toolkit commands, follow links to the
+handler and its `CanExecute` guard when both can be resolved.
+Open a [control capture](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md#explain-a-control)
+in Visual Studio 2026 to inspect a cause with Quick Info and jump to a
+binding in matching XAML with F12.
+
 ## What's new in 3.9.0
 
 With a compatible compiler, IntelliSense offers grid search modes, filter

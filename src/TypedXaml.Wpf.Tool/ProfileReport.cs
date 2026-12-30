@@ -182,8 +182,9 @@ internal static partial class Program
             CheckObject(root, version == 1 ? 4 : 5);
             if (version == 2)
             {
-                if (!root.TryGetProperty("dispatcher", out var queue) ||
-                    !queue.TryGetProperty("waitBuckets", out var buckets) || buckets.GetArrayLength() != 5) throw Invalid();
+                if (!root.TryGetProperty("dispatcher", out var queue) || queue.ValueKind != JsonValueKind.Object ||
+                    !queue.TryGetProperty("waitBuckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array ||
+                    buckets.GetArrayLength() != 5) throw Invalid();
                 CheckObject(queue, 7);
             }
             else if (root.TryGetProperty("dispatcher", out _)) throw Invalid();

@@ -95,6 +95,7 @@ internal sealed class WpfNativeDirectDataTriggers
     private sealed record TriggerSpec(XElement Element, ImmutableArray<Test> Conditions, ImmutableArray<string> Targets)
     {
         internal string? ProfileSite { get; set; }
+        internal string? ProfileTarget { get; init; }
     }
 
     private sealed record Target(XElement Element, INamedTypeSymbol Type, INamedTypeSymbol RowType);
@@ -109,6 +110,8 @@ internal sealed class WpfNativeDirectDataTriggers
     private readonly List<(XAttribute BindingAttribute, IPropertySymbol Property, ImmutableArray<string> TargetProperties)> directBindings = new();
 
     internal bool HasEntries => entries.Count > 0;
+    internal bool ActiveBranches { get; set; }
+    internal bool ProfileTargets { get; set; }
     internal int TotalBindingCount => directBindings.Count;
 
     internal IEnumerable<(XAttribute BindingAttribute, IPropertySymbol Property, ImmutableArray<string> TargetProperties)> DirectTriggers =>
@@ -156,8 +159,9 @@ internal sealed class WpfNativeDirectDataTriggers
             targetElement.Parent is null || claimedElements.Contains((targetElement, true)))
             return;
 
-        var templateRoot = FindEnclosingDataTemplateRoot(targetElement);
-        if (templateRoot is null || !SharesTemplateDataContext(targetElement, templateRoot))
+        var templateRoot = context.SnapshotSource
+            ? WpfNativeSnapshotScope.DirectRoot(targetElement) : FindEnclosingDataTemplateRoot(targetElement);
+        if (templateRoot is null || !context.SnapshotSource && !SharesTemplateDataContext(targetElement, templateRoot))
             return;
 
         var styleNode = styleProperty.ObjectValues[0];
@@ -231,7 +235,7 @@ internal sealed class WpfNativeDirectDataTriggers
         // Validate all base Style setters target supported literal properties (no DynamicResource, EventSetter, etc.).
         foreach (var setterNode in baseSetterNodes)
         {
-            if (!TryParseSetter(setterNode, hostType, styleContext, out _))
+            if (!TryParseSetter(setterNode, hostType, styleContext, out _, out _))
                 return;
         }
 
@@ -294,9 +298,11 @@ internal sealed class WpfNativeDirectDataTriggers
                 return;
 
             var names = ImmutableArray.CreateBuilder<string>();
+            var matches = ProfileTargets ? new List<string>() : null;
             foreach (var setter in setters)
             {
                 var target = inline;
+                string? targetName = null;
                 if (target is null)
                 {
                     if (!elementsByLocation.TryGetValue((setter.Line, setter.Column), out var element) ||
@@ -304,14 +310,24 @@ internal sealed class WpfNativeDirectDataTriggers
                         !namedTargets.TryGetValue((template, name), out target) || target is null ||
                         !SymbolEqualityComparer.Default.Equals(target.RowType, rowType))
                         return;
+                    targetName = name;
                     if (source is null && !claimedElements.Contains((target.Element, false)))
                     {
                         source = target;
                         sourceName = name;
                     }
                 }
-                if (!TryParseSetter(setter, target.Type, scope, out var member, named: inline is null))
+                if (!TryParseSetter(setter, target.Type, scope, out var member, out var owner, named: inline is null))
                     return;
+                if (matches is not null)
+                {
+                    var check = targetName is null ? "" : target == source
+                        ? "global::System.Object.ReferenceEquals(origin, target) && "
+                        : "global::TypedXaml.Wpf.Diagnostics.BindingProfiler.IsTemplateTarget(origin, target, " +
+                            SymbolDisplay.FormatLiteral(targetName, true) + ") && ";
+                    matches.Add("(" + check + "dp == " + owner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) +
+                        "." + member + "Property)");
+                }
                 if (!targets.TryGetValue(target, out var props))
                     targets.Add(target, props = new(StringComparer.Ordinal));
                 props.Add(member);
@@ -319,7 +335,10 @@ internal sealed class WpfNativeDirectDataTriggers
                     names.Add(member);
             }
             var properties = names.ToImmutable();
-            triggers.Add(new TriggerSpec(trigger, conditions, properties));
+            triggers.Add(new TriggerSpec(trigger, conditions, properties)
+            {
+                ProfileTarget = matches is null ? null : "static (origin, target, dp) => " + string.Join(" || ", matches)
+            });
             foreach (var test in conditions)
                 bindings.Add((test.BindingAttribute, test.Property, properties));
         }
@@ -417,17 +436,18 @@ internal sealed class WpfNativeDirectDataTriggers
         foreach (var scope in scopes)
             EmitScope(sb, indent, className, scope.Key, scope.Max(entry => entry.Triggers.Length));
 
-        var plans = entries.Select(entry => new ConditionPlan(entry)).ToArray();
+        var plans = entries.Select(entry => new ConditionPlan(entry, ActiveBranches)).ToArray();
         var hasAnyHops = plans.Any(plan => plan.HasHops);
         var hasNestedHops = plans.Any(plan => plan.Hops.Any(hop => hop.ParentHop >= 0));
-        EmitChangeTracking(sb, indent, plans, hasAnyHops);
+        var hasGuards = plans.Any(plan => plan.Guards?.Any(guard => guard is not null) == true);
+        EmitChangeTracking(sb, indent, plans, hasAnyHops, hasGuards);
         EmitApplySlot(sb, indent, plans, hasAnyHops);
 
         // The trigger helper can also be compiled independently under C# 7.3.
         EmitRuntimeClasses(sb, indent, scopes.Length == 1
             ? scopes[0].Key + "StateProperty"
             : "named ? StateProperty : StyleStateProperty", hasAnyHops, hasNestedHops, targetQueue,
-            plans[0].Profiling);
+            plans[0].Profiling, hasGuards);
 
         sb.Append(indent).AppendLine("}");
         if (hasNamespace)
@@ -552,10 +572,11 @@ internal sealed class WpfNativeDirectDataTriggers
         internal TriggerCondition[] Conditions { get; }
         internal Dictionary<TriggerCondition, string> Results { get; } = new();
         internal Dictionary<TriggerCondition, int[]> ConditionSignals { get; } = new();
+        internal string?[]? Guards { get; }
         internal bool Incremental => Signals.Length > 1;
         internal bool HasHops => Hops.Length > 0;
 
-        internal ConditionPlan(Entry entry)
+        internal ConditionPlan(Entry entry, bool activeBranches)
         {
             Triggers = entry.Triggers;
             Conditions = entry.Triggers.SelectMany(trigger => trigger.Conditions)
@@ -622,14 +643,51 @@ internal sealed class WpfNativeDirectDataTriggers
             Hops = hopList.ToArray();
             for (var i = 0; i < Conditions.Length; i++)
                 Results.Add(Conditions[i], (Incremental ? "values.C" : "m") + i.ToString(CultureInfo.InvariantCulture));
+
+            if (!activeBranches || !Incremental || HasHops ||
+                !Triggers.Any(trigger => trigger.Conditions.Length > 1)) return;
+
+            // A signal can be skipped only when every use has the same earlier
+            // prerequisite. This includes other rules, comparisons and getters
+            // whose names differ only by case. Earlier signals are read first,
+            // so conflicting order across rules cannot introduce a cycle.
+            Guards = new string?[Signals.Length];
+            var seen = new bool[Signals.Length];
+            foreach (var trigger in Triggers)
+            {
+                TriggerCondition? previous = null;
+                foreach (var test in trigger.Conditions)
+                {
+                    // Expression groups run after simple comparisons. Keep every
+                    // input they observe live, including names used by another
+                    // rule, and never gate a simple test on an old expression.
+                    if (test.Condition.IsExpression)
+                    {
+                        foreach (var input in ConditionSignals[test.Condition])
+                        {
+                            seen[input] = true;
+                            Guards[input] = null;
+                        }
+                        previous = null;
+                        continue;
+                    }
+                    var signal = ConditionSignals[test.Condition][0];
+                    var guard = previous is not null && ConditionSignals[previous][0] < signal ? Results[previous] : null;
+                    if (!seen[signal]) Guards[signal] = guard;
+                    else if (Guards[signal] != guard) Guards[signal] = null;
+                    seen[signal] = true;
+                    previous = test.Condition;
+                }
+            }
         }
 
         internal string Affects(TriggerSpec trigger) =>
             "dirty.All" + string.Concat(trigger.Conditions.SelectMany(test => ConditionSignals[test.Condition])
-                .Distinct().Select(signal => " || dirty.P" + signal.ToString(CultureInfo.InvariantCulture)));
+                .Distinct().Select(signal => " || dirty.P" + signal.ToString(CultureInfo.InvariantCulture) +
+                    (Guards?[signal] is { } guard ? " && " + guard : "")));
     }
 
-    private static void EmitChangeTracking(StringBuilder sb, string indent, ConditionPlan[] plans, bool hasAnyHops)
+    private static void EmitChangeTracking(StringBuilder sb, string indent, ConditionPlan[] plans, bool hasAnyHops, bool hasGuards)
     {
         // Slots reuse the same field indices. State belongs to a single target element.
         var maxProperties = plans.Max(plan => plan.Signals.Length);
@@ -667,11 +725,36 @@ internal sealed class WpfNativeDirectDataTriggers
             sb.AppendLine();
         }
 
+        // Only the UI thread, outside a reentrant refresh, has a stable view
+        // of the cached tests. Workers always record the full set of changes.
+        var activeState = hasGuards ? ", TriggerState active = null" : "";
+        void EmitFlatSignals(ConditionPlan plan)
+        {
+            var signals = plan.Signals;
+            for (var p = 0; p < signals.Length; p++)
+            {
+                sb.Append(indent).Append(signals.Length == 1 ? "                return " : "                if (")
+                    .Append("string.Equals(name, ").Append(CodeGenUtilities.EscapeStringLiteral(signals[p].PropertyName))
+                    .Append(", global::System.StringComparison.OrdinalIgnoreCase)");
+                if (signals.Length == 1) sb.AppendLine(";");
+                else
+                {
+                    sb.Append(") {");
+                    if (plan.Guards?[p] is { } guard)
+                        sb.Append(" if (active != null && !active.").Append(guard).Append(") return false;");
+                    sb.Append(" changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; return true; }");
+                }
+            }
+            if (signals.Length > 1)
+                sb.Append(indent).AppendLine("                return false;");
+        }
+
         // While profiling, continue matching the sender and name after a queued
         // wildcard. Unrelated worker events must not count as dispatcher arrivals.
         if (!hasAnyHops)
         {
-            sb.Append(indent).AppendLine("    private static bool RecordChange(int slot, string name, ref Changes changes)");
+            sb.Append(indent).Append("    private static bool RecordChange(int slot, string name, ref Changes changes")
+                .Append(activeState).AppendLine(")");
             sb.Append(indent).AppendLine("    {");
             if (!plans[0].Profiling) sb.Append(indent).AppendLine("        if (changes.All) return true;");
             sb.Append(indent).AppendLine("        if (string.IsNullOrEmpty(name)) { changes.All = true; return true; }");
@@ -679,20 +762,8 @@ internal sealed class WpfNativeDirectDataTriggers
             sb.Append(indent).AppendLine("        {");
             for (var i = 0; i < plans.Length; i++)
             {
-                var signals = plans[i].Signals;
                 sb.Append(indent).Append("            case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
-                for (var p = 0; p < signals.Length; p++)
-                {
-                    sb.Append(indent).Append(signals.Length == 1 ? "                return " : "                if (")
-                        .Append("string.Equals(name, ").Append(CodeGenUtilities.EscapeStringLiteral(signals[p].PropertyName))
-                        .Append(", global::System.StringComparison.OrdinalIgnoreCase)");
-                    if (signals.Length == 1)
-                        sb.AppendLine(";");
-                    else
-                        sb.Append(") { changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; return true; }");
-                }
-                if (signals.Length > 1)
-                    sb.Append(indent).AppendLine("                return false;");
+                EmitFlatSignals(plans[i]);
             }
             sb.Append(indent).AppendLine("            default:");
             sb.Append(indent).AppendLine("                return false;");
@@ -702,7 +773,8 @@ internal sealed class WpfNativeDirectDataTriggers
             return;
         }
 
-        sb.Append(indent).AppendLine("    private static bool RecordChange(int slot, object source, object[] hopOwners, object sender, string name, ref Changes changes)");
+        sb.Append(indent).Append("    private static bool RecordChange(int slot, object source, object[] hopOwners, object sender, string name, ref Changes changes")
+            .Append(activeState).AppendLine(")");
         sb.Append(indent).AppendLine("    {");
         if (!plans[0].Profiling) sb.Append(indent).AppendLine("        if (changes.All) return true;");
         sb.Append(indent).AppendLine("        switch (slot)");
@@ -717,18 +789,7 @@ internal sealed class WpfNativeDirectDataTriggers
             {
                 sb.Append(indent).AppendLine("                if (!global::System.Object.ReferenceEquals(sender, source)) return false;");
                 sb.Append(indent).AppendLine("                if (string.IsNullOrEmpty(name)) { changes.All = true; return true; }");
-                for (var p = 0; p < signals.Length; p++)
-                {
-                    sb.Append(indent).Append(signals.Length == 1 ? "                return " : "                if (")
-                        .Append("string.Equals(name, ").Append(CodeGenUtilities.EscapeStringLiteral(signals[p].PropertyName))
-                        .Append(", global::System.StringComparison.OrdinalIgnoreCase)");
-                    if (signals.Length == 1)
-                        sb.AppendLine(";");
-                    else
-                        sb.Append(") { changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; return true; }");
-                }
-                if (signals.Length > 1)
-                    sb.Append(indent).AppendLine("                return false;");
+                EmitFlatSignals(plan);
             }
             else
             {
@@ -784,7 +845,7 @@ internal sealed class WpfNativeDirectDataTriggers
 
     // Conditions and reads are shared across rules. Sample the evaluation once
     // per affected rule, including the time spent on the shared work.
-    private static void EmitBeginSamples(StringBuilder sb, string indent, ConditionPlan plan, string rowType)
+    private static void EmitBeginSamples(StringBuilder sb, string indent, ConditionPlan plan, string rowType, bool named)
     {
         sb.Append(indent).Append("var typedRow = rowObj is ").Append(rowType).AppendLine(";");
         for (var t = 0; t < plan.Triggers.Length; t++)
@@ -800,7 +861,8 @@ internal sealed class WpfNativeDirectDataTriggers
             sb.Append(indent).Append("if (compareMatch && evaluating").Append(index).Append(") ")
                 .Append(trigger.ProfileSite).AppendLine(".Notify();");
             sb.Append(indent).Append("var sample").Append(index).Append(" = evaluating").Append(index)
-                .Append(" ? ").Append(trigger.ProfileSite).AppendLine(".Begin() : default;");
+                .Append(" ? ").Append(trigger.ProfileSite).Append(".Begin(element, null, ").Append(trigger.ProfileTarget)
+                .Append(named ? ", true" : "").AppendLine(") : default;");
         }
         sb.Append(indent).AppendLine("try");
         sb.Append(indent).AppendLine("{");
@@ -845,7 +907,7 @@ internal sealed class WpfNativeDirectDataTriggers
             var outer = indent;
             if (plan.Profiling)
             {
-                EmitBeginSamples(sb, indent + "                ", plan, rowTypeName);
+                EmitBeginSamples(sb, indent + "                ", plan, rowTypeName, entry.SourceName is not null);
                 indent += "    ";
             }
             if (!plan.Incremental)
@@ -881,6 +943,10 @@ internal sealed class WpfNativeDirectDataTriggers
                     .Append((1 << t).ToString(CultureInfo.InvariantCulture)).Append(" : 0)");
             }
             sb.AppendLine(";");
+            if (plan.Profiling)
+                for (var t = 0; t < entry.Triggers.Length; t++)
+                    sb.Append(indent).Append("                sample").Append(t.ToString(CultureInfo.InvariantCulture))
+                        .Append(".Branch = (mask & ").Append((1 << t).ToString(CultureInfo.InvariantCulture)).AppendLine(") != 0;");
             sb.Append(indent).AppendLine("                int changes = mask ^ lastMask;");
             sb.Append(indent).AppendLine("                if (invalidated || changes == 0) return;");
 
@@ -1003,6 +1069,13 @@ internal sealed class WpfNativeDirectDataTriggers
 
     private static void EmitReads(StringBuilder sb, string indent, ConditionPlan plan)
     {
+        // Snapshot before updating any comparisons. A newly enabled branch
+        // must read the latest value even when its notification was skipped.
+        if (plan.Guards is { } guards)
+            for (var i = 0; i < guards.Length; i++)
+                if (guards[i] is { } guard)
+                    sb.Append(indent).Append("bool wasActive").Append(i.ToString(CultureInfo.InvariantCulture))
+                        .Append(" = ").Append(guard).AppendLine(";");
         var simpleBySignal = plan.Conditions
             .Where(c => !c.IsExpression)
             .GroupBy(c => plan.ConditionSignals[c][0]);
@@ -1011,8 +1084,19 @@ internal sealed class WpfNativeDirectDataTriggers
             var signal = sigGroup.Key;
             if (plan.Incremental)
             {
-                sb.Append(indent).Append("if (dirty.All || dirty.P")
-                    .Append(signal.ToString(CultureInfo.InvariantCulture)).AppendLine(")");
+                var index = signal.ToString(CultureInfo.InvariantCulture);
+                sb.Append(indent);
+                if (plan.Guards?[signal] is { } guard)
+                {
+                    // Unset every comparison, even Value="False". A later
+                    // condition may itself depend on one of these results.
+                    sb.Append("if (!").Append(guard).Append(") {");
+                    foreach (var test in sigGroup) sb.Append(' ').Append(plan.Results[test]).Append(" = false;");
+                    sb.AppendLine(" }");
+                    sb.Append(indent).Append("else if (!wasActive").Append(index).Append(" || ");
+                }
+                else sb.Append("if (");
+                sb.Append("dirty.All || dirty.P").Append(index).AppendLine(")");
                 sb.Append(indent).AppendLine("{");
             }
             var pad = plan.Incremental ? indent + "    " : indent;
@@ -1072,8 +1156,8 @@ internal sealed class WpfNativeDirectDataTriggers
         }
     }
 
-    private static void EmitRuntimeClasses(StringBuilder sb, string indent, string stateProperty, bool hasAnyHops,
-        bool hasNestedHops, string? targetQueue, bool profiling)
+    private void EmitRuntimeClasses(StringBuilder sb, string indent, string stateProperty, bool hasAnyHops,
+        bool hasNestedHops, string? targetQueue, bool profiling, bool hasGuards)
     {
         sb.Append(indent).AppendLine("    private static readonly object BoxedTrue = true;");
         sb.Append(indent).AppendLine("    private static readonly object BoxedFalse = false;");
@@ -1110,7 +1194,7 @@ internal sealed class WpfNativeDirectDataTriggers
             sb.Append(indent).AppendLine("        private bool profiledRow;");
         sb.Append(indent).AppendLine("        private bool refreshing;");
         sb.Append(indent).AppendLine("        private bool invalidated;");
-        sb.Append(indent).AppendLine("        private ConditionValues values;");
+        sb.Append(indent).Append("        ").Append(hasGuards ? "internal" : "private").AppendLine(" ConditionValues values;");
         sb.Append(indent).AppendLine("        private volatile int rowGeneration;");
         sb.Append(indent).AppendLine("        private int queuedGeneration;");
         sb.Append(indent).AppendLine("        private int reservation;");
@@ -1225,6 +1309,7 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.AppendLine();
         sb.Append(indent).AppendLine("        internal void SuspendRow()");
         sb.Append(indent).AppendLine("        {");
+        if (profiling) sb.Append(indent).AppendLine("            ForgetProfiles();");
         sb.Append(indent).AppendLine("            invalidated = true;");
         sb.Append(indent).AppendLine("            currentRow = global::System.Windows.Data.BindingOperations.DisconnectedSource;");
         sb.Append(indent).AppendLine("            DetachSource();");
@@ -1239,7 +1324,10 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("            }");
         sb.Append(indent).AppendLine("            currentRow = row;");
         if (profiling)
+        {
+            sb.Append(indent).AppendLine("            ForgetProfiles();");
             sb.Append(indent).AppendLine("            profiledRow = false;");
+        }
         sb.Append(indent).AppendLine("            Refresh(new Changes { All = true });");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
@@ -1351,6 +1439,7 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("        private void Disconnect()");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            if (!connected) return;");
+        if (profiling) sb.Append(indent).AppendLine("            ForgetProfiles();");
         sb.Append(indent).AppendLine("            connected = false;");
         sb.Append(indent).AppendLine("            contextOwner.DataContextChanged -= contextChanged;");
         sb.Append(indent).AppendLine("            invalidated = true;");
@@ -1358,6 +1447,22 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("            DetachSource();");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
+        if (profiling)
+        {
+            sb.Append(indent).AppendLine("        private void ForgetProfiles()");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            switch (slot)");
+            sb.Append(indent).AppendLine("            {");
+            for (var i = 0; i < entries.Count; i++)
+            {
+                sb.Append(indent).Append("                case ").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(":");
+                foreach (var trigger in entries[i].Triggers)
+                    sb.Append(indent).Append("                    ").Append(trigger.ProfileSite).AppendLine(".Forget(contextOwner);");
+                sb.Append(indent).AppendLine("                    break;");
+            }
+            sb.Append(indent).AppendLine("            }");
+            sb.Append(indent).AppendLine("        }");
+        }
         sb.Append(indent).AppendLine("        internal void OnSourcePropertyChanged(object sender, global::System.ComponentModel.PropertyChangedEventArgs args)");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            var generation = rowGeneration;");
@@ -1368,10 +1473,12 @@ internal sealed class WpfNativeDirectDataTriggers
         sb.Append(indent).AppendLine("            var name = args?.PropertyName;");
         sb.Append(indent).AppendLine("            if (element.Dispatcher.CheckAccess())");
         sb.Append(indent).AppendLine("            {");
+        // PropertyName can be overridden and replace the row before returning.
+        sb.Append(indent).AppendLine("                if (generation != rowGeneration) return;");
         sb.Append(indent).AppendLine("                Changes changes = default;");
-        sb.Append(indent).AppendLine(hasAnyHops
-            ? "                if (RecordChange(slot, source, hopOwners, sender, name, ref changes)) Refresh(changes);"
-            : "                if (RecordChange(slot, name, ref changes)) Refresh(changes);");
+        sb.Append(indent).Append("                if (RecordChange(slot, ")
+            .Append(hasAnyHops ? "source, hopOwners, sender, " : "").Append("name, ref changes")
+            .Append(hasGuards ? ", refreshing ? null : this" : "").AppendLine(")) Refresh(changes);");
         sb.Append(indent).AppendLine("                return;");
         sb.Append(indent).AppendLine("            }");
         // A recycled presenter must not consume a previous row's flags or worker context.
@@ -2023,9 +2130,10 @@ internal sealed class WpfNativeDirectDataTriggers
         XamlObjectNode setterNode,
         INamedTypeSymbol hostType,
         BindingContext context,
-        out string property, bool named = false)
+        out string property, out INamedTypeSymbol dependencyOwner, bool named = false)
     {
         property = null!;
+        dependencyOwner = null!;
         if (setterNode.Condition is not null || setterNode.Key is not null || setterNode.FactoryMethod is not null ||
             !setterNode.ConstructorArguments.IsDefaultOrEmpty ||
             !setterNode.ChildObjects.IsDefaultOrEmpty ||
@@ -2082,8 +2190,9 @@ internal sealed class WpfNativeDirectDataTriggers
 
         // The original WPF Setter performs literal conversion (including brush freezing).
         // Do not copy framework converters or write through a possibly hidden CLR wrapper.
-        if (FindDependencyPropertyOwner(propertyOwner, memberName) is null)
+        if (FindDependencyPropertyOwner(propertyOwner, memberName) is not { } owner)
             return false;
+        dependencyOwner = owner;
         property = memberName;
         return true;
     }

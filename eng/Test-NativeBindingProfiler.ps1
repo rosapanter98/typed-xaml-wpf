@@ -84,9 +84,45 @@ try {
             }
         }
     }
+    $scenarios = $cases.Label
+    if ([version]($verified.PackageVersion.Split('-')[0]) -ge [version]'3.10.0') {
+        # A selected page can have a named control and no generated binding file.
+        # Compile and execute the same call the editor puts in Watch.
+        $staticSource = New-Item -ItemType Directory -Path "$run/static-source"
+        Copy-Item -LiteralPath $project,"$source/NuGet.Config","$source/global.json" -Destination $staticSource.FullName
+        @'
+<UserControl x:Class="ProfileProbe.ProbeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:tx="urn:typed-xaml">
+    <Button x:Name="Save" IsEnabled="False" Content="private-value" />
+</UserControl>
+'@ | Set-Content -LiteralPath "$run/static-source/ProbeView.xaml"
+        @'
+namespace ProfileProbe;
+
+public partial class ProbeView : System.Windows.Controls.UserControl
+{
+    [STAThread]
+    public static int Main()
+    {
+        var view = new ProbeView();
+        view.InitializeComponent();
+        var state = global::TypedXaml.Wpf.Diagnostics.BindingProfiler.Describe(
+            view.Save, global::System.Windows.UIElement.IsEnabledProperty);
+        return state.Contains("Save.IsEnabled = false") && !state.Contains("private-value") ? 0 : 1;
+    }
+}
+'@ | Set-Content -LiteralPath "$run/static-source/Program.cs"
+        & dotnet build "$run/static-source/$name.csproj" -c Debug --artifacts-path "$run/static" --disable-build-servers --nologo -v:q -p:TypedXamlBindingProfiler=true
+        if ($LASTEXITCODE) { throw 'A selected page with no bindings could not compile the Watch expression.' }
+        & dotnet "$run/static/bin/$name/debug/$name.dll"
+        if ($LASTEXITCODE) { throw 'A static named control did not report its disabled state.' }
+        $scenarios += 'static'
+    }
     [pscustomobject]@{
         Passed = $true; PackageVersion = $verified.PackageVersion; PackageSHA256 = $verified.PackageSHA256
-        Scenarios = $cases.Label; Report = "$run/bindings.json"
+        Scenarios = $scenarios; Report = "$run/bindings.json"
     } | ConvertTo-Json | Set-Content "$run/result.json"
     Get-Content "$run/result.json"
 } finally {

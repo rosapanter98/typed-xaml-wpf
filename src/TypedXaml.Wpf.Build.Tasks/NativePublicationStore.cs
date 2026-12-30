@@ -293,10 +293,10 @@ internal sealed class NativePublicationStore
     }
 
     internal NativePublication Prepare(XmlDocument request, string signature, XmlDocument candidate,
-        string candidateRoot, string stagingDirectory, NativePublication? previous = null)
+        string candidateRoot, string stagingDirectory, NativePublication? previous = null, string? sharedInputs = null)
     {
         RequireMutation();
-        ReadOwner(request, previous);
+        var owner = ReadOwner(request, previous);
         if (candidate.DocumentElement?.Name != "NativeOutputs")
             throw new InvalidDataException("Invalid Native candidate output manifest.");
         if (signature.Length != 64 || !signature.All(Uri.IsHexDigit))
@@ -359,7 +359,7 @@ internal sealed class NativePublicationStore
         if (root.SelectSingleNode("Reuse") is not null)
             RestorePages(root, previous ?? throw new InvalidDataException("No previous Native publication."), dependencies);
 
-        var (inputs, carrier) = InstallContext(request);
+        var (inputs, carrier) = InstallContext(request, ReferenceEquals(owner, previous) ? previous : null, sharedInputs);
         dependencies.Add(inputs.Path, ("ContextInputs", inputs.Digest));
         dependencies.Add(carrier.Path, ("ContextCarrier", carrier.Digest));
         checkpoint?.Invoke("after-context");
@@ -369,16 +369,22 @@ internal sealed class NativePublicationStore
         root.SetAttribute("InputSignature", signature);
         root.SetAttribute("ContextManifestPath", inputs.Path);
         root.SetAttribute("ContextSourcePath", carrier.Path);
-        foreach (var dependency in dependencies.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        // FileInfo caches both fields on its first read. Fetch independent
+        // metadata in parallel, preserving descriptor and error order.
+        var ordered = dependencies.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).ToArray();
+        foreach (var (dependency, length, ticks) in NativeFileBatch.Process(ordered, entry =>
         {
-            var info = new FileInfo(dependency.Key);
+            var info = new FileInfo(entry.Key);
+            return (entry, info.Length, info.LastWriteTimeUtc.Ticks);
+        }, allowParallel: checkpoint is null))
+        {
             var file = output.CreateElement("File");
             file.SetAttribute("Path", dependency.Key);
             file.SetAttribute("Kind", dependency.Value.Kind);
             // Keep the expected digest so final validation detects a change after installation.
             file.SetAttribute("SHA256", dependency.Value.ExpectedDigest);
-            file.SetAttribute("Length", info.Length.ToString(CultureInfo.InvariantCulture));
-            file.SetAttribute("UtcTicks", info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
+            file.SetAttribute("Length", length.ToString(CultureInfo.InvariantCulture));
+            file.SetAttribute("UtcTicks", ticks.ToString(CultureInfo.InvariantCulture));
             root.AppendChild(file);
         }
 
@@ -426,7 +432,8 @@ internal sealed class NativePublicationStore
             }
             var original = marker.GetAttribute("OriginalPath");
             var entries = outputs[original];
-            if (entries.Count(item => item.Name == "Page" && item.GetAttribute("InputHash") == marker.GetAttribute("InputHash")) != 1)
+            if (previous.NeedsWarningCheck(original) ||
+                entries.Count(item => item.Name == "Page" && item.GetAttribute("InputHash") == marker.GetAttribute("InputHash")) != 1)
                 throw new InvalidDataException("No matching Native page for " + original);
             foreach (var entry in entries)
             {
@@ -650,8 +657,24 @@ internal sealed class NativePublicationStore
         }
     }
 
-    private ((string Path, string Digest) Inputs, (string Path, string Digest) Carrier) InstallContext(XmlDocument request)
+    private ((string Path, string Digest) Inputs, (string Path, string Digest) Carrier) InstallContext(
+        XmlDocument request, NativePublication? previous, string? sharedInputs)
     {
+        // The task computes SharedInputs over the entire retained manifest,
+        // excluding only page contents. A page edit needs the same context.
+        // Carry forward the verified digests, never a hash of the current files.
+        // Final validation still checks both files after the durable record write.
+        if (previous is not null && sharedInputs is { Length: 64 } &&
+            previous.Document.DocumentElement!.GetAttribute("SharedInputs") == sharedInputs)
+        {
+            var manifest = Path.GetFullPath(previous.InputsPath);
+            var source = Path.GetFullPath(previous.ContextPath);
+            CheckPrivatePath(manifest);
+            CheckPrivatePath(source);
+            string Digest(string path) => previous.Dependencies.Single(file =>
+                string.Equals(file.Path, path, StringComparison.OrdinalIgnoreCase)).Digest;
+            return ((manifest, Digest(manifest)), (source, Digest(source)));
+        }
         var key = HashBytes(Utf8.GetBytes(request.OuterXml)).Substring(0, 24);
         var folder = Path.Combine(ContentRoot, "contexts", key, "wxsg");
         var contextBytes = Utf8.GetBytes(SourceContent);
@@ -795,8 +818,7 @@ internal sealed class NativePublicationStore
     private static string HashFile(string path)
     {
         using var stream = File.OpenRead(path);
-        using var hash = SHA256.Create();
-        return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty);
+        return NativeFileBatch.Hash(stream);
     }
 }
 
@@ -890,6 +912,17 @@ internal sealed class NativePublication
     internal IReadOnlyList<NativeDependency> Dependencies { get; }
     internal IReadOnlyList<XmlElement> Outputs { get; }
     internal IReadOnlyList<NativeWarning> Warnings { get; }
-    internal bool HasBlockingWarnings => Warnings.Any(warning => warning.Entry.GetAttribute("Code") != "TX0241");
+    // Always revalidate pages with real warnings on an edit, even if their
+    // bytes match. Only known page-local diagnostics can spare the other pages.
+    private HashSet<string>? warningPages;
+    internal bool NeedsWarningCheck(string originalPath)
+    {
+        if (Warnings.Count == 0) return false;
+        warningPages ??= new HashSet<string>(Warnings.Where(w => w.Entry.GetAttribute("Code") != "TX0241")
+            .Select(w => w.Entry.GetAttribute("File")), StringComparer.OrdinalIgnoreCase);
+        return warningPages.Contains(originalPath);
+    }
+    internal bool HasBlockingWarnings => Warnings.Any(warning =>
+        warning.Entry.GetAttribute("Code") is not ("TX0241" or "TX0210" or "TX0246" or "TX0247"));
     internal IEnumerable<string> Files => Dependencies.Select(file => file.Path).Append(RecordPath);
 }

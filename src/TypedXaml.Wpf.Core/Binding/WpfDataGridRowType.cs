@@ -78,6 +78,11 @@ internal static class WpfDataGridRowType
         IsCanonicalProperty(ResolveProperty(name, propertyXmlNamespace, objectXmlNamespace, gridType, context),
             "DataGrid", member, context);
 
+    internal static bool IsSelectorMember(string name, string propertyXmlNamespace, string objectXmlNamespace,
+        INamedTypeSymbol? gridType, string member, BindingContext context) =>
+        IsCanonicalProperty(ResolveProperty(name, propertyXmlNamespace, objectXmlNamespace, gridType, context),
+            "Primitives.Selector", member, context);
+
     internal static bool IsColumnsProperty(XamlPropertyElement property, string objectXmlNamespace,
         INamedTypeSymbol? gridType, BindingContext context) =>
         IsSameOrDerived(gridType, FrameworkType("DataGrid", context)) &&
@@ -159,6 +164,12 @@ internal static class WpfDataGridRowType
         IsDataGridColumn(columnType, context) &&
         IsCanonicalProperty(ResolveProperty(name, propertyXmlNamespace, objectXmlNamespace, columnType, context),
             "DataGridColumn", "ClipboardContentBinding", context);
+
+    internal static bool IsColumnReadOnlyProperty(string name, string propertyXmlNamespace,
+        string objectXmlNamespace, INamedTypeSymbol? columnType, BindingContext context) =>
+        XamlPropertyTokenSemantics.IsPropertyElementName(name, "IsReadOnly") &&
+        IsCanonicalProperty(ResolveProperty(name, propertyXmlNamespace, objectXmlNamespace, columnType, context),
+            "DataGridColumn", "IsReadOnly", context);
 
     internal static string? GetPrimaryBindingMember(string name, string propertyXmlNamespace,
         string objectXmlNamespace, INamedTypeSymbol? columnType, BindingContext context)

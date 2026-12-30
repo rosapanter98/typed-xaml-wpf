@@ -33,9 +33,8 @@ public sealed partial class Form : FrameworkElement
 
     public Form()
     {
-        SubmitCommand = new FormCommand(() => !switching && Edit != null && !IsSaving && !IsValidating &&
-            (SaveCommand?.CanExecute(null) ?? SaveHandler != null), Submit);
-        DiscardCommand = new FormCommand(() => !switching && IsDirty && !IsSaving, () => TryDiscard());
+        SubmitCommand = new FormCommand(this, submit: true);
+        DiscardCommand = new FormCommand(this, submit: false);
         InitializeValidation();
         InitializeNavigation();
         content.SetValue(ScopeProperty, this);
@@ -60,6 +59,7 @@ public sealed partial class Form : FrameworkElement
 
     private void EditChanged(object? previous, object? current)
     {
+        ((FormCommand)SubmitCommand).InvalidateObservation();
         editRevision++;
         resetting = true;
         try
@@ -492,6 +492,7 @@ public sealed partial class Form : FrameworkElement
 
     private void CommandChanged(ICommand? previous, ICommand? current)
     {
+        ((FormCommand)SubmitCommand).InvalidateObservation();
         if (previous != null) CanExecuteChangedEventManager.RemoveHandler(previous, CanExecuteChanged);
         if (current != null) CanExecuteChangedEventManager.AddHandler(current, CanExecuteChanged);
         RefreshActions();
@@ -509,11 +510,68 @@ public sealed partial class Form : FrameworkElement
         ((FormCommand)DiscardCommand).Refresh();
     }
 
-    private sealed class FormCommand(Func<bool> enabled, Action execute) : ICommand
+    private sealed class FormCommand(Form form, bool submit) : ICommand
     {
+        private enum Observation : byte { Unknown, Checking, Invalidated, Rejected }
+        private Observation observation;
+
         public event EventHandler? CanExecuteChanged;
-        public bool CanExecute(object? parameter) => enabled();
-        public void Execute(object? parameter) { if (enabled()) execute(); }
-        internal void Refresh() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+        public bool CanExecute(object? parameter)
+        {
+            if (!submit) return !form.switching && form.IsDirty && !form.IsSaving;
+            // Only this command always passes null. A reentrant query or
+            // refresh invalidates the whole observation, including nested calls.
+            var nested = observation is Observation.Checking or Observation.Invalidated;
+            observation = nested ? Observation.Invalidated : Observation.Checking;
+            var rejected = false;
+            try
+            {
+                if (form.switching || form.Edit == null || form.IsSaving || form.IsValidating) return false;
+                if (form.SaveCommand is not { } command) return form.SaveHandler != null;
+                rejected = !command.CanExecute(null);
+                return !rejected;
+            }
+            finally
+            {
+                if (!nested)
+                    observation = rejected && observation == Observation.Checking ? Observation.Rejected : Observation.Unknown;
+            }
+        }
+
+        public void Execute(object? parameter)
+        {
+            if (!CanExecute(parameter)) return;
+            if (submit) form.Submit();
+            else form.TryDiscard();
+        }
+        internal void InvalidateObservation() => observation = observation is Observation.Checking or Observation.Invalidated
+            ? Observation.Invalidated : Observation.Unknown;
+
+        internal void Refresh()
+        {
+            InvalidateObservation();
+            CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        // Called only by the optional Debug profiler. Observe the live form
+        // without evaluating an application's SaveCommand or retaining its input.
+        internal string[] GetControlObservationsV1()
+        {
+            if (!form.CheckAccess()) return [];
+            var codes = new List<string> { submit ? "form-submit" : "form-discard" };
+            if (form.switching) codes.Add("form-switching");
+            if (form.IsSaving) codes.Add("form-saving");
+            if (submit)
+            {
+                if (form.Edit is null) codes.Add("form-no-edit");
+                if (form.IsValidating) codes.Add("form-validating");
+                if (form.HasErrors) codes.Add("form-errors");
+                if (form.SaveCommand is not null)
+                    codes.Add(observation == Observation.Rejected ? "form-save-command-rejected" : "command-unknown");
+                else if (form.SaveHandler is null) codes.Add("form-no-save");
+            }
+            else if (!form.IsDirty) codes.Add("form-clean");
+            return codes.ToArray();
+        }
     }
 }

@@ -1,4 +1,4 @@
-# Upgrading to TypedXaml.Wpf 3.9
+# Upgrading to TypedXaml.Wpf 3.10
 
 WPF bindings remain the default. Keep your view models, `DataType` declarations
 and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
@@ -15,20 +15,112 @@ The optional Controls package adds one assembly.
 | 3.6.0 | Check [the new grid, Controls, localization and editor features](#whats-new-in-37). |
 | 3.7.0 | Review [new defaults and opt-in features](#whats-new-in-38), especially generated Boolean columns and migration previews. |
 | 3.8.0 | Check [grid search, form handlers and profiling](#whats-new-in-39). |
+| 3.9.0 | Check [dependent notifications and binding types](#whats-new-in-310) in existing views. |
 
 Update the packages together. Worker text batching and the shared
 dispatcher queue remain opt-in.
 
-## Install 3.9.0
+## Install 3.10.0
 
 Update the package references your WPF project already uses. If you use a local
 build, add its package folder to your NuGet sources first.
 
 ```powershell
-dotnet add package TypedXaml.Wpf --version 3.9.0
+dotnet add package TypedXaml.Wpf --version 3.10.0
 # Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.9.0
+dotnet add package TypedXaml.Wpf.Controls --version 3.10.0
 ```
+
+## What's new in 3.10
+
+Rebuild with your existing settings first. [TX0247](Diagnostics.md#tx0247)
+warns when a computed value in the view can go stale after a Toolkit property
+changes. [TX0248](Diagnostics.md#tx0248) rejects incompatible values bound to
+custom dependency properties when the compiler can prove the mismatch.
+Check the selection and item types before adding a converter. For conversions
+registered dynamically at startup, use an explicit `Converter` or leave that
+property on ordinary `{Binding}`.
+
+Edits in a project with `TX0210`, `TX0246` or `TX0247` can now reuse
+[unaffected prepared pages](NativePublication.md). The build rechecks the
+page with the warning. The compiler worker can reuse verified metadata
+references. On eligible SDK builds WPF also uses a reference assembly for
+its temporary markup pass. If a custom build inspects the temporary method
+bodies, set `TypedXamlMarkupReferenceAssembly` to `false`. The final application
+assembly still contains its implementation. Grids with multiple
+[summaries](GridEditing.md#summarize-the-filtered-rows) can also skip
+columns unrelated to an edit.
+
+For [generic child controls](WpfCompatibility.md#generic-controls), use
+`tx:TypeArguments="local:Supplier"` or infer a type with
+`tx:TypeArguments="Auto"` and a typed collection. Existing handwritten
+subclasses and WPF's `x:TypeArguments` on generic roots keep working.
+
+Use the Debug profiler to [explain a disabled button](BindingProfiler.md#explain-a-control).
+In Visual Studio 2026 press **Ctrl+.** on the control's name to copy a Watch
+expression. You can also navigate to a Toolkit command's guard or handler.
+Before switching on direct bindings across an app,
+[compare one interaction](BindingProfiler.md#verify-a-wpf-interaction)
+in both modes with the new `verify` command.
+
+Two optional Controls APIs change how data reaches a view.
+[PagedRows](LargeData.md#page-a-read-only-grid) fetches a window of rows
+from a provider. A compact column can use `Bind="Name"` for a row property
+or `Bind="Value.Name"` to make the wrapper explicit. Locate a selection by
+key with `LoadByKeyAsync`. [LatestSnapshot](LargeData.md#show-the-latest-reading)
+delivers the newest complete reading to the UI. Existing lists and
+property notifications keep their current behavior.
+
+### Skip updates from inactive branches
+
+If a frequently changing property only matters some of the time, try this
+pair of settings and measure a representative interaction.
+
+```xml
+<PropertyGroup>
+  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+  <TypedXamlActiveBranches>true</TypedXamlActiveBranches>
+</PropertyGroup>
+```
+
+```xml
+<TextBlock Text="{= IsLive ? LiveLabel : SavedLabel}" />
+```
+
+While `IsLive` is false, a notification for `LiveLabel` alone can skip the
+read. Switching `IsLive` back to true reads the latest value. The guard and
+properties used on both sides stay active. The same rule applies to the
+Boolean `&&` and `||` operators. Escape `&&` as `&amp;&amp;` in XML.
+Nested decisions can also skip an inactive value.
+
+```xml
+<TextBlock Text="{= IsLive ? (HasPrice ? PriceLabel : PendingLabel) : SavedLabel}" />
+<tx:If When="{= IsLive &amp;&amp; HasPrice}">
+    <Button Content="Refresh" />
+</tx:If>
+```
+
+When the view shows the saved value, changes to `HasPrice` alone do no
+work in either expression. While live and waiting for a price, changes
+to `PriceLabel` can still be skipped. A notification for an intermediate
+computed property can wake the expression when it affects the current
+value. Keep the normal notifications for other consumers of that property.
+
+This applies to eligible direct expressions. Direct `MultiDataTrigger`
+conditions on simple properties can also skip work when every use of a
+property depends on the same earlier test. Eligible `tx:If` and `tx:Load`
+conditions use the view's data context. A template, a redirected data
+context or an unresolved style can keep a condition on WPF. If application
+styles or code change an ancestor's `DataContext` at runtime, keep the
+optimization off for that view. The compiler can only inspect the scopes
+it can see at build time. Ordinary WPF bindings, nested trigger paths and
+expression Hot Reload retain their existing behavior.
+Use side-effect-free getters and raise notifications for each computed
+property that changes. Resolve [TX0247](Diagnostics.md#tx0247) before timing the change.
+
+Tracking a condition adds work when every update matters. Leave
+`TypedXamlActiveBranches` off (the default) for those views, or remove
+that setting to keep direct bindings without the optimization.
 
 ## What's new in 3.9
 
@@ -738,7 +830,7 @@ the repository.
 
 ```powershell
 dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.9.0
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.10.0
 ```
 
 If the manifest already lists the tool, use `dotnet tool update` in place of

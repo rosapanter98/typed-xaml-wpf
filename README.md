@@ -65,7 +65,17 @@ dotnet add package TypedXaml.Wpf
 
 Add `DataType="local:MyViewModel"` on a `Window` or `UserControl` — no extra `xmlns` required in compact mode (explicit `tx:` prefix still works everywhere). See the [Quickstart](docs/Quickstart.md) or [Annotated Checkout Window](docs/CheckoutView.md).
 
-**[New in 3.9.0](CHANGELOG.md#390)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+**[New in 3.10.0](CHANGELOG.md#3100)** · [Upgrade guide](docs/Upgrade3.md) · [Controls defaults and rollback](docs/Upgrade3.md#4-control-defaults)
+
+In 3.10, [check computed values that can go stale](docs/Diagnostics.md#tx0247)
+and [catch incompatible picker selections](docs/Diagnostics.md#tx0248)
+when you build. Visual Studio can suggest the missing Toolkit notification
+from the XAML that reads the property. Views with frequently changing data
+can [skip updates from inactive branches](docs/Upgrade3.md#skip-updates-from-inactive-branches).
+Use [generic controls](docs/WpfCompatibility.md#generic-controls),
+[inspect a disabled button in Watch](docs/BindingProfiler.md#explain-a-control) and
+[verify a WPF interaction](docs/BindingProfiler.md#verify-a-wpf-interaction).
+The optional Controls package can [page a grid and display live readings](docs/LargeData.md).
 
 In 3.9, [find a loan without losing the current selection](docs/GridEditing.md#find-a-row-without-hiding-the-others),
 [filter dates or numbers by range](docs/GridEditing.md#filter-a-range-of-numbers-or-dates)

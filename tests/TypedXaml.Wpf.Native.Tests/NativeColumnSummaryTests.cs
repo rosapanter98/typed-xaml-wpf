@@ -93,7 +93,9 @@ public sealed class NativeColumnSummaryTests
                     set { quantity = value; Raise(nameof(Quantity)); }
                 }
                 public void Refresh(int value) { quantity = value; Raise(""); }
-                public decimal UnitPrice { get => unitPrice; set { unitPrice = value; Raise(nameof(UnitPrice)); } }
+                public int DoubleQuantity => Quantity * 2;
+                public int PriceReads;
+                public decimal UnitPrice { get { PriceReads++; return unitPrice; } set { unitPrice = value; Raise(nameof(UnitPrice)); } }
                 public long? Balance { get; set; }
                 public ulong Units { get; set; }
                 public double? Rating { get => rating; set { rating = value; Raise(nameof(Rating)); } }
@@ -778,6 +780,163 @@ public sealed class NativeColumnSummaryTests
     }
 
     [Fact]
+    public void Named_changes_refresh_only_dependent_summaries_across_duplicate_rows_and_worker_batches()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False" Language="en-US">
+                <Column Bind="Quantity" Summary="Sum" />
+                <Column Bind="UnitPrice" Summary="Sum" />
+                <Column Bind="Quantity" Summary="Max" />
+                <Column Bind="{= Quantity + Quantity}" Summary="Sum" />
+                <Column Bind="Equipment" Summary="Count" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(6);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var summary = FindSummaryHelperType(asm);
+            dynamic vm = CreateVm(asm);
+            dynamic loan = AddLoan(asm, vm.Loans, "Camera", 1, 2m, null, null, "Low", null);
+            vm.Loans.Add(loan);
+            for (int i = 0; i < 62; i++)
+                AddLoan(asm, vm.Loans, "Other", 0, 0m, null, null, "Low", null);
+            vm.Loans.Add(loan);
+            view.DataContext = (object)vm;
+            void Check(params string[] expected)
+            {
+                Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(expected, grid.Columns.Select(column => ReadSummary(summary, column)));
+            }
+            Check("3", "6", "1", "6", "65");
+            int priceReads = loan.PriceReads;
+            loan.Quantity = 3;
+            Check("9", "6", "3", "18", "65");
+            Assert.Equal(priceReads, (int)loan.PriceReads);
+            int quantityReads = loan.QuantityReads;
+            loan.UnitPrice = 4m;
+            Check("9", "12", "3", "18", "65");
+            Assert.Equal(quantityReads, (int)loan.QuantityReads);
+
+            // Both worker changes reach the same blocks before the dispatcher drains.
+            System.Threading.Tasks.Task.WaitAll(
+                System.Threading.Tasks.Task.Run(() => { loan.Quantity = 5; }),
+                System.Threading.Tasks.Task.Run(() => { loan.UnitPrice = 6m; }));
+            Check("15", "18", "5", "30", "65");
+            priceReads = loan.PriceReads;
+            loan.Refresh(7);
+            Check("21", "18", "7", "42", "65");
+            Assert.True((int)loan.PriceReads > priceReads);
+        });
+    }
+
+    [Fact]
+    public void Read_only_computed_totals_keep_refreshing_when_a_summarized_input_changes()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False">
+                <Column Bind="Quantity" Summary="Sum" />
+                <Column Bind="DoubleQuantity" Summary="Sum" />
+                <Column Bind="{= DoubleQuantity + 1}" Summary="Max" />
+                <Column Bind="UnitPrice" Summary="Sum" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(5);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var summary = FindSummaryHelperType(asm);
+            dynamic vm = CreateVm(asm);
+            dynamic loan = AddLoan(asm, vm.Loans, "Camera", 1, 4m, null, null, "Low", null);
+            view.DataContext = (object)vm;
+            Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            int priceReads = loan.PriceReads;
+            loan.Quantity = 3;
+            Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("6", ReadSummary(summary, grid.Columns[1]));
+            Assert.Equal("7", ReadSummary(summary, grid.Columns[2]));
+            Assert.Equal(priceReads, (int)loan.PriceReads);
+        });
+    }
+
+    [Fact]
+    public void Skipping_an_unrelated_summary_keeps_nested_listeners_until_its_owner_changes()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False">
+                <Column Bind="Quantity" Summary="Sum" />
+                <Column Bind="Extra.Fee" Summary="Sum" />
+                <Column Bind="{= UnitPrice * 2m}" Summary="Sum" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(4);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var summary = FindSummaryHelperType(asm);
+            dynamic vm = CreateVm(asm);
+            dynamic loan = AddLoan(asm, vm.Loans, "Camera", 1, 4m, null, null, "Low", 10m);
+            var original = loan.Extra;
+            view.DataContext = (object)vm;
+            void Flush() => Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            Flush();
+            int priceReads = loan.PriceReads;
+            loan.Quantity = 2;
+            Flush();
+            Assert.Equal(priceReads, (int)loan.PriceReads);
+            Assert.Equal(1, (int)original.ObserverCount);
+            original.Fee = 12m;
+            Flush();
+            Assert.Equal("12", ReadSummary(summary, grid.Columns[1]));
+            dynamic other = AddLoan(asm, vm.Archive, "Tripod", 1, 2m, null, null, "Low", 14m);
+            loan.Quantity = 3;
+            loan.Extra = other.Extra;
+            Flush();
+            Assert.Equal(0, (int)original.ObserverCount);
+            Assert.Equal("3", ReadSummary(summary, grid.Columns[0]));
+            other.Extra.Fee = 16m;
+            Flush();
+            Assert.Equal("16", ReadSummary(summary, grid.Columns[1]));
+        });
+    }
+
+    [Theory]
+    [InlineData(32)]
+    [InlineData(33)]
+    public void Wide_grids_refresh_the_last_slot_and_do_not_alias_the_first(int width)
+    {
+        var columns = string.Concat(Enumerable.Repeat("<Column Bind='Quantity' Summary='Sum'/>", width - 1));
+        var fixture = Prepare($$"""
+            <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False">
+                {{columns}}
+                <Column Bind="UnitPrice" Summary="Sum" />
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(width + 1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var grid = Assert.IsType<DataGrid>(view.Content);
+            var summary = FindSummaryHelperType(asm);
+            dynamic vm = CreateVm(asm);
+            dynamic loan = AddLoan(asm, vm.Loans, "Camera", 1, 2m, null, null, "Low", null);
+            view.DataContext = (object)vm;
+            void Flush() => Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+            Flush();
+            loan.UnitPrice = 3m;
+            Flush();
+            Assert.Equal("3", ReadSummary(summary, grid.Columns[width - 1]));
+            loan.Quantity = 4;
+            Flush();
+            Assert.All(grid.Columns.Take(width - 1), column => Assert.Equal("4", ReadSummary(summary, column)));
+            Assert.Equal("3", ReadSummary(summary, grid.Columns[width - 1]));
+        });
+    }
+
+    [Fact]
     public void Tail_batches_keep_the_unchanged_part_of_the_view_and_release_removed_receivers()
     {
         var fixture = Prepare("""
@@ -1068,9 +1227,10 @@ public sealed class NativeColumnSummaryTests
         var fixture = Prepare("""
             <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False">
                 <Column Bind="Cost.Fee" Editable="True" Summary="Sum" />
+                <Column Bind="Quantity" Summary="Sum" />
             </DataGrid>
             """);
-        fixture.AssertSuccess(2);
+        fixture.AssertSuccess(3);
         RunOnSta(() =>
         {
             var (asm, view) = LoadLiveView(fixture);
@@ -1102,11 +1262,13 @@ public sealed class NativeColumnSummaryTests
                 editor.SetCurrentValue(TextBox.TextProperty, text);
             }
             Begin("5");
+            first.Quantity = 3;
             Assert.True(grid.CommitEdit(DataGridEditingUnit.Cell, true));
             Assert.True(grid.CommitEdit(DataGridEditingUnit.Row, true));
             PumpDispatcher(30);
             Assert.Equal(5, (int)first.Cost.Fee);
             Assert.Equal("10", ReadSummary(summary, column));
+            Assert.Equal("132", ReadSummary(summary, grid.Columns[1]));
             Begin("9");
             Assert.True(grid.CancelEdit(DataGridEditingUnit.Cell));
             Assert.True(grid.CancelEdit(DataGridEditingUnit.Row));

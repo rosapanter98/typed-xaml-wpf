@@ -63,6 +63,7 @@ internal static class GuardedCommandChecks
 {
     internal static async Task Run()
     {
+        CheckSubmitObservations();
         var model = new GuardWorkspace();
         var command = (GuardWorkspace.ActionCommand)model.NewCheckoutCommand;
         var probe = new GuardedCommandProbe { DataContext = model };
@@ -314,6 +315,42 @@ internal static class GuardedCommandChecks
         await Settle();
         Check(command.Calls is ["Button", "Menu", "Saved"] && !form.IsDirty && guarded.CanExecute(null),
             "A confirmed replacement and transient busy state should allow one navigation.");
+    }
+
+    // Exercise the cross-package hook that an opted-in profiler discovers in the
+    // release Controls assembly. No button is attached, so refresh cannot requery it.
+    private static void CheckSubmitObservations()
+    {
+        var command = new GuardWorkspace.ActionCommand { Enabled = false };
+        var form = new Form { Edit = new object(), SaveCommand = command };
+        var submit = form.SubmitCommand;
+        var inspect = submit.GetType().GetMethod("GetControlObservationsV1",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Missing Controls inspection hook.");
+        bool Rejected() => ((string[])inspect.Invoke(submit, null)!).Contains("form-save-command-rejected");
+        bool Query() => submit.CanExecute("unrelated button parameter");
+
+        Check(!Rejected() && !Query() && Rejected(), "The isolated SaveCommand rejection should be observable.");
+        command.Checking = () => throw new OperationCanceledException();
+        Check(Rejected(), "Inspection must not run application predicates.");
+        try { Query(); throw new InvalidOperationException("A throwing command must still throw."); }
+        catch (OperationCanceledException) { }
+        Check(!Rejected(), "Exceptions must clear a previous rejection.");
+        command.Checking = () =>
+        {
+            command.Checking = null;
+            Check(!Query() && !Rejected(), "Nested checks must not publish an observation.");
+        };
+        Check(!Query() && !Rejected(), "Nested checks invalidate the outer observation.");
+        Check(!Query() && Rejected(), "A later independent query should recover.");
+        command.Enabled = true;
+        Check(!Rejected(), "CanExecuteChanged must invalidate the previous rejection.");
+        command.Enabled = false;
+        Check(!Query() && Rejected(), "The replacement test needs a current rejection.");
+        form.Edit = new object();
+        Check(!Rejected(), "An observation cannot move to another draft.");
+        command.Checking = () => form.SaveCommand = new GuardWorkspace.ActionCommand();
+        Check(!Query() && !Rejected() && Query(), "A replaced SaveCommand cannot publish a late rejection.");
     }
 
     private static async Task Settle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);

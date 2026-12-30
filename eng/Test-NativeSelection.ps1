@@ -60,7 +60,7 @@ function Read-Xml([string]$Path) {
 }
 function Snapshot-Files([string[]]$Paths, [string]$RelativeTo) {
     @($Paths | Sort-Object -Unique | ForEach-Object {
-        $item = Get-Item -LiteralPath $_
+        $item = Get-Item -LiteralPath $_ -Force
         [pscustomobject]@{ Path = [IO.Path]::GetRelativePath($RelativeTo, $item.FullName)
             SHA256 = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
             Length = $item.Length; UtcTicks = $item.LastWriteTimeUtc.Ticks }
@@ -152,12 +152,16 @@ function Native-Snapshot([bool]$Typed) {
         FileWrites = $writes; ExpectedFileWrites = $owned }
 }
 function Disabled-Snapshot {
-    $folders = @(Get-ChildItem -LiteralPath (Join-Path $artifacts 'obj/NativeSelectionSmoke') -Filter wxsg -Recurse -Directory |
-        Where-Object { $_.Parent.Parent.Name -eq 'NativeSelectionSmoke' })
-    if ($folders.Count -ne 1) { throw 'Expected the existing Native intermediate directory.' }
-    $wxsg = $folders[0].FullName
-    $disk = @(Get-ChildItem -LiteralPath $wxsg -Recurse -File | ForEach-Object FullName | Sort-Object -Unique)
-    $listPath = Join-Path $folders[0].Parent.FullName 'NativeSelectionSmoke.csproj.FileListAbsolute.txt'
+    # Retirement can remove wxsg itself. The single SDK intermediate and its
+    # FileListAbsolute must still exist, even with no Native files on disk.
+    $folders = @(Get-ChildItem -LiteralPath (Join-Path $artifacts 'obj/NativeSelectionSmoke') -Directory -Force)
+    if ($folders.Count -ne 1) { throw 'Expected one SDK intermediate directory.' }
+    $wxsg = Join-Path $folders[0].FullName 'wxsg'
+    $disk = @(if (Test-Path -LiteralPath $wxsg) {
+        if (-not (Test-Path -LiteralPath $wxsg -PathType Container)) { throw 'Unexpected file at the Native intermediate path.' }
+        Get-ChildItem -LiteralPath $wxsg -Recurse -File -Force | ForEach-Object FullName | Sort-Object -Unique
+    })
+    $listPath = Join-Path $folders[0].FullName 'NativeSelectionSmoke.csproj.FileListAbsolute.txt'
     $writes = @([IO.File]::ReadAllLines($listPath) | Where-Object { $_.StartsWith($wxsg + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) } | Sort-Object -Unique)
     $xml = Read-Xml $project
     $pages = @($xml.SelectNodes('/Project/ItemGroup/Page'))
@@ -189,7 +193,7 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [bool
         $message = if ($Reuse) { "WXSG native preparation is unchanged; reused $([int]$Typed) prepared pages." } else { "WXSG native preparation completed for $([int]$Typed) pages." }
         if (-not $logText.Contains($message)) { throw 'Unexpected native preparation reuse result.' }
     } elseif ($logText.Contains('WXSG native preparation ') -or
-        [regex]::IsMatch($logText, '(?m)^\s*Task "XamlToCSharpGenerator\.Build\.Tasks\.WxsgPrepareNativeXaml"')) {
+        [regex]::IsMatch($logText, '(?m)^\s*Task "(?:TypedXaml\.Wpf|XamlToCSharpGenerator)\.Build\.Tasks\.WxsgPrepareNativeXaml"')) {
         throw 'Disabled WXSG still executed its Native preparation task.'
     }
     # Pages.Length==0 bypasses the host in the task; no process instrumentation is claimed.

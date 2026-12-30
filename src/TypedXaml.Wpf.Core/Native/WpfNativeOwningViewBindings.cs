@@ -11,7 +11,7 @@ using TypedXaml.Wpf.Core.Framework;
 namespace TypedXaml.Wpf.Core.Native;
 
 /// <summary>Admits explicit lexical-root bindings in a Native UserControl's eager namescope.</summary>
-internal sealed class WpfNativeOwningViewBindings(BindingContext pageContext)
+internal sealed class WpfNativeOwningViewBindings(BindingContext pageContext, bool genericChildren = false)
 {
     private const string ScopeRequirement =
         "tx:Control requires a direct writable dependency property on a child in a class-backed Native UserControl's own eager namescope.";
@@ -117,7 +117,7 @@ internal sealed class WpfNativeOwningViewBindings(BindingContext pageContext)
             // Attributes on a nested control belong to this file, but its
             // content is not part of the owning view's admitted scope.
             return !IsDerived(type, userControl);
-        });
+        }, genericChildren);
         return elements;
 
         INamedTypeSymbol? Known(string nameSpace, string name) =>

@@ -35,6 +35,12 @@ Both conditions stay live even if the view defaults to one-time bindings.
 The child inherits the view's data context. Use a panel to group several
 children.
 
+When the expression shares the view's data context, optional
+[active branch tracking](Upgrade3.md#skip-updates-from-inactive-branches)
+can skip changes to `IsBusy` while `HasSelection` is false. It works on
+eligible `tx:If` and `tx:Load` conditions. WPF still creates and removes
+the child.
+
 You can put `tx:Load` directly on the visual instead.
 
 ```xml

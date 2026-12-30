@@ -141,10 +141,54 @@ also types the direct primary bindings on stock columns.
 
 ## Generic controls
 
-In Native views, WPF accepts `x:TypeArguments` on a generic root with
-`x:Class`. On a child element the WPF markup compiler reports `MC6022`.
-For a child, declare a concrete subclass in C# and use it in the view. The
-named field then has the concrete subclass type.
+In a Native view with `x:Class`, use `tx:TypeArguments` on a child control
+starting in 3.10. Declare `xmlns:tx="urn:typed-xaml"`. For example, given
+a `Picker<T> : ComboBox` with an `IEnumerable<T> Options` property and a
+`T Selected` property, the same view can host two different pickers.
+
+```xml
+<StackPanel>
+    <local:Picker x:Name="Vendor" tx:TypeArguments="local:Supplier"
+                  Options="{Bind Suppliers}" Selected="{Bind Supplier}" />
+    <local:Picker x:Name="Client" tx:TypeArguments="Auto"
+                  ItemsSource="{Bind Customers}" Selected="{Bind Customer}">
+        <local:Picker.ItemTemplate>
+            <DataTemplate>
+                <TextBlock Text="{Bind Name}" />
+            </DataTemplate>
+        </local:Picker.ItemTemplate>
+    </local:Picker>
+</StackPanel>
+```
+
+If `Customers` is a `List<Customer>`, `Client` is assignable to
+`Picker<Customer>`. The compiler checks `Name` on `Customer`. Binding
+`Client.Selected` to a `Supplier` instead can produce
+[TX0248](Diagnostics.md#tx0248). See the [picker view](../tests/NativeQuickstartSmoke/Toolkit/PickerView.xaml)
+and [control implementation](../tests/NativeQuickstartSmoke/Toolkit/PickerView.xaml.cs).
+
+- Use `Auto` for a single type parameter and one typed collection path in
+  a known scope. It can come from `ItemsSource` on an `ItemsControl` or a
+  collection property such as `Options` whose element type is `T`.
+  The selected value and template contents never decide the type.
+- Use explicit type names for an untyped source, a converter, or multiple
+  parameters, for example `tx:TypeArguments="local:Customer, local:Order"`.
+  The names must resolve to public, closed types that meet the constraints.
+- If a peer source generator creates the collection property, a build can
+  resolve `Auto` while the C# editor still lacks the named field. Specify
+  the type explicitly to make it available before that generator runs.
+- The control must be a public, top-level, non-abstract `FrameworkElement`
+  class that allows inheritance and has a public or protected parameterless
+  constructor. The compiler generates a concrete subclass for WPF. Pages
+  in the same assembly share that subclass for the same closed type.
+- Use the closed base type in your own C# and an explicit style with a
+  compatible `TargetType`. An implicit style keyed to the base type alone
+  will not match a generated subclass by exact type.
+
+Keep using WPF's `x:TypeArguments` on generic roots with `x:Class`.
+On children the WPF markup compiler reports `MC6022` for that directive.
+For an explicit type name you control, or to support older versions,
+declare a concrete subclass in C# and use it in the view.
 
 ```csharp
 public sealed class PayloadPanel : GenericPanel<Payload> { }

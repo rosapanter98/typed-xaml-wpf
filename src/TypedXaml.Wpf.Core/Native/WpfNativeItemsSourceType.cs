@@ -46,6 +46,8 @@ internal static class WpfNativeItemsSourceType
             "System.Windows.Controls", "ItemsControl", "ItemsSource")).Take(2).ToArray();
         var properties = node.PropertyElements.Where(property =>
             IsStockPropertyElement(property, node, type, context, "ItemsSource")).Take(2).ToArray();
+        if (attributes.Length + properties.Length == 0 && type.Arity == 1 && WpfNativeGenericTypes.HasDirective(node))
+            return WpfNativeGenericInference.InferCustomItems(node, type, context, out collectionType);
         if (attributes.Length + properties.Length != 1) return null;
         if (attributes.Length == 1 && attributes[0].Condition is null)
         {
@@ -74,7 +76,10 @@ internal static class WpfNativeItemsSourceType
             : ReadBindingPath(properties[0], context);
         if (path is null) return null;
         if (usesStockLookup && (path.Length == 0 || path == "."))
+        {
+            if (WpfNativePaging.IsPagedRows(source)) collectionType = source;
             return GetItemType(source, context.Compilation, wholeSource: true);
+        }
         if (!usesStockLookup)
         {
             // A custom ItemsControl can coerce ItemsSource to another collection.
@@ -91,6 +96,10 @@ internal static class WpfNativeItemsSourceType
         return collectionType is null ? null : GetItemType(collectionType, context.Compilation);
     }
 
+    internal static ITypeSymbol? TypedCollection(XamlPropertyAssignment assignment, BindingContext context) =>
+        context.DataType is { } source && ReadAttributePath(assignment, context, out var stock) is { Length: > 0 } path &&
+        !stock ? ResolvePath(source, path, usesStockLookup: false) : null;
+
     // Content and ItemsSource have the same restrictions on ordinary WPF property lookup.
     internal static INamedTypeSymbol? InferStockContent(XamlObjectNode node, BindingContext context, string property)
     {
@@ -102,7 +111,7 @@ internal static class WpfNativeItemsSourceType
         return path is "" or "." ? source : ResolvePath(source, path, true) as INamedTypeSymbol;
     }
 
-    private static ITypeSymbol? ResolvePath(INamedTypeSymbol source, string path, bool usesStockLookup)
+    internal static ITypeSymbol? ResolvePath(INamedTypeSymbol source, string path, bool usesStockLookup)
     {
         if (!CompiledBindingPathParser.TryParse(path, out var segments, out var notCount, out _) ||
             notCount != 0 || segments.IsEmpty ||
@@ -130,7 +139,8 @@ internal static class WpfNativeItemsSourceType
     {
         if (property.Condition is not null || property.ObjectValues.Length != 1 || ownerType is null ||
             !IsStockPropertyElement(property, owner, ownerType, context, "ItemTemplate")) return false;
-        if (MayRedirectItemTemplate(owner, ownerType, context, resources)) return false;
+        if (MayRedirectItemTemplate(owner, ownerType, context, resources,
+                requireKnownStyle: ownerType.IsGenericType && WpfNativeGenericTypes.HasDirective(owner))) return false;
 
         var template = property.ObjectValues[0];
         if (!WpfKnownTypeResolver.TryResolve("System.Windows", "HierarchicalDataTemplate", context.Compilation, out var hierarchy) ||
@@ -156,31 +166,46 @@ internal static class WpfNativeItemsSourceType
     }
 
     internal static bool MayRedirectItemTemplate(XamlObjectNode owner, INamedTypeSymbol ownerType, BindingContext context,
-        WpfNativeResourceLookup? resources, bool requireKnownStyle = false)
+        WpfNativeResourceLookup? resources, bool requireKnownStyle = false) =>
+        MayRedirectStyle(owner, ownerType, context, resources, requireKnownStyle, source: null);
+
+    internal static bool MayRedirectGenericSource(XamlObjectNode owner, INamedTypeSymbol ownerType, BindingContext context,
+        WpfNativeResourceLookup? resources, string source) =>
+        (source != "ItemsSource" || string.IsNullOrWhiteSpace(owner.DataType)) &&
+        MayRedirectStyle(owner, ownerType, context, resources, requireKnownStyle: true, source);
+
+    private static bool MayRedirectStyle(XamlObjectNode owner, INamedTypeSymbol ownerType, BindingContext context,
+        WpfNativeResourceLookup? resources, bool requireKnownStyle, string? source)
     {
         // WPF applies the container style before assigning the collection item and its template.
         // A style can provide the content or header that the template actually displays.
         var ownerContext = context.WithXmlNamespaces(owner.XmlNamespaces);
-        const string member = "ItemContainerStyle";
+        var member = source is null ? "ItemContainerStyle" : "Style";
         var styleProperty = owner.PropertyElements.FirstOrDefault(property =>
             IsStockPropertyElement(property, owner, ownerType, ownerContext, member));
         if (!WpfKnownTypeResolver.TryResolve("System.Windows", "Style", context.Compilation, out var stockStyle) ||
             !WpfKnownTypeResolver.TryResolve("System.Windows", "Setter", context.Compilation, out var stockSetter))
             return MayUseStyleSelector();
 
-        if (ReadInlineStyle(styleProperty, ownerContext) is { } style)
+        if (source is null && ReadInlineStyle(styleProperty, ownerContext) is { } style)
             return MayRedirectThroughStyle(style, ownerContext);
         var attribute = styleProperty is null ? owner.PropertyAssignments.FirstOrDefault(assignment =>
             WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
                 owner.XmlNamespace, ownerType, ownerContext, "System.Windows.Controls", "ItemsControl", member,
                 respectExplicitOwner: true)) : null;
-        if (MayUseStyleSelector()) return true;
-        if (styleProperty is null && attribute is null)
+        if (source is null && MayUseStyleSelector()) return true;
+        if (source is not null || styleProperty is null && attribute is null)
         {
             // Without a local ItemContainerStyle the list's own Style can supply it.
-            return requireKnownStyle &&
-                (owner.PropertyAssignments.Any(a => a.PropertyName == "Style" && !IsNullSelector(a.Value)) ||
-                 owner.PropertyElements.Any(p => IsStockPropertyElement(p, owner, ownerType, ownerContext, "Style")));
+            if (!requireKnownStyle) return false;
+            styleProperty = owner.PropertyElements.FirstOrDefault(p =>
+                IsStockPropertyElement(p, owner, ownerType, ownerContext, "Style"));
+            attribute = owner.PropertyAssignments.FirstOrDefault(a => a.PropertyName == "Style" && !IsNullSelector(a.Value));
+            if (styleProperty is null && attribute is null) return false;
+            if (!ownerType.IsGenericType || !WpfNativeGenericTypes.HasDirective(owner)) return true;
+            resources ??= new WpfNativeResourceLookup(context);
+            var controlStyle = ReadInlineStyle(styleProperty, ownerContext) ?? ReadKeyedStyle();
+            return controlStyle is null || MayRedirectThroughStyle(controlStyle, ownerContext, onControl: true);
         }
         if (attribute is not null && IsNullSelector(attribute.Value)) return false;
         // Inline inference stays document-local. A mismatch diagnostic needs proof
@@ -248,7 +273,7 @@ internal static class WpfNativeItemsSourceType
             SymbolEqualityComparer.Default.Equals(ResolveType(value, parentContext.WithXmlNamespaces(value.XmlNamespaces)), stockStyle)
                 ? value : null;
 
-        bool MayRedirectThroughStyle(XamlObjectNode current, BindingContext parentContext)
+        bool MayRedirectThroughStyle(XamlObjectNode current, BindingContext parentContext, bool onControl = false)
         {
             var styleContext = parentContext.WithXmlNamespaces(current.XmlNamespaces);
             if (WpfNativeStyleScope.Create(current, stockStyle, styleContext, normalizedObjectTarget: null) is not { } styleScope)
@@ -265,14 +290,18 @@ internal static class WpfNativeItemsSourceType
                 if (IsStyleProperty("Setters")) return property.ObjectValues.Any(MayRedirectThroughSetter);
                 if (IsStyleProperty("Triggers")) return property.ObjectValues.Any(MayRedirectThroughTrigger);
                 return IsStyleProperty("BasedOn") && (ReadInlineStyle(property, propertyContext) is { } basedOn
-                    ? MayRedirectThroughStyle(basedOn, propertyContext) : requireKnownStyle);
+                    ? MayRedirectThroughStyle(basedOn, propertyContext, onControl) : requireKnownStyle);
             }
 
             bool MayRedirectThroughSetter(XamlObjectNode setter)
             {
                 var setterContext = styleContext.WithXmlNamespaces(setter.XmlNamespaces);
-                return SymbolEqualityComparer.Default.Equals(ResolveType(setter, setterContext), stockSetter) &&
-                    styleScope.MaySetItemTemplateContent(setter, stockSetter, setterContext);
+                if (!SymbolEqualityComparer.Default.Equals(ResolveType(setter, setterContext), stockSetter)) return false;
+                if (source is null)
+                    return styleScope.MaySetItemTemplateContent(setter, stockSetter, setterContext, onControl);
+                return string.IsNullOrWhiteSpace(owner.DataType) &&
+                        styleScope.MaySetProperty(setter, stockSetter, setterContext, "DataContext") ||
+                    source != "ItemsSource" && styleScope.MaySetProperty(setter, stockSetter, setterContext, "ItemsSource");
             }
 
             bool MayRedirectThroughTrigger(XamlObjectNode trigger)
@@ -294,13 +323,20 @@ internal static class WpfNativeItemsSourceType
     }
 
     private static bool IsStockPropertyElement(XamlPropertyElement property, XamlObjectNode owner,
-        INamedTypeSymbol? ownerType, BindingContext context, string member) =>
-        property.XmlNamespace.Length != 0 &&
-        WpfNativeMarkupRewriter.IsCanonicalProperty(property.PropertyName, property.XmlNamespace, owner.XmlNamespace,
-            ownerType, context.WithXmlNamespaces(property.XmlNamespaces), "System.Windows.Controls", "ItemsControl", member,
+        INamedTypeSymbol? ownerType, BindingContext context, string member)
+    {
+        if (property.XmlNamespace.Length == 0) return false;
+        // A generic child names its property elements with the authored, unspecialized owner.
+        // Verify the member against the closed type rather than looking up a second control.
+        var genericOwner = ownerType is { IsGenericType: true } && property.XmlNamespace == owner.XmlNamespace &&
+            property.PropertyName == owner.XmlTypeName + "." + member && WpfNativeGenericTypes.HasDirective(owner);
+        return WpfNativeMarkupRewriter.IsCanonicalProperty(genericOwner ? member : property.PropertyName,
+            genericOwner ? "" : property.XmlNamespace, owner.XmlNamespace, ownerType,
+            context.WithXmlNamespaces(property.XmlNamespaces), "System.Windows.Controls", "ItemsControl", member,
             respectExplicitOwner: true);
+    }
 
-    private static string? ReadAttributePath(XamlPropertyAssignment assignment, BindingContext context, out bool usesStockLookup)
+    internal static string? ReadAttributePath(XamlPropertyAssignment assignment, BindingContext context, out bool usesStockLookup)
     {
         usesStockLookup = true;
         if (assignment.Condition is not null ||
@@ -378,6 +414,8 @@ internal static class WpfNativeItemsSourceType
         ITypeSymbol? item;
         if (collection is IArrayTypeSymbol { IsSZArray: true } array)
             item = array.ElementType;
+        else if (WpfNativePaging.GetRowType(collection) is { } paged)
+            item = paged;
         else
         {
             if (collection is not INamedTypeSymbol named || named.SpecialType == SpecialType.System_String) return null;

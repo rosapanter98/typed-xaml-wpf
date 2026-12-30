@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Framework;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.Core.Binding;
 
@@ -81,15 +82,15 @@ internal static class WpfElementSource
     {
         private readonly Lazy<Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>> names;
 
-        internal PageScope(BindingContext context) =>
-            names = new Lazy<Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>>(() => BuildNameIndex(context));
+        internal PageScope(BindingContext context, bool genericChildren) =>
+            names = new Lazy<Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>>(() => BuildNameIndex(context, genericChildren));
 
         internal IEnumerable<string> Names => names.Value.Keys;
 
         internal bool TryGetType(string name, out (INamedTypeSymbol? Type, bool IsExactType) type) =>
             names.Value.TryGetValue(name, out type);
 
-        private static Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)> BuildNameIndex(BindingContext context)
+        private static Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)> BuildNameIndex(BindingContext context, bool genericChildren)
         {
             var result = new Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>(StringComparer.Ordinal);
             VisitPageScope(context, (node, type, nodeContext, conditional) =>
@@ -105,21 +106,26 @@ internal static class WpfElementSource
                 }
 
                 return true;
-            });
+            }, genericChildren);
             return result;
         }
     }
 
     internal static void VisitPageScope(BindingContext context,
-        Func<XamlObjectNode, INamedTypeSymbol?, BindingContext, bool, bool> visit)
+        Func<XamlObjectNode, INamedTypeSymbol?, BindingContext, bool, bool> visit, bool genericChildren = false)
     {
         Walk(context.Document.RootObject, context, false);
 
         void Walk(XamlObjectNode node, BindingContext inherited, bool conditional)
         {
             var scoped = inherited.WithXmlNamespaces(node.XmlNamespaces);
-            var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, scoped);
+            var type = genericChildren && WpfNativeGenericTypes.HasDirective(node)
+                ? WpfNativeGenericTypes.Resolve(node, scoped)
+                : TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, scoped);
             if (IsBoundary(node, type, scoped) || WpfCompiledBinding.IsDeferredScope(type, scoped)) return;
+            // A forward ElementName reference can precede an inferred control.
+            // Propagate its lexical source only on pages using generic children.
+            if (genericChildren && type is not null) scoped = WpfNativeGenericInference.SourceScope(node, type, scoped);
             var receiver = WpfSemanticBinder.ResolveMemberReceiverType(node, type, scoped);
             if (!SymbolEqualityComparer.Default.Equals(receiver, type) &&
                 (type is null || receiver is null || !TypeMemberFinder.IsSameOrDerivedFrom(receiver, type) ||

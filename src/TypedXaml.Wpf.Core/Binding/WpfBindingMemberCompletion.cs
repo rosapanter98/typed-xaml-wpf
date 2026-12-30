@@ -24,7 +24,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     private sealed record Probe(XamlFileInput Input, int Start, GeneratorOptions Options, bool Dictionary,
         bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, bool SupportsGrid35, bool SupportsEditor36,
         bool SupportsGrid37, bool SupportsEditor37, bool SupportsGrid38, bool SupportsEditor38, bool SupportsGrid39,
-        bool SupportsEditor39, WpfBindingMigrationEdit? Import);
+        bool SupportsEditor39, bool SupportsEditor310, WpfBindingMigrationEdit? Import);
     private sealed record Candidates(Probe Probe, string Prefix, ImmutableArray<string> Members);
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Candidates?>> LastProbe = new();
 
@@ -62,7 +62,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
         bool implicitExtensions, bool supportsGrid35, bool supportsEditor36 = true,
         bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsGrid38 = true, bool supportsEditor38 = true,
-        bool supportsGrid39 = true, bool supportsEditor39 = true)
+        bool supportsGrid39 = true, bool supportsEditor39 = true, bool supportsEditor310 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || caret < 0 || caret > input.Text.Length ||
@@ -70,7 +70,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             return null;
 
         if (attributeName && supportsEditor36 && WpfTypedXamlSyntaxCompletion.TryComplete(input, compilation, options, namespaceOnly,
-                caret, cancellationToken, supportsEditor38, supportsGrid39, supportsEditor39) is { } syntaxCompletion)
+                caret, cancellationToken, supportsEditor38, supportsGrid39, supportsEditor39, supportsEditor310) is { } syntaxCompletion)
             return syntaxCompletion;
 
         var start = caret;
@@ -86,10 +86,11 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         // Resolve the receiver through the same Roslyn lookup as a typed binding, even when the
         // authored word is empty or already names a property. The editor buffer is never modified.
         var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span,
-            options, supportsEditor36, supportsEditor37, supportsEditor39);
+            options, supportsEditor36, supportsEditor37, supportsEditor39, supportsEditor310);
         var key = new Probe(input with { Text = input.Text.Remove(start, span.Length) }, start, options,
             namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, supportsEditor36,
-            supportsGrid37, supportsEditor37, supportsGrid38, supportsEditor38, supportsGrid39, supportsEditor39, import?.Edits[0]);
+            supportsGrid37, supportsEditor37, supportsGrid38, supportsEditor38, supportsGrid39, supportsEditor39,
+            supportsEditor310, import?.Edits[0]);
         var slot = LastProbe.GetOrCreateValue(compilation);
         var candidates = Volatile.Read(ref slot.Value);
         if (candidates?.Probe != key || !prefix.StartsWith(candidates.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -115,6 +116,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 SupportsGrid38 = supportsGrid38,
                 SupportsGrid39 = supportsGrid38 && supportsGrid39,
                 SupportsEditor39 = supportsEditor39,
+                SupportsEditor310 = supportsEditor310,
                 SupportsEditor38 = supportsEditor38,
                 SupportsEditor37 = supportsEditor36 && supportsEditor37
             };
@@ -357,6 +359,33 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     internal static bool UsesFind(XElement owner) => owner.Name.LocalName == "DataGrid" &&
         string.Equals((owner.Attribute("SearchMode") ?? owner.Attribute(XName.Get("DataGrid.SearchMode", WpfXmlNamespaces.TypedXaml)))?.Value.Trim(),
             "Find", StringComparison.OrdinalIgnoreCase);
+
+    internal static void CollectPagingProperties(XamlObjectNode node, BindingContext context, bool pagedRows)
+    {
+        if (context.NativePathQuery is not { SupportsEditor310: true, ProbeMember: { } marker, Members: { } members } query ||
+            node.XmlNamespace != WpfXmlNamespaces.Presentation || node.XmlTypeName != "DataGrid") return;
+        const string controls = WpfNativeImplicitProperties.ControlsNamespace;
+        bool Has(string name) => node.PropertyAssignments.Any(a => a.XmlNamespace == controls && a.PropertyName == name);
+        if (!pagedRows)
+        {
+            if (query.SupportsGrid39 && Has("GridPaste." + marker) && Has("GridPaste.Handler") &&
+                !Has("GridPaste.FillDown") && !Has("Paging.Enabled") &&
+                "FillDown".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
+                WpfTypedXamlSyntaxCompletion.SupportsFillDown(context.Compilation)) members.Add("FillDown");
+            return;
+        }
+        if (node.PropertyAssignments.Any(a => a.XmlNamespace.Length == 0 && a.PropertyName == marker))
+        {
+            // The earlier shorthand pass only saw the spelling of ItemsSource.
+            // Here we know whether the provider owns the query.
+            members.ExceptWith(new[] { "Search", "SearchMembers", "SearchMode", "SortBy", "GroupBy", "Filter",
+                "LiveSorting", "LiveGrouping", "LiveFiltering", "FilterHeaders", "FilterHeaderDelay", "DeferFilterRefresh" });
+        }
+        if (!Has("Paging." + marker) || Has("GridPaste.Handler") || Has("GridPaste.FillDown") || WpfNativePaging.IsDisabled(node)) return;
+        foreach (var name in new[] { "Enabled", "Search", "Find" })
+            if (!Has("Paging." + name) && name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
+                WpfTypedXamlSyntaxCompletion.SupportsPagingMember(context.Compilation, name)) members.Add(name);
+    }
 
     internal static void CollectImplicitProperties(XAttribute attribute, BindingContext context)
     {

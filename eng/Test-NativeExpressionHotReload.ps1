@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+. (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
 $verified = Get-Content (Join-Path $VerificationRoot 'result.json') -Raw | ConvertFrom-Json
 $packageId = Get-WxsgVerifiedPackageId $verified
 if (!$IsWindows -or !$verified.Passed -or $verified.Published -or
@@ -51,6 +52,61 @@ $settings = @{
 }
 $previous = @{}
 $watcher = $null
+$checkBranches = [version]($verified.PackageVersion.Split('-')[0]) -ge [version]'3.10.0'
+if ($checkBranches) {
+    $settings.TypedXamlActiveBranches = $null
+    $settings.TypedXamlHotReload = $null
+}
+
+function Test-BranchOptions {
+    $root = Join-Path $run 'branches'
+    $consumer = Join-Path $root 'source'
+    $app = Join-Path $consumer "$name.csproj"
+    $artifacts = Join-Path $root 'capture'
+    New-Item -ItemType Directory -Path $consumer | Out-Null
+    Copy-Item -LiteralPath $project,"$source/NuGet.Config","$source/global.json" -Destination $consumer
+    foreach ($file in 'Program.cs','ProbeView.xaml') {
+        Copy-Item -LiteralPath "$PSScriptRoot/../tests/$name/Branches/$file" -Destination $consumer
+    }
+    $watch = @("-p:CustomBeforeMicrosoftCommonTargets=$PSScriptRoot/ExpressionHotReload/Watch.targets",
+        "-p:TypedXamlWatchProject=$app", "-p:TypedXamlWatchRoot=$root")
+    $enable = '-p:TypedXamlActiveBranches=true'
+    # Keep the same obj, source, and app output. Only the property changes.
+    $cases = @(
+        @{ Name = 'default'; Configuration = 'Release'; Mode = 'ordinary'; Flags = @() }
+        @{ Name = 'enabled'; Configuration = 'Release'; Mode = 'selective'; Flags = @($enable) }
+        @{ Name = 'reverted'; Configuration = 'Release'; Mode = 'ordinary'; Flags = @('-p:TypedXamlActiveBranches=false') }
+        @{ Name = 'debug'; Configuration = 'Debug'; Mode = 'selective'; Flags = @($enable) }
+        @{ Name = 'hot-reload'; Configuration = 'Debug'; Mode = 'ordinary'; Flags = @($enable, '-p:TypedXamlHotReload=true') }
+        @{ Name = 'expression-watch'; Configuration = 'Debug'; Mode = 'ordinary'; Flags = @($enable) + $watch }
+    )
+    $results = [ordered]@{}
+    foreach ($case in $cases) {
+        $flags = $case.Flags
+        if ($case.Name -ne 'default') { $flags += '--no-restore' }
+        $config = $case.Configuration
+        $buildLog = Join-Path $root "$($case.Name).log"
+        & dotnet build $app -c $config --artifacts-path $artifacts --disable-build-servers --nologo -v:q -p:TypedXamlDirectBindings=true @flags *> $buildLog
+        if ($LASTEXITCODE) {
+            Get-Content $buildLog -Tail 18 | Write-Host
+            throw "The $($case.Name) branch consumer failed to build."
+        }
+        if ($case.Name -eq 'hot-reload') {
+            $publication = Read-WxsgPublication "$artifacts/obj/$name/$config/wxsg"
+            if (!$publication.Document.SelectSingleNode('/NativeOutputs/Source[@Kind="HotReloadSupport"]')) {
+                throw 'The Hot Reload consumer did not include Hot Reload support.'
+            }
+        }
+        if ($case.Name -eq 'expression-watch' -and !(Test-Path -LiteralPath "$root/inputs.txt")) {
+            throw 'The expression watch capture target did not run.'
+        }
+        $output = & dotnet "$artifacts/bin/$name/$config/$name.dll" $case.Mode
+        if ($LASTEXITCODE -or !$output) { throw "The $($case.Name) branch probe failed." }
+        $results[$case.Name] = $output | ConvertFrom-Json
+        if ($results[$case.Name].Mode -cne $case.Mode) { throw "Missing $($case.Name) runtime evidence." }
+    }
+    return $results
+}
 
 function Wait-ExpressionState([string]$Label, [decimal]$Amount, [int]$Notifications, [int]$Timeout = 60) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
@@ -78,6 +134,12 @@ try {
     foreach ($key in $settings.Keys) {
         $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
         [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
+    }
+    $branchResults = if ($checkBranches) {
+        Test-BranchOptions
+        # The running watch probe uses WPF MultiBindings and must keep its
+        # original observers even when the project also requests this option.
+        $env:TypedXamlActiveBranches = 'true'
     }
     $watcher = Start-Process -FilePath "$PSHOME/pwsh.exe" -WindowStyle Hidden -PassThru -WorkingDirectory $source -ArgumentList @(
         '-NoProfile', '-File', ('"{0}"' -f $driver), '-Project', ('"{0}"' -f $project), '-Session', ('"{0}"' -f $session)
@@ -128,11 +190,20 @@ try {
     )
     foreach ($bad in $invalid) {
         [IO.File]::WriteAllText($xaml, $bad.Text)
-        [IO.File]::WriteAllText($plain, ($bad.Dictionary ?? $dictionary))
         if ($bad.MoveDictionary) {
+            # Only the resource path should change. A redundant file write
+            # immediately before the move races dotnet watch reading the old path.
+            if (![string]::Equals([IO.File]::ReadAllText($plain), $dictionary, [StringComparison]::Ordinal)) {
+                throw 'The dictionary relocation requires the unchanged resource.'
+            }
             $folder = New-Item -ItemType Directory -Path "$source/Themes"
             $moved = Join-Path $folder.FullName 'Plain.xaml'
             Move-Item -LiteralPath $plain -Destination $moved
+        } else {
+            $content = $bad.Dictionary ?? $dictionary
+            if (![string]::Equals([IO.File]::ReadAllText($plain), $content, [StringComparison]::Ordinal)) {
+                [IO.File]::WriteAllText($plain, $content)
+            }
         }
         try {
             & $driver -Project $project -Session $session -Apply 6> "$run/rejection.log"
@@ -182,6 +253,7 @@ try {
         Before = $before; After = $after; Unicode = $unicode; NextNotification = $next; Reverted = $reverted
         AppDllUnchanged = $true; RejectedChanges = $invalid.Count; ExternalOutputRejected = $true
         WindowsFormsImplicitUsings = $true; CSharp9Compiled = $true
+        ActiveBranches = $branchResults
     } | ConvertTo-Json -Depth 4 | Set-Content "$run/result.json"
     Get-Content "$run/result.json"
 } finally {

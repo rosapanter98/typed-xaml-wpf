@@ -5,4 +5,7 @@
     <RootNamespace Condition="'$(RootNamespace)' == ''">$(MSBuildProjectName)</RootNamespace>
     <AssemblyName>$(MSBuildProjectName).VisualStudio</AssemblyName>
   </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'TypedXaml.Wpf.Core'">
+    <InternalsVisibleTo Include="VisualStudioQuickFixSmoke" />
+  </ItemGroup>
 </Project>

@@ -70,6 +70,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
             var inlineState = attributeName && IsInlineStateAttribute(text, caret);
             var editor36 = XamlBindingQuickFixProvider.SupportsEditor36(project);
+            var editor310 = XamlBindingQuickFixProvider.SupportsEditor310(project);
             var typedSyntax = editor36 && attributeName && WpfTypedXamlSyntaxCompletion.MayBeSyntaxCompletion(text, caret);
             if (attributeName && !implicitProperties && !IsStyleTag(text, caret) && !inlineState &&
                 !typedSyntax && TagAt(text, caret) != "Column") return (null, false);
@@ -132,7 +133,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 s.Input.SourceItemGroup is "Page" or "ApplicationDefinition"
                 ? WpfTypedXamlSyntaxCompletion.TryComplete(s.Input, s.Compilation, s.Options, s.Dictionary, caret, token,
                     XamlBindingQuickFixProvider.SupportsEditor38(project), XamlFormProperties.SupportsGrid39(project),
-                    XamlBindingQuickFixProvider.SupportsEditor39(project))
+                    XamlBindingQuickFixProvider.SupportsEditor39(project), editor310)
                 : null;
             var isSyntax = syntaxCompletion is not null;
             var current = syntaxCompletion ?? (attributeName || caret < 0 ? null :
@@ -147,8 +148,15 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 supportsGrid38: XamlFormProperties.SupportsGrid38(project),
                 supportsGrid39: XamlFormProperties.SupportsGrid39(project),
                 supportsEditor39: XamlBindingQuickFixProvider.SupportsEditor39(project),
+                supportsEditor310: editor310,
                 supportsEditor38: XamlBindingQuickFixProvider.SupportsEditor38(project),
                 supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project));
+            if (typedSyntax && editor310 && current is not null)
+            {
+                var start = current.Span.Start;
+                isSyntax |= start >= 8 && text.Substring(start - 8, 8) == ":Paging." ||
+                    start >= 11 && text.Substring(start - 11, 11) == ":GridPaste.";
+            }
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.
             if (attributeName && !IsStyleTag(text, caret) && !inlineState && !isSyntax)
@@ -461,7 +469,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             }
             if (IsPrefixedSyntaxToken(tag, out var endsWithColon))
             {
-                attributeName = !typedCharacter || endsWithColon || tag.EndsWith(":GridPaste.", StringComparison.Ordinal);
+                attributeName = !typedCharacter || endsWithColon || tag.EndsWith(":GridPaste.", StringComparison.Ordinal) ||
+                    tag.EndsWith(":Paging.", StringComparison.Ordinal);
                 return attributeName;
             }
             // Only explicit List Members or continued filtering may request property names.
@@ -476,6 +485,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         if (attribute.EndsWith("=", StringComparison.Ordinal))
         {
             var name = attribute.Substring(0, attribute.Length - 1).TrimEnd();
+            if (name.EndsWith(":TypeArguments", StringComparison.Ordinal))
+                return !typedCharacter || start == tag.Length - 1 || tag.EndsWith(":", StringComparison.Ordinal);
             if (XamlTemplatePartEditor.IsName(name, name.Length))
                 return !typedCharacter || tag.Substring(start + 1).Equals("PART_", StringComparison.OrdinalIgnoreCase);
             if (name.EndsWith("TargetName", StringComparison.Ordinal) &&

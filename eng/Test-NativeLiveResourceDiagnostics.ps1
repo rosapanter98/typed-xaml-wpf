@@ -273,3 +273,7 @@ try {
         [Environment]::SetEnvironmentVariable($name, $value, 'Process')
     }
 }
+
+# The last replay deliberately breaks a peer property. Return success
+# after the resulting diagnostic and unchanged output hashes pass.
+exit 0

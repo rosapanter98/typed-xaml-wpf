@@ -1,0 +1,14 @@
+<UserControl x:Class="VerifyProbe.LoanView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:VerifyProbe"
+             xmlns:tx="urn:typed-xaml"
+             x:DataType="local:Loan">
+    <StackPanel>
+        <TextBlock x:Name="Caption" Text="{tx:Bind Equipment}" />
+        <TextBlock x:Name="Contact" Text="{tx:Bind Borrower.Name}" />
+        <TextBox x:Name="Editor" Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock x:Name="Problem" Text="{tx:Error Equipment}" />
+        <Button x:Name="Save" Command="{tx:Call Save(), When='CanSave'}" Content="Save" />
+    </StackPanel>
+</UserControl>

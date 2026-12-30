@@ -24,6 +24,7 @@ namespace TypedXaml.Wpf.Core.Native;
 public sealed class WpfNativeDesignTimeCompiler
 {
     internal bool ImplicitProperties { get; init; }
+    internal bool ImplicitExtensions { get; init; }
 
     internal const string GeneratorName = "TypedXaml.Wpf.NativeDesignTime";
 
@@ -95,7 +96,8 @@ public sealed class WpfNativeDesignTimeCompiler
         var documents = contextDocuments.IsDefaultOrEmpty ? ImmutableArray.Create(document) : contextDocuments.Add(document);
         var semanticCompilation = profile.PrepareCompilation(compilation, documents, cancellationToken);
         var context = new BindingContext(document, semanticCompilation,
-            XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(semanticCompilation), diagnostics, true, false, false);
+            XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(semanticCompilation), diagnostics, true, false, false,
+            implicitExtensions: ImplicitExtensions);
         var rootType = TypeResolver.ResolveTypeSymbol(root.XmlNamespace, root.XmlTypeName, root.TypeArguments,
             context.WithXmlNamespaces(root.XmlNamespaces));
         if (rootType is null || !IsClosedType(rootType))
@@ -118,6 +120,9 @@ public sealed class WpfNativeDesignTimeCompiler
 
         var fields = new List<(string Name, INamedTypeSymbol Type, string Modifier)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        // Ordinary name discovery needs no binding scope. Auto can depend on
+        // an ancestor's model, including a DataContext reset along the way.
+        var mayUseGenericChildren = input.Text.IndexOf(":TypeArguments", StringComparison.Ordinal) >= 0;
         Walk(root, context, isRoot: true);
         var emitInitialize = true;
         if (existing is not null)
@@ -228,7 +233,14 @@ public sealed class WpfNativeDesignTimeCompiler
                 node = WpfNativeCompactStyles.NormalizeOwner(node, ImplicitProperties);
             }
 
-            var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, current);
+            var genericChild = mayUseGenericChildren && !isRoot && WpfNativeGenericTypes.HasDirective(node);
+            // Expose the authored closed control type. The native build's
+            // implementation subclass is not part of a design-time compilation.
+            var type = genericChild ? WpfNativeGenericTypes.Resolve(node, current)
+                : TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, current);
+            // Keep sibling declarations available while the binding analyzer
+            // reports TX0249 on the invalid directive.
+            if (genericChild && type is null) return;
             if (!isRoot && type is null && ImplicitProperties && node.XmlNamespace == WpfXmlNamespaces.Presentation &&
                 node.XmlTypeName is "Column" or "When") return;
             if (type is null || !IsClosedType(type))
@@ -263,6 +275,15 @@ public sealed class WpfNativeDesignTimeCompiler
             if (controlFlow || WpfRuntimeNameSemantics.CreatesNameScope(type, semanticCompilation) ||
                 semanticCompilation.GetTypeByMetadataName("System.Windows.Style") is { } style &&
                 TypeMemberFinder.IsSameOrDerivedFrom(type, style)) return;
+            var inheritedScope = current;
+            if (mayUseGenericChildren)
+            {
+                if (WpfDataGridRowType.IsDataGridColumn(type, current))
+                    current = current.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
+                var scope = WpfSemanticBinder.ResolveObjectScope(node, current, nativeObjectType: type, nativeDesignTime: true);
+                current = scope.Context;
+                inheritedScope = scope.InheritedContext;
+            }
             foreach (var argument in named.ConstructorArguments) Walk(argument, current);
             var detail = node.XmlNamespace == WpfXmlNamespaces.Presentation && node.XmlTypeName == "ContentControl" &&
                 node.PropertyAssignments.Any(a =>
@@ -278,6 +299,14 @@ public sealed class WpfNativeDesignTimeCompiler
                     continue;
                 }
                 var propertyContext = current.WithXmlNamespaces(property.XmlNamespaces);
+                if (mayUseGenericChildren)
+                {
+                    propertyContext = WpfSemanticBinder.ResolvePropertyValueContext(property.PropertyName, property.XmlNamespace,
+                        node.XmlNamespace, type, propertyContext, inheritedScope.WithXmlNamespaces(property.XmlNamespaces));
+                    if (WpfSemanticBinder.IsResourcesProperty(property.PropertyName, property.XmlNamespace, node.XmlNamespace,
+                            type, propertyContext))
+                        propertyContext = propertyContext.WithoutCompiledBindings().WithoutElementNames();
+                }
                 foreach (var value in property.ObjectValues) Walk(value, propertyContext);
             }
         }

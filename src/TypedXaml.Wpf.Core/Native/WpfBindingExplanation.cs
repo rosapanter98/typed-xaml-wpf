@@ -79,7 +79,13 @@ internal sealed record WpfBindingExplanation(TextSpan Span, LinePositionSpan Loc
             var inputs = entry.ExpressionObservedProperties;
             var expression = inputs.IsDefaultOrEmpty
                 ? "Generated C# evaluates the expression without property subscriptions."
+                : entry.Branches is not null
+                ? $"Generated C# observes {string.Join(", ", inputs)}. Changes used only in inactive branches can skip evaluation. Shared inputs stay live while any use is active."
                 : $"Generated C# reevaluates the expression on changes to {string.Join(", ", inputs)}.";
+            if (entry.PreservesInputs)
+                expression += " All inputs stay live because a calculated property may rely on another input's notification.";
+            if (entry.IsConditionalGuard)
+                expression += " WPF applies the conditional template.";
             return new("direct-expression", expression + language);
         }
         var path = string.Join(".", entry.Steps.Select(step => step.PropertyName));

@@ -876,7 +876,12 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 AssertBuffer(initial, "Navigation cleanup");
             }
             if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_PROFILE39") == "1")
-                await ObserveProfileNavigationAsync();
+                await ObserveProfileNavigationAsync(control: false);
+            if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_CONTROL310") == "1")
+            {
+                await ObserveControlWatchAsync();
+                await ObserveProfileNavigationAsync(control: true);
+            }
             if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPACT") == "1")
             {
                 await ObserveDesignerActionAsync(standalone: false);
@@ -887,7 +892,57 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             }
             Write(run, "Navigation.Passed=True");
 
-            async Task ObserveProfileNavigationAsync()
+            async Task ObserveControlWatchAsync()
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                var start = AttributeStart("Text=\"{tx:Bind Name}\"");
+                const string attribute = "x:Name=\"StatusLabel\" ";
+                var position = start + attribute.IndexOf("StatusLabel", StringComparison.Ordinal) + 1;
+                Replace(buffer, start, "", attribute);
+                try
+                {
+                    view.Selection.Clear();
+                    view.Caret.MoveTo(new SnapshotPoint(buffer.CurrentSnapshot, position));
+                    // Exercise the installed provider without touching the desktop clipboard,
+                    // starting a debugger or evaluating any code in an application.
+                    using var watch = await FindActionAsync(view, buffer, position, "Copy Watch expression for 'StatusLabel.Text'");
+                    if (await watch.GetPreviewAsync(token) is not string preview ||
+                        !preview.Contains("global::TypedXaml.Wpf.Diagnostics.BindingProfiler.Describe(this.StatusLabel, global::System.Windows.Controls.TextBlock.TextProperty),nq") ||
+                        !preview.Contains("EditorModel.Name"))
+                        throw new InvalidOperationException("The control preview did not identify the Watch expression and model.");
+                    using var source = await FindActionAsync(view, buffer, position, "Go to Text binding");
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    // The previous navigation test selected this same declaration.
+                    // A stale or ignored action must not inherit its success.
+                    if (VsShellUtilities.IsDocumentOpen(ServiceProvider.GlobalProvider, modelPath, VSConstants.LOGVIEWID_Code,
+                        out _, out _, out var previous))
+                        editorAdapters?.GetWpfTextView(VsShellUtilities.GetTextView(previous))?.Selection.Clear();
+                    Capture(run, "before-control-watch", view);
+                    source.Invoke(token);
+                    if (!VsShellUtilities.IsDocumentOpen(ServiceProvider.GlobalProvider, modelPath, VSConstants.LOGVIEWID_Code,
+                            out _, out _, out var frame) ||
+                        editorAdapters?.GetWpfTextView(VsShellUtilities.GetTextView(frame)) is not { } model)
+                        throw new InvalidOperationException("The control action did not open Views.cs.");
+                    var selected = model.Selection.StreamSelectionSpan.SnapshotSpan;
+                    if (selected.GetText() != "Name" ||
+                        selected.Start.Position != model.TextSnapshot.GetText().IndexOf("string Name =>", StringComparison.Ordinal) + "string ".Length ||
+                        HashFile(modelPath) != modelHash)
+                        throw new InvalidOperationException("The control action did not select EditorModel.Name.");
+                    Capture(run, "after-control-watch", model);
+                    VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider, fixture, VSConstants.LOGVIEWID_Code,
+                        out _, out _, out _, out _);
+                }
+                finally
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    Replace(buffer, start, attribute, "");
+                    AssertBuffer(initial, "Control Watch cleanup");
+                }
+                Write(run, "Navigation.Watch310=True; Preview=True; Model=EditorModel.Name; DiskIntact=True");
+            }
+
+            async Task ObserveProfileNavigationAsync(bool control)
             {
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(25));
@@ -898,12 +953,21 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 using var sha = SHA256.Create();
                 var hash = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(
                     initial.Replace("\r\n", "\n").Replace('\r', '\n')))).Replace("-", "").ToLowerInvariant();
-                var path = Path.Combine(run, "binding-profile.json");
-                File.WriteAllText(path, $$$"""
+                var site = $$$"""
+                    "file":"Live.xaml","line":{{{line.LineNumber + 1}}},"column":{{{start - line.Start.Position + 1}}},
+                    "member":"Name","target":"TextBlock.Text","engine":"direct","documentHash":"{{{hash}}}",
+                    "siteId":"8e3e2962b32ca7e739fb93177f6ef8b8ccd70571340e1fccf7533779164bac07"
+                    """;
+                var kind = control ? "Control" : "Profile";
+                var path = Path.Combine(run, control ? "binding-control.json" : "binding-profile.json");
+                File.WriteAllText(path, control ? $$$"""
+                    {"schemaVersion":1,"kind":"control","control":"TextBlock","name":"","property":"Text",
+                     "valueSource":"Local","expression":false,"coerced":false,"animated":false,
+                     "enabled":true,"visible":true,"hasError":false,"causes":[],"bindings":[
+                      { {{{site}}}, "state":"success","branch":null}]}
+                    """ : $$$"""
                     {"schemaVersion":2,"timestampFrequency":1000,"truncated":false,"bindings":[
-                      {"file":"Live.xaml","line":{{{line.LineNumber + 1}}},"column":{{{start - line.Start.Position + 1}}},
-                       "member":"Name","target":"TextBlock.Text","engine":"direct","documentHash":"{{{hash}}}",
-                       "siteId":"8e3e2962b32ca7e739fb93177f6ef8b8ccd70571340e1fccf7533779164bac07",
+                      { {{{site}}},
                        "notifications":2,"evaluations":3,"writes":3,"failures":0,"elapsedTicks":20,"transitions":null}],
                      "dispatcher":{"arrivals":0,"merged":0,"deliveries":0,"canceled":0,"posts":0,"waitTicks":0,"waitBuckets":[0,0,0,0,0]}}
                     """);
@@ -914,26 +978,42 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 await Dispatcher.Yield(DispatcherPriority.Loaded);
                 if (editorAdapters?.GetWpfTextView(adapter) is not { } json ||
                     CommandFactory?.GetService(json, json.TextBuffer) is not { } commands)
-                    throw new InvalidOperationException("Missing profile editor or command broker.");
-                var at = json.TextSnapshot.GetText().IndexOf("elapsedTicks", StringComparison.Ordinal);
-                Write(run, $"Navigation.ProfileEditor={json.TextBuffer.ContentType.TypeName}; Offset={at}");
-                json.Caret.MoveTo(new SnapshotPoint(json.TextSnapshot, at));
+                    throw new InvalidOperationException($"Missing {kind} editor or command broker.");
+                var at = json.TextSnapshot.GetText().IndexOf(control ? "success" : "elapsedTicks", StringComparison.Ordinal);
+                Write(run, $"Navigation.{kind}Editor={json.TextBuffer.ContentType.TypeName}; Offset={at}");
+                var point = new SnapshotPoint(json.TextSnapshot, at);
+                json.Caret.MoveTo(point);
+                if (control)
+                {
+                    var provider = QuickInfoSources.Single(s => s.Metadata.TryGetValue("Name", out var name) &&
+                        Equals(name, "Typed XAML control explanation")).Value;
+                    using var source = provider.TryCreateQuickInfoSource(json.TextBuffer);
+                    var request = new HoverRequest(json, point);
+                    var item = await Task.Run(() => source.GetQuickInfoItemAsync(request, token));
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    if (item?.Item is not string detail || !detail.Contains("Name → TextBlock.Text (direct, success)") ||
+                        !detail.Contains($"F12 opens Live.xaml({line.LineNumber + 1},{start - line.Start.Position + 1})") ||
+                        !item.ApplicableToSpan.GetSpan(json.TextSnapshot).Contains(point))
+                        throw new InvalidOperationException("Unexpected control Quick Info or span. " + item?.Item);
+                }
                 view.Selection.Clear();
                 Replace(buffer, initial.Length, "", " ");
                 try
                 {
                     commands.Execute((editor, subject) => new GoToDefinitionCommandArgs(editor, subject),
-                        () => throw new InvalidOperationException("The profile command did not check the stale measurement."));
-                    if (!view.Selection.IsEmpty) throw new InvalidOperationException("A stale profile selected XAML.");
+                        () => throw new InvalidOperationException($"{kind} F12 did not check the stale measurement."));
+                    if (!view.Selection.IsEmpty) throw new InvalidOperationException($"{kind} F12 selected stale XAML.");
                 }
                 finally { Replace(buffer, initial.Length, " ", ""); }
                 commands.Execute((editor, subject) => new GoToDefinitionCommandArgs(editor, subject),
-                    () => throw new InvalidOperationException("The profile command was not handled."));
+                    () => throw new InvalidOperationException($"{kind} F12 was not handled."));
                 var selection = view.Selection.StreamSelectionSpan.SnapshotSpan;
                 if (selection.Start.Position != start || selection.GetText() != "Text" || saved != HashFile(path))
-                    throw new InvalidOperationException("Profile F12 did not select the measured XAML attribute.");
-                AssertBuffer(initial, "Profile navigation");
-                Write(run, "Navigation.Profile39=True; StaleBlocked=True; Attribute=Text; DiskIntact=True");
+                    throw new InvalidOperationException($"{kind} F12 did not select the measured XAML attribute.");
+                AssertBuffer(initial, kind + " navigation");
+                Write(run, control
+                    ? "Navigation.Control310=True; QuickInfo=True; StaleBlocked=True; Attribute=Text; DiskIntact=True"
+                    : "Navigation.Profile39=True; StaleBlocked=True; Attribute=Text; DiskIntact=True");
             }
 
             async Task ObserveDesignerActionAsync(bool standalone)

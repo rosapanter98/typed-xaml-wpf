@@ -179,9 +179,9 @@ public sealed class NativePreparationTaskTests
             var definition = XDocument.Load(project);
             definition.Descendants("Reference").Single().SetElementValue("Aliases", "ModelAlias");
             definition.Save(project);
-            Assert.NotEqual(changedReference, await Prepare());
+            Assert.NotEqual(changedReference, await Prepare("ModelAlias"));
 
-            async Task<string> Prepare()
+            async Task<string> Prepare(string alias = "")
             {
                 var build = await BuildTaskTestHost.Run(project, "Prepare");
                 Assert.True(build.ExitCode == 0, build.Text);
@@ -192,6 +192,7 @@ public sealed class NativePreparationTaskTests
                 Assert.Contains("RequestSharedInputs=" + digest, build.Text, StringComparison.Ordinal);
                 var retained = XDocument.Load((string)publication.Attribute("ContextManifestPath")!).Root!;
                 Assert.Null(retained.Attribute(XName.Get("SharedInputs", "urn:typed-xaml:native-input-snapshot")));
+                Assert.Equal(alias, retained.Element("References")!.Element("Item")!.Attribute("Aliases")?.Value ?? "");
                 return digest;
             }
         }

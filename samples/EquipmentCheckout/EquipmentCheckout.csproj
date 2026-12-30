@@ -7,6 +7,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- Keep plain builds on a published version while CI tests the candidate via CheckoutPackageVersion. -->
     <WxsgReleaseVersion>3.0.0</WxsgReleaseVersion>
+    <!-- Only the CLI scenario needs the current Controls and test helpers. -->
+    <CheckoutBindingScenario Condition="'$(TypedXamlVerificationProject)' == '$(MSBuildProjectDirectory)\EquipmentCheckout.csproj'">true</CheckoutBindingScenario>
+    <CheckoutPackageVersion Condition="'$(CheckoutBindingScenario)' == 'true' and '$(CheckoutPackageVersion)' == ''">3.10.0</CheckoutPackageVersion>
+    <CheckoutIncludeControls Condition="'$(CheckoutBindingScenario)' == 'true'">true</CheckoutIncludeControls>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutUsesDevelopmentEditor Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.10.0'))">true</CheckoutUsesDevelopmentEditor>
@@ -289,6 +293,8 @@
   <ItemGroup Condition="'$(CheckoutIncludeVerification)' != 'true' or '$(CheckoutUsesPublishedSettings)' == 'true'">
     <Page Remove="Verification\**\*.xaml" />
     <Compile Remove="Verification\**\*.cs" />
+    <Compile Include="Verification\HeadlessWindow.cs;Verification\LoanBindingScenario.cs"
+             Condition="'$(CheckoutBindingScenario)' == 'true' and '$(CheckoutControls39)' == 'true'" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
     <Page Update="Compatibility\CompiledEditor.xaml" WpfXsgCompile="true" />

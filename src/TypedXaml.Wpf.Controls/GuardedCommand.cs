@@ -51,6 +51,10 @@ public sealed partial class GuardedCommand : Freezable, ICommand
     {
         var previous = context;
         context = Form?.DataContext;
+        if (pending != null &&
+            (BindingOperations.GetBindingExpression(this, CommandProperty) != pending ||
+             ReferenceEquals(pending.DataItem, context)))
+            pending = null;
         if (previous != null && context != null && !ReferenceEquals(previous, context) &&
             BindingOperations.GetBindingExpression(this, CommandProperty) is
                 { ParentBinding: { Source: null, RelativeSource: null, ElementName: null, Mode: not BindingMode.OneTime } } binding &&
@@ -67,15 +71,15 @@ public sealed partial class GuardedCommand : Freezable, ICommand
                 pending = null;
                 if (BindingOperations.GetBindingExpression(this, CommandProperty) == binding &&
                     ReferenceEquals(binding.DataItem, previous) && !ReferenceEquals(previous, context))
-                {
-                    var updated = (BindingExpression)BindingOperations.SetBinding(this, CommandProperty, binding.ParentBinding);
-                    if (!ReferenceEquals(updated.DataItem, context)) pending = updated;
-                }
+                    BindingOperations.SetBinding(this, CommandProperty, binding.ParentBinding);
                 Requery(this, EventArgs.Empty);
             }, DispatcherPriority.DataBind);
         }
+        if (checking) { requery = true; return; }
         CanExecuteChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    private bool requery;
 
     public bool CanExecute(object? parameter)
     {
@@ -84,7 +88,39 @@ public sealed partial class GuardedCommand : Freezable, ICommand
         var version = revision;
         checking = true;
         try { return command.CanExecute(parameter) && revision == version && form.CanBeginLeave; }
-        finally { checking = false; }
+        finally
+        {
+            checking = false;
+            if (requery)
+            {
+                requery = false;
+                CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    // The optional Debug profiler reads these parameter-independent gates
+    // without asking the application command to check a parameter again.
+    internal string[] GetControlObservationsV1()
+    {
+        if (!CheckAccess()) return [];
+        var codes = new List<string> { "guarded-command" };
+        if (running || checking) codes.Add("guard-busy");
+        if (pending != null) codes.Add("guard-pending");
+        if (Form is not { } form) codes.Add("guard-no-form");
+        else if (!form.CanBeginLeave)
+        {
+            codes.Add("guard-unavailable");
+            if (form.IsSaving) codes.Add("form-saving");
+            if (form.IsValidating) codes.Add("form-validating");
+        }
+        codes.Add(Command switch
+        {
+            null => "guard-no-command",
+            GuardedCommand => "guard-recursive",
+            _ => "command-unknown"
+        });
+        return codes.ToArray();
     }
 
     public async void Execute(object? parameter)

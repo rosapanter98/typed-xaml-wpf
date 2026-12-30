@@ -12,5 +12,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)" Version="[$(WxsgPackageVersion)]" />
+    <!-- The option matrix builds a separate consumer from these files. -->
+    <Compile Remove="Branches/**/*.cs" />
+    <Page Remove="Branches/**/*.xaml" />
   </ItemGroup>
 </Project>

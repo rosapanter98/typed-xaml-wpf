@@ -17,6 +17,10 @@ internal static partial class Program
           --verify builds trusted projects to check direct trigger coverage.
         dotnet typed-xaml watch <app.csproj> [--session <new-absolute-directory>]
           Build and run a trusted .NET 10 WPF app and reload eligible saved expressions.
+        dotnet typed-xaml verify <app.csproj> --scenario <Namespace.Type.Method> [--framework <tfm>] [--scratch <directory>] [--json]
+          Build a trusted .NET 8+ WPF app twice and compare a scenario with direct bindings off and on.
+        dotnet typed-xaml explain <capture.json> [--json]
+          Explain the captured state of one WPF control property without loading the app.
         dotnet typed-xaml profile <bindings.json> [--compare <before.json>] [--sort time|notifications|evaluations|writes|failures|transitions|source] [--top <count>] [--json]
         dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
         dotnet typed-xaml opt-out <project.csproj> [--properties|--extensions] [--scratch <directory>] [--apply]
@@ -33,7 +37,7 @@ internal static partial class Program
 
     private static async Task<int> Main(string[] args)
     {
-        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor" or "ai-rules" or "profile" or "watch", "--help" or "-h"])
+        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor" or "ai-rules" or "profile" or "watch" or "verify" or "explain", "--help" or "-h"])
         {
             Console.WriteLine(Usage);
             return 0;
@@ -52,6 +56,10 @@ internal static partial class Program
         {
             if (args[0] == "watch")
                 return await WatchExpressionsAsync(args, cancellation.Token);
+            if (args[0] == "verify")
+                return await VerifyBindingsAsync(args, cancellation.Token);
+            if (args[0] == "explain")
+                return ExplainReport.Run(args, cancellation.Token);
             if (args[0] == "profile")
                 return ProfileReport.Run(args, cancellation.Token);
             // The static performance scan does not require Windows or the WPF build targets.

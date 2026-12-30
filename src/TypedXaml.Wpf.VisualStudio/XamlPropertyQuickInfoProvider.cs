@@ -92,6 +92,14 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
             }
             else if (hits.Length == 0 && decision is not null)
                 current = (decision.Span, FormatDecision(decision, bindingPage.Report));
+            else if (hits.Length == 0 && bindingPage.GenericTypes.FirstOrDefault(g => g.Argument.Contains(position) ||
+                g.Directive.Contains(position)) is { Control: { } control } generic)
+            {
+                var content = control.ToDisplayString() + Environment.NewLine + (generic.Inferred
+                    ? $"Auto inferred {generic.Type.ToDisplayString()} from the typed collection."
+                    : "tx:TypeArguments supplies the generic arguments at compile time.");
+                current = (generic.Directive.Contains(position) ? generic.Directive : generic.Argument, content);
+            }
             else if (locHits.Length == 1)
             {
                 var loc = locHits[0];

@@ -1167,6 +1167,14 @@ internal static partial class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("    public static bool GetAttach(global::System.Windows.DependencyObject obj) => (bool)obj.GetValue(AttachProperty);");
         sb.Append(indent).AppendLine("    public static void SetAttach(global::System.Windows.DependencyObject obj, bool value) => obj.SetValue(AttachProperty, value);");
         sb.AppendLine();
+        if (entries.Any(e => e.IsConditionalGuard))
+        {
+            sb.Append(indent).AppendLine("    public static readonly global::System.Windows.DependencyProperty WhenProperty =");
+            sb.Append(indent).Append("        global::System.Windows.DependencyProperty.RegisterAttached(\"When\", typeof(bool), typeof(")
+                .Append(className).AppendLine("), new global::System.Windows.PropertyMetadata(false));");
+            sb.Append(indent).AppendLine("    public static bool GetWhen(global::System.Windows.DependencyObject obj) => (bool)obj.GetValue(WhenProperty);");
+            sb.Append(indent).AppendLine("    public static void SetWhen(global::System.Windows.DependencyObject obj, bool value) => obj.SetValue(WhenProperty, value);");
+        }
         // Pass 2 resolves the attached property, including its owner, field and
         // accessors. It never mounts a view or executes the change callback.
         if (supportOwner is not null)
@@ -1283,6 +1291,10 @@ internal static partial class WpfNativeDirectBindingEmitter
             var entry = entries[i];
             if (entry.OneTime) continue;
             sb.Append(indent).Append("        private int _readVersion_").Append(i).AppendLine(";");
+            if (entry.Branches is { Nested: true })
+                sb.Append(indent).Append("        private ulong _active_").Append(i).AppendLine(" = ulong.MaxValue;");
+            else if (entry.Branches is not null)
+                sb.Append(indent).Append("        private bool? _active_").Append(i).AppendLine(";");
             for (var h = 0; h < entry.Steps.Length - 1; h++)
             {
                 if (entry.Steps[h].IsValueType) continue;
@@ -1293,6 +1305,14 @@ internal static partial class WpfNativeDirectBindingEmitter
         }
 
         sb.AppendLine();
+        if (entries.Any(e => e.Branches is { Nested: true }))
+        {
+            sb.Append(indent).AppendLine("        private static bool __txVisit(bool value, ref ulong routes, ulong whenTrue, ulong whenFalse)");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            routes |= value ? whenTrue : whenFalse;");
+            sb.Append(indent).AppendLine("            return value;");
+            sb.Append(indent).AppendLine("        }");
+        }
         sb.Append(indent).Append("        internal Session(").Append(hostTypeName).AppendLine(" view) : base(view) => Start();");
         sb.AppendLine();
         if (entries.Any(IsLayoutScalar))
@@ -1361,6 +1381,19 @@ internal static partial class WpfNativeDirectBindingEmitter
         else sb.Append(indent).AppendLine("            Unsubscribe();");
         if (hasSnapshot)
             sb.Append(indent).AppendLine("            if (!attached) snapshotSource?.SetTarget(null!);");
+        // OneTime values survive a same-model remount. Retire their original
+        // observations only when the captured source actually changes.
+        if (entries.Any(entry => entry.OneTime && entry.ProfileSite is not null))
+        {
+            sb.Append(indent).AppendLine("            if (!ReferenceEquals(dataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource) &&");
+            sb.Append(indent).AppendLine("                (dataContext is null || snapshotSource is null || !snapshotSource.TryGetTarget(out var __txLast) || !ReferenceEquals(__txLast, dataContext)))");
+            sb.Append(indent).AppendLine("            {");
+            foreach (var entry in entries)
+                if (entry.OneTime && entry.ProfileSite is { } snapshot)
+                    sb.Append(indent).Append("                ").Append(snapshot).Append(".Forget(")
+                        .Append(elementFields[entry.ElementName].FieldName).AppendLine(");");
+            sb.Append(indent).AppendLine("            }");
+        }
         if (hasAnyTwoWay)
             sb.Append(indent).AppendLine("            if (dataContext is not null) emptyContext = false;");
         sb.Append(indent).AppendLine("            if (!attached || global::System.Object.ReferenceEquals(dataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource)) return;");
@@ -1432,6 +1465,13 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("            if (_debounce_").Append(i).Append(" is { IsEnabled: true } || _paused_").Append(i)
                     .Append(") { _debounce_").Append(i).Append("?.Stop(); _paused_").Append(i).Append(" = false; if (!Dismissed) CommitWrite_").Append(i).AppendLine("(); if (version != bindVersion) return; }");
         sb.Append(indent).AppendLine("            source = null;");
+        foreach (var entry in entries)
+            if (!entry.OneTime && entry.ProfileSite is { } site)
+                sb.Append(indent).Append("            ").Append(site).Append(".Forget(")
+                    .Append(elementFields[entry.ElementName].FieldName).AppendLine(");");
+        for (var i = 0; i < entries.Count; i++)
+            if (entries[i].Branches is { } branch)
+                sb.Append(indent).Append("            _active_").Append(i).AppendLine(branch.Nested ? " = ulong.MaxValue;" : " = null;");
         if (hasAnyOneWay)
             sb.Append(indent).Append("            ").Append(observation).AppendLine(".Disconnect(ref inpc);");
         foreach (var hop in hopFields)
@@ -1507,7 +1547,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                 foreach (var item in group)
                 {
                     if (!first) sb.Append(indent).AppendLine("                    if (!ReferenceEquals(sender, session.inpc)) return;");
-                    EmitNotification(sb.Append(indent).Append("                    "), entries[item.Index], item.Index);
+                    EmitNotification(sb.Append(indent).Append("                    "), entries[item.Index], item.Index, group.Key);
                     first = false;
                 }
                 sb.Append(indent).AppendLine("                    break;");
@@ -1794,8 +1834,21 @@ internal static partial class WpfNativeDirectBindingEmitter
     private const string TargetCulture = "((__target.GetValue(global::System.Windows.FrameworkElement.LanguageProperty) as global::System.Windows.Markup.XmlLanguage)?.GetSpecificCulture() ?? global::System.Globalization.CultureInfo.InvariantCulture)";
     private const string TransferFailure = "catch (global::System.Exception error) when (CanRecover(error))";
 
-    private static void EmitNotification(StringBuilder sb, WpfNativeDirectBindingPlanner.DirectEntry entry, int index)
+    private static void EmitNotification(StringBuilder sb, WpfNativeDirectBindingPlanner.DirectEntry entry, int index,
+        string? rootProperty = null)
     {
+        // Match on delivery, never on the producer thread. A queued decision
+        // may be obsolete by the time the dispatcher services this route.
+        if (entry.Branches is { } branches && rootProperty is not null)
+        {
+            var mask = branches.Mask(rootProperty);
+            if (mask != 0)
+                sb.Append("if ((session._active_").Append(index).Append(" & ").Append(mask).Append("UL) != 0) ");
+            else if (branches.TrueOnly.Contains(rootProperty, StringComparer.OrdinalIgnoreCase))
+                sb.Append("if (session._active_").Append(index).Append(" is not false) ");
+            else if (branches.FalseOnly.Contains(rootProperty, StringComparer.OrdinalIgnoreCase))
+                sb.Append("if (session._active_").Append(index).Append(" is not true) ");
+        }
         if (entry.ProfileSite is { } site) sb.Append("{ ").Append(site).Append(".Notify(); ");
         sb.Append("session.Update_").Append(index).Append("();");
         if (entry.ProfileSite is not null) sb.Append(" }");
@@ -1810,7 +1863,10 @@ internal static partial class WpfNativeDirectBindingEmitter
             EmitUpdateBody(sb, indent, entryIndex, entry, sharedHops, observation);
             return;
         }
-        sb.Append(indent).Append("var __txSample = ").Append(site).AppendLine(".Begin();");
+        sb.Append(indent).Append("var __txSample = ").Append(site).Append(".Begin(");
+        if (DependencyProperty(entry) is { } property)
+            sb.Append("__target, ").Append(property);
+        sb.AppendLine(");");
         sb.Append(indent).AppendLine("try {");
         EmitUpdateBody(sb, indent + "    ", entryIndex, entry, sharedHops, observation);
         sb.Append(indent).AppendLine("} catch { __txSample.Failed = true; throw; }");
@@ -1836,6 +1892,15 @@ internal static partial class WpfNativeDirectBindingEmitter
         if (entry.IsExpression)
         {
             sb.Append(indent).AppendLine("var __context = __src;");
+            if (entry.Branches is not null)
+            {
+                // Reentrancy and failed reads must accept either arm until
+                // the current read has produced a complete result.
+                sb.Append(indent).Append("_active_").Append(entryIndex).AppendLine(entry.Branches.Nested ? " = ulong.MaxValue;" : " = null;");
+                if (entry.Branches.Nested) sb.Append(indent).AppendLine("ulong __txRoutes = 0;");
+            }
+            var predicate = entry.Branches?.Predicate ?? entry.ProfilePredicate;
+            if (predicate is not null) sb.Append(indent).AppendLine("bool __txActive;");
             if (entry.ExpressionUsesCulture)
                 sb.Append(indent).Append("var __culture = ").Append(cultureExpr).AppendLine(";");
             var expr = "(" + entry.ExpressionCode + ")";
@@ -1847,6 +1912,11 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append(exprTargetType).AppendLine(" __exprValue;");
             sb.Append(indent).AppendLine("try");
             sb.Append(indent).AppendLine("{");
+            if (predicate is not null)
+            {
+                sb.Append(indent).Append("    __txActive = (").Append(predicate).AppendLine(");");
+                if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("    __txSample.Branch = __txActive;");
+            }
             if (entry.TargetPropertyType.SpecialType == SpecialType.System_String)
             {
                 var rt = entry.ExpressionResultType;
@@ -1882,6 +1952,16 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("    return;");
             sb.Append(indent).AppendLine("}");
             CheckCurrentRead("");
+            if (entry.Branches is not null)
+                sb.Append(indent).Append("_active_").Append(entryIndex).AppendLine(entry.Branches.Nested ? " = __txRoutes;" : " = __txActive;");
+            if (entry.IsConditionalGuard)
+            {
+                // WPF activates its ordinary Style Trigger only on a transition.
+                sb.Append(indent).AppendLine("if (GetWhen(__target) == __exprValue) return;");
+                sb.Append(indent).AppendLine("SetWhen(__target, __exprValue);");
+                if (entry.ProfileSite is not null) sb.Append(indent).AppendLine("__txSample.Wrote = true;");
+                return;
+            }
             if (entry.TargetPropertyType.SpecialType != SpecialType.System_String && DependencyProperty(entry) is { } exprDp)
             {
                 EmitLayoutGuard(sb, indent, entry, exprDp, "__exprValue");
@@ -1893,6 +1973,11 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("catch (global::System.ArgumentException) when (!").Append(exprDp)
                     .AppendLine(".IsValidValue(__exprValue))");
                 sb.Append(indent).AppendLine("{");
+                if (entry.Branches is not null)
+                {
+                    CheckCurrentRead("    ");
+                    sb.Append(indent).Append("    _active_").Append(entryIndex).AppendLine(entry.Branches.Nested ? " = ulong.MaxValue;" : " = null;");
+                }
                 EmitFallbackTransfer(sb, indent + "    ", entry);
                 sb.Append(indent).AppendLine("}");
             }
@@ -2271,6 +2356,7 @@ internal static partial class WpfNativeDirectBindingEmitter
 
     private static string? DependencyProperty(WpfNativeDirectBindingPlanner.DirectEntry entry)
     {
+        if (entry.IsConditionalGuard) return "WhenProperty";
         var name = entry.TargetPropertyName + "Property";
         for (var owner = entry.TargetOwnerType; owner is not null; owner = owner.BaseType)
             if (owner.GetMembers(name).OfType<IFieldSymbol>().Any(f => f.IsStatic &&

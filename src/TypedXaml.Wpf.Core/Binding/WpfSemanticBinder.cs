@@ -298,11 +298,13 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
     internal static (INamedTypeSymbol? Type, BindingContext Context, BindingContext InheritedContext,
         string? UnresolvedTypeArgument) ResolveObjectScope(
         XamlObjectNode node, BindingContext context, bool inferNativeDataTemplate = false,
-        INamedTypeSymbol? nativeItemsSourceType = null)
+        INamedTypeSymbol? nativeItemsSourceType = null, INamedTypeSymbol? nativeObjectType = null,
+        bool nativeDesignTime = false)
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
-        var nodeType = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments,
-            context, out var unresolvedTypeArgument);
+        string? unresolvedTypeArgument = null;
+        var nodeType = nativeObjectType ?? TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName,
+            node.TypeArguments, context, out unresolvedTypeArgument);
         if (WpfCompiledBinding.IsDeferredScope(nodeType, context)) context = context.WithoutCompiledBindings();
         if (context.NativeElementNamesAllowed &&
             (WpfElementSource.IsBoundary(node, nodeType, context) ||
@@ -337,7 +339,11 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
             node.PropertyElements.Any(property => IsDataContextProperty(property.PropertyName,
                 property.XmlNamespace, node.XmlNamespace, nodeType, inheritedContext)))
         {
-            context = context.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
+            if ((inferNativeDataTemplate || nativeDesignTime) &&
+                WpfNativeSnapshotScope.Infer(node, nodeType, inheritedContext) is { } snapshot)
+                context = context.WithDataType(snapshot, snapshotSource: true);
+            else
+                context = context.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
         }
         return (nodeType, context, inheritedContext, unresolvedTypeArgument);
     }
@@ -414,8 +420,12 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         if (XamlPropertyTokenSemantics.TrySplitOwnerQualifiedProperty(name, out var ownerToken, out var propertyName))
         {
             if (propertyName != memberName) return false;
-            owner = TypeResolver.ResolveOwnerQualifiedTypeSymbol(ownerToken, propertyXmlNamespace,
-                objectXmlNamespace, context);
+            // <local:Picker.DataContext> names the constructed Picker<T>
+            // already selected for this object, even if a sibling Picker exists.
+            owner = objectType is { IsGenericType: true } && ownerToken == objectType.Name &&
+                propertyXmlNamespace == objectXmlNamespace
+                ? objectType
+                : TypeResolver.ResolveOwnerQualifiedTypeSymbol(ownerToken, propertyXmlNamespace, objectXmlNamespace, context);
             if (owner is null || objectType is null) return false;
             var conversion = context.Compilation.ClassifyCommonConversion(objectType, owner);
             if (!conversion.IsIdentity && !(conversion.IsImplicit && conversion.IsReference)) return false;

@@ -19,25 +19,34 @@ public sealed class BuildEdit : Task
     public override bool Execute()
     {
         var source = Path.GetDirectoryName(Path.GetFullPath(BuildEngine.ProjectFileOfTaskNode))!;
-        var project = Path.Combine(source, "NativeBuildBenchmark", "NativeBuildBenchmark.csproj");
         var globals = ((IBuildEngine6)BuildEngine).GetGlobalProperties()
             .ToDictionary(v => v.Key, v => v.Value, StringComparer.OrdinalIgnoreCase);
-        var assembly = Path.Combine(globals["ArtifactsPath"], "bin", "NativeBuildBenchmark", "release", "NativeBuildBenchmark.dll");
         using var manager = new BuildManager();
         var continuous = globals.TryGetValue("BenchContinuous", out var mode) && bool.TryParse(mode, out var enabled) && enabled;
+        var withWarning = globals.TryGetValue("BenchPageWarning", out var pageWarning) && pageWarning == "true";
+        var compareStock = globals.TryGetValue("BenchAgainstStock", out var stock) && stock == "true";
         var requests = 0;
-        for (var pair = 0; pair <= Pairs; pair++)
+        for (var pair = compareStock ? -1 : 0; pair <= Pairs; pair++)
         {
-            // Each mode must produce both versions of the same assembly.
-            foreach (var tag in new[] { "left", "right" })
+            // In the stock comparison both applications receive the same edit.
+            // Balance run order and edited value independently over each four pairs.
+            for (var position = 0; position < 2; position++)
             {
-                var reuse = continuous || (pair % 2 == 0) == (tag == "right");
-                if (reuse && globals.TryGetValue("BenchAutomatic", out var automatic) &&
-                    string.Equals(automatic, "true", StringComparison.OrdinalIgnoreCase))
+                var isStock = compareStock && ((pair & 3) is 1 or 2) == (position == 1);
+                var tag = (compareStock ? pair % 2 == 0 : position == 0) ? "left" : "right";
+                var name = isStock ? "StockBuildBenchmark" : "NativeBuildBenchmark";
+                var project = Path.Combine(source, name, name + ".csproj");
+                var assembly = Path.Combine(globals["ArtifactsPath"], "bin", name, "release", name + ".dll");
+                var reuse = compareStock ? !isStock : continuous || (pair % 2 == 0) == (tag == "right");
+                if (isStock || (reuse && globals.TryGetValue("BenchAutomatic", out var automatic) &&
+                    string.Equals(automatic, "true", StringComparison.OrdinalIgnoreCase)))
                     globals.Remove("TypedXamlReuseCompilerProcess");
                 else
                     globals["TypedXamlReuseCompilerProcess"] = reuse.ToString();
-                File.Copy(Path.Combine(source, tag + ".txt"), Path.Combine(source, "NativeBuildBenchmark", View), true);
+                var edit = Path.Combine(source, (isStock ? "stock-" : "") + tag + ".txt");
+                var target = Path.Combine(source, name, View);
+                if (compareStock) File.WriteAllBytes(target, File.ReadAllBytes(edit));
+                else File.Copy(edit, target, true);
                 using var projects = new ProjectCollection();
                 var logger = new TimingLogger();
                 var parameters = new BuildParameters(projects)
@@ -50,7 +59,13 @@ public sealed class BuildEdit : Task
                 var watch = Stopwatch.StartNew();
                 var result = manager.Build(parameters, request);
                 watch.Stop();
-                if (result.OverallResult != BuildResultCode.Success || logger.Duration <= 0 ||
+                if (withWarning && logger.PageWarnings != 1)
+                {
+                    Log.LogError($"Expected one TX0246 on View0001.xaml for {pair}-{tag}, saw {logger.PageWarnings}.");
+                    return false;
+                }
+                if (result.OverallResult != BuildResultCode.Success || (isStock ? logger.Duration != 0 : logger.Duration <= 0) ||
+                    (compareStock && (logger.MarkupTicks <= 0 || logger.CscTicks <= 0)) ||
                     logger.Reused != (reuse && requests != 0) || logger.Markers != (reuse ? 1 : 0) ||
                     (reuse && (!uint.TryParse(logger.Worker, out var pid) || pid == 0)))
                 {
@@ -70,7 +85,7 @@ public sealed class BuildEdit : Task
                 using var output = File.OpenRead(assembly);
                 var digest = BitConverter.ToString(sha.ComputeHash(output)).Replace("-", "");
                 Log.LogMessage(MessageImportance.High, FormattableString.Invariant(
-                    $"Sample {pair} {tag} {reuse} {logger.Duration} {watch.Elapsed.Ticks} {(reuse ? logger.Worker : "-")} {digest} {privateBytes} {logger.MarkupTicks} {logger.CscTicks}"));
+                    $"Sample {pair} {tag} {(isStock ? "stock" : reuse.ToString())} {logger.Duration} {watch.Elapsed.Ticks} {(reuse ? logger.Worker : "-")} {digest} {privateBytes} {logger.MarkupTicks} {logger.CscTicks}"));
             }
         }
         return true;
@@ -81,6 +96,7 @@ public sealed class BuildEdit : Task
         private const string Prepare = "_WxsgPrepareNativeXamlCSharp";
         private const string Prefix = "Native compiler worker pid=";
         public int Markers { get; private set; }
+        public int PageWarnings { get; private set; }
         public string Worker { get; private set; } = "";
         public bool Reused { get; private set; }
         public long Duration { get; private set; }
@@ -112,10 +128,16 @@ public sealed class BuildEdit : Task
                 if (e.TaskName == "Csc") CscTicks += ticks;
                 else MarkupTicks += ticks;
             };
-            events.WarningRaised += (_, e) => Console.Error.WriteLine($"{e.File} warning {e.Code}: {e.Message}");
+            events.WarningRaised += (_, e) =>
+            {
+                if (e.Code == "TX0246" && Path.GetFileName(e.File) == "View0001.xaml") PageWarnings++;
+                Console.Error.WriteLine($"{e.File} warning {e.Code}: {e.Message}");
+            };
             events.ErrorRaised += (_, e) => Console.Error.WriteLine($"{e.File} {e.Code} {e.Message}");
             events.MessageRaised += (_, e) =>
             {
+                if (e.Message?.StartsWith("Typed XAML build | ", StringComparison.Ordinal) == true)
+                    Console.WriteLine(e.Message);
                 if (e.Message?.StartsWith(Prefix, StringComparison.Ordinal) != true) return;
                 Markers++;
                 var parts = e.Message.Substring(Prefix.Length).Split(' ');

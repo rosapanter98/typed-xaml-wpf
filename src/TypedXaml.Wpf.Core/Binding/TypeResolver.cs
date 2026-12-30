@@ -111,7 +111,7 @@ internal static class TypeResolver
         return symbol;
     }
 
-    private static INamedTypeSymbol? ResolveDefinition(string xmlNamespace, string metadataTypeName,
+    internal static INamedTypeSymbol? ResolveDefinition(string xmlNamespace, string metadataTypeName,
         Compilation compilation, XmlnsDefinitionCacheEntry map)
     {
         INamedTypeSymbol? symbol;

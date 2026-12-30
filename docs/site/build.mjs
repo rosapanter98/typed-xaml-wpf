@@ -19,8 +19,8 @@ const gallery = [
   'vsix-showcase.jpg'
 ]
 const tutorials = [
-  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.9',
-    description: 'Upgrade to TypedXaml.Wpf 3.9 for grid search, range filters, fill down, guarded commands, profile comparisons and saved expression updates.' },
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.10',
+    description: 'Check computed properties, use generic controls, verify interactions and page large WPF grids with TypedXaml.Wpf 3.10.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',
@@ -29,6 +29,8 @@ const tutorials = [
     description: 'Search, filter, sort, and group WPF ListBox, ListView, and DataGrid collections with compile-time checked paths and column formats.' },
   { source: 'docs/GridEditing.md', file: 'grid-editing.html', label: 'DataGrid editing',
     description: 'Edit formatted numbers and nested values, bind lookup lists, summarize filtered rows and save WPF DataGrid layouts.' },
+  { source: 'docs/LargeData.md', file: 'large-data.html', label: 'Paged grids and live data',
+    description: 'Keep a bounded set of rows in a WPF DataGrid, search a remote result and publish coherent updates to a dashboard.' },
   { source: 'docs/GridPaste.md', file: 'grid-paste.html', label: 'Paste cells',
     description: 'Validate a rectangular paste and commit the proposed cells together in a WPF application.' },
   { source: 'docs/Details25.md', file: 'details.html', label: 'Selection & conditions',

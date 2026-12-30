@@ -21,6 +21,7 @@ internal static class Program
             if (args.Length == 2 && args[0] == "--candidate-tamper")
             {
                 CheckObjectReuse(Path.Combine(args[1], "reuse"));
+                CheckRetainedContext(Path.Combine(args[1], "retained-context"));
                 CheckCandidateTamper(Path.Combine(args[1], "page"), "after-object", "view_harness.xaml",
                     "Text=\"new\"", "Text=\"bad\"");
                 CheckCandidateTamper(Path.Combine(args[1], "context"), "after-context", NativePublicationStore.ManifestFileName,
@@ -221,7 +222,7 @@ internal static class Program
         if (!Path.IsPathFullyQualified(root) || Directory.Exists(root))
             throw new ArgumentException("Object reuse verification requires a fresh absolute root.");
         var store = new NativePublicationStore(Path.Combine(root, "intermediate"));
-        var previous = Publish(store, root, "old");
+        var previous = Publish(store, root, "old", InputSignature("old"));
         var page = ((XmlElement)previous.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path");
         var digest = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(page)));
         var staging = store.NewStagingDirectory();
@@ -232,9 +233,13 @@ internal static class Program
             var request = CreateRequest(root, store, "new");
             var candidateRoot = Path.Combine(staging, "candidate");
             var candidate = CreateCandidate(root, candidateRoot, "new");
+            // A worker-supplied marker alone must not authorize reuse of the old
+            // context. Only a signature calculated by the build task can do that.
+            candidate.DocumentElement!.SetAttribute("SharedInputs", InputSignature("old"));
             var marker = (XmlElement)candidate.SelectSingleNode("/NativeOutputs/File[1]")!;
             File.Delete(marker.GetAttribute("Path"));
             using var mutation = store.AcquireMutation();
+            previous = store.ReadCurrentForOwner(request) ?? throw new InvalidDataException("Missing baseline.");
             NativePublication Prepare() => store.Prepare(request, InputSignature("new"), candidate, candidateRoot, staging, previous);
 
             marker.SetAttribute("PreviousSHA256", new string('0', 64));
@@ -258,12 +263,50 @@ internal static class Program
             var current = store.ReadCurrent() ?? throw new InvalidDataException("Missing updated publication.");
             var binding = ((XmlElement)current.Document.SelectSingleNode("/NativeOutputs/Source")!).GetAttribute("Path");
             if (current.InputSignature != InputSignature("new") ||
+                !File.ReadAllText(current.InputsPath).Contains("DefineConstants=\"B\"", StringComparison.Ordinal) ||
                 ((XmlElement)current.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path") != page ||
                 !File.ReadAllText(binding).Contains("Value = \"new\"", StringComparison.Ordinal) ||
                 current.Document.SelectSingleNode("//*[@PreviousSHA256]") is not null)
                 throw new InvalidDataException("Reused page or regenerated binding missing from updated publication.");
         }
         finally { store.RemoveStagingDirectory(staging); }
+    }
+
+    private static void CheckRetainedContext(string root)
+    {
+        if (!Path.IsPathFullyQualified(root) || Directory.Exists(root))
+            throw new ArgumentException("Context verification requires a fresh absolute root.");
+        var store = new NativePublicationStore(Path.Combine(root, "intermediate"));
+        var shared = InputSignature("old");
+        Publish(store, root, "old", shared);
+        var request = CreateRequest(root, store, "old");
+        using var mutation = store.AcquireMutation();
+        var previous = store.ReadCurrentForOwner(request) ?? throw new InvalidDataException("Missing baseline.");
+        var staging = store.NewStagingDirectory();
+        var path = previous.InputsPath;
+        var text = File.ReadAllText(path, Utf8);
+        var time = File.GetLastWriteTimeUtc(path);
+        try
+        {
+            // Corrupt the context between input validation and the page edit.
+            // Reusing it must retain the original expected hash.
+            File.WriteAllText(path, text.Replace("DefineConstants=\"A\"", "DefineConstants=\"B\""), Utf8);
+            File.SetLastWriteTimeUtc(path, time);
+            var candidateRoot = Path.Combine(staging, "candidate");
+            var candidate = CreateCandidate(root, candidateRoot, "new");
+            candidate.DocumentElement!.SetAttribute("SharedInputs", shared);
+            store.Prepare(request, InputSignature("new"), candidate, candidateRoot, staging, previous, shared);
+            throw new InvalidOperationException("A modified retained context escaped final validation.");
+        }
+        catch (InvalidDataException error) when (error.Message == "Native publication dependencies changed during preparation.") { }
+        finally
+        {
+            File.WriteAllText(path, text, Utf8);
+            File.SetLastWriteTimeUtc(path, time);
+            store.RemoveStagingDirectory(staging);
+        }
+        if (store.ReadCurrent()?.RecordPath != previous.RecordPath)
+            throw new InvalidDataException("Restoring the original context did not recover the previous publication.");
     }
 
     private static void CheckCandidateTamper(string root, string checkpoint, string fileName, string expected, string replacement)
@@ -313,7 +356,7 @@ internal static class Program
             : ((XmlElement)publication.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path");
     }
 
-    private static NativePublication Publish(NativePublicationStore store, string root, string value)
+    private static NativePublication Publish(NativePublicationStore store, string root, string value, string? shared = null)
     {
         var staging = store.NewStagingDirectory();
         try
@@ -321,6 +364,7 @@ internal static class Program
             var request = CreateRequest(root, store, value);
             var candidateRoot = Path.Combine(staging, "candidate");
             var candidate = CreateCandidate(root, candidateRoot, value);
+            if (shared != null) candidate.DocumentElement!.SetAttribute("SharedInputs", shared);
             using var mutation = store.AcquireMutation();
             var publication = store.Prepare(request, InputSignature(value), candidate, candidateRoot, staging);
             store.Commit(publication);

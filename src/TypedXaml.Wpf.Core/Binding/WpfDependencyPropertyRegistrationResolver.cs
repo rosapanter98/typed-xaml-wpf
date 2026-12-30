@@ -23,6 +23,10 @@ internal static class WpfDependencyPropertyRegistrationResolver
         out WpfDependencyPropertyRegistration registration, out string? reason) =>
         new Resolver(compilation).ResolveField(field, out registration, out reason);
 
+    internal static bool TryResolveBindingTarget(IFieldSymbol field, BindingContext context,
+        out WpfDependencyPropertyRegistration registration) =>
+        new Resolver(context.Compilation).ResolveField(field, out registration, out _, allowConstructedTarget: true);
+
     internal static bool HasCanonicalColumnSortIdentity(IFieldSymbol field, BindingContext context)
     {
         if (!WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", context.Compilation,
@@ -54,7 +58,8 @@ internal static class WpfDependencyPropertyRegistrationResolver
                 .FirstOrDefault(method => method.IsStatic)?.ReturnType;
         }
 
-        internal bool ResolveField(IFieldSymbol field, out WpfDependencyPropertyRegistration registration, out string? reason)
+        internal bool ResolveField(IFieldSymbol field, out WpfDependencyPropertyRegistration registration, out string? reason,
+            bool allowConstructedTarget = false)
         {
             if (dependencyProperty is null || !field.IsStatic || !field.IsReadOnly ||
                 !(Same(field.Type, dependencyProperty) || Same(field.Type, dependencyPropertyKey)))
@@ -77,13 +82,34 @@ internal static class WpfDependencyPropertyRegistrationResolver
                 }
                 if (field.DeclaringSyntaxReferences.IsDefaultOrEmpty)
                     return ResolveMetadata(field, out registration, out reason);
-                if (field.ContainingType.IsGenericType)
+                var genericOwner = field.ContainingType.IsGenericType;
+                if (genericOwner && !allowConstructedTarget)
                     return Unsupported("Source registration in a generic declaring type requires type substitution and is not supported.", out registration, out reason);
                 foreach (var reference in field.DeclaringSyntaxReferences)
                 {
                     if (reference.GetSyntax() is not VariableDeclaratorSyntax { Initializer: { } initializer }) continue;
                     var operation = compilation.GetSemanticModel(reference.SyntaxTree).GetOperation(initializer.Value);
-                    if (operation is not null) return ResolveValue(operation, out registration, out reason);
+                    if (operation is null) continue;
+                    if (!genericOwner) return ResolveValue(operation, out registration, out reason);
+
+                    // The initializer belongs to Picker<T>, while this lookup may be on
+                    // Picker<Customer>. Let Roslyn substitute even nested type arguments
+                    // through the wrapper, but only after proving the open registration.
+                    if (operation is IInvocationOperation { TargetMethod.Name: "Register" } &&
+                        ResolveValue(operation, out registration, out reason) &&
+                        Same(registration.OwnerTypes[0], field.ContainingType.OriginalDefinition) &&
+                        TypeMemberFinder.FindProperty(field.ContainingType, registration.Name) is { IsStatic: false } wrapper &&
+                        Same(wrapper.ContainingType, field.ContainingType) &&
+                        Same(wrapper.OriginalDefinition.Type, registration.ValueType))
+                    {
+                        registration = registration with
+                        {
+                            ValueType = wrapper.Type,
+                            OwnerTypes = ImmutableArray.Create(field.ContainingType)
+                        };
+                        return true;
+                    }
+                    return Unsupported("The constructed dependency-property registration cannot be proven.", out registration, out reason);
                 }
                 return Unsupported("The source field has no supported direct initializer; static-constructor assignments are not supported.", out registration, out reason);
             }

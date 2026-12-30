@@ -69,7 +69,8 @@ internal static class WpfTypedXamlSyntaxCompletion
         CancellationToken cancellationToken,
         bool supportsEditor38 = true,
         bool supportsGrid39 = true,
-        bool supportsEditor39 = true)
+        bool supportsEditor39 = true,
+        bool supportsEditor310 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var text = input.Text;
@@ -131,6 +132,8 @@ internal static class WpfTypedXamlSyntaxCompletion
                 ns == WpfNativeImplicitProperties.ControlsNamespace;
             if (!Controls(attrPrefix) || currentTag.LocalName != "DataGrid" ||
                 !namespaces.TryGetValue(currentTag.Prefix ?? "", out var host) || host != WpfXmlNamespaces.Presentation ||
+                supportsEditor310 && currentTag.Attributes.Any(a => a.LocalName == "ItemsSource" ||
+                    a.LocalName == "Paging.Enabled" && Controls(a.Prefix)) ||
                 !currentTag.Attributes.Any(a => a.LocalName == "GridPaste.Handler" && Controls(a.Prefix)) ||
                 currentTag.Attributes.Any(a => a.LocalName == "GridPaste.FillDown" && Controls(a.Prefix) &&
                     (caret < a.NameStart || caret > a.NameEnd)) || !SupportsFillDown(compilation)) return null;
@@ -146,10 +149,21 @@ internal static class WpfTypedXamlSyntaxCompletion
                 existingAttrs.Add(attr.LocalName);
         }
 
-        // Case 2: Prefixed root directives (tx:ThemeGroup, tx:LocSource).
+        // Case 2: Prefixed directives on a root or a generic child control.
         if (attrPrefix is not null)
         {
-            if (!IsTypedPrefix(attrPrefix) || stack.Count != 0) return null;
+            if (!IsTypedPrefix(attrPrefix)) return null;
+            if (stack.Count != 0)
+            {
+                const string directive = "TypeArguments";
+                return supportsEditor310 && !namespaceOnly && !existingAttrs.Contains(directive) &&
+                    directive.StartsWith(attrFilter, StringComparison.OrdinalIgnoreCase) &&
+                    namespaces.TryGetValue(currentTag.Prefix ?? "", out var controlNamespace) &&
+                    controlNamespace != WpfXmlNamespaces.Presentation &&
+                    WpfGenericTypeCompletion.HasGenericControl(controlNamespace, currentTag.LocalName, compilation)
+                    ? new WpfBindingMemberCompletion(TextSpan.FromBounds(localAttrStart, localAttrEnd), ImmutableArray.Create(directive))
+                    : null;
+            }
             var rootAttrs = new List<string>();
             if (!existingAttrs.Contains("LocSource"))
                 rootAttrs.Add("LocSource");
@@ -190,6 +204,29 @@ internal static class WpfTypedXamlSyntaxCompletion
         compilation.GetTypeByMetadataName("TypedXaml.Wpf.Controls.GuardedCommand")?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
 
     // The project may have upgraded the compiler before the Controls package.
+    internal static bool SupportsPagingMember(Compilation compilation, string name)
+    {
+        if (name is not ("Enabled" or "Search" or "Find") ||
+            compilation.GetTypeByMetadataName("TypedXaml.Wpf.Controls.Paging") is not
+                { ContainingAssembly.Name: "TypedXaml.Wpf.Controls", DeclaredAccessibility: Accessibility.Public, IsStatic: true } paging ||
+            compilation.GetTypeByMetadataName("System.Windows.Controls.DataGrid") is not
+                { ContainingAssembly.Name: "PresentationFramework" } grid ||
+            compilation.GetTypeByMetadataName("System.Windows.DependencyProperty") is not { } property)
+            return false;
+        var value = name == "Enabled" ? SpecialType.System_Boolean : SpecialType.System_String;
+        bool Accessor(IMethodSymbol method, int parameters) =>
+            method is { IsStatic: true, DeclaredAccessibility: Accessibility.Public, Arity: 0 } &&
+            method.Parameters.Length == parameters && method.Parameters.All(p => p.RefKind == RefKind.None) &&
+            SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, grid);
+        return paging.GetMembers(name + "Property").OfType<IFieldSymbol>().Any(field =>
+                field is { IsStatic: true, IsReadOnly: true, DeclaredAccessibility: Accessibility.Public } &&
+                SymbolEqualityComparer.Default.Equals(field.Type, property)) &&
+            paging.GetMembers("Set" + name).OfType<IMethodSymbol>().Any(setter =>
+                Accessor(setter, 2) && setter.ReturnsVoid && setter.Parameters[1].Type.SpecialType == value) &&
+            paging.GetMembers("Get" + name).OfType<IMethodSymbol>().Any(getter =>
+                Accessor(getter, 1) && getter.ReturnType.SpecialType == value);
+    }
+
     internal static bool SupportsFillDown(Compilation compilation) =>
         compilation.GetTypeByMetadataName("TypedXaml.Wpf.Controls.GridPaste") is
             { ContainingAssembly.Name: "TypedXaml.Wpf.Controls" } paste &&
@@ -354,7 +391,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         if (eq >= tagText.Length || tagText[eq] != '=') return false;
 
         if (colon > 0)
-            return local is "ThemeGroup" or "LocSource";
+            return local is "ThemeGroup" or "LocSource" or "TypeArguments";
 
         // Unprefixed attribute on a prefixed control-flow tag
         var tagEnd = 0;
@@ -368,6 +405,9 @@ internal static class WpfTypedXamlSyntaxCompletion
 
     internal static string? DescribeMember(string name) => name switch
     {
+        "Paging.Enabled" => "Route sorting, search and find through the PagedRows provider. Keep the grid read-only and virtualized.",
+        "Paging.Search" => "Change the provider query and reload matching rows. Requires Paging.Enabled.",
+        "Paging.Find" => "Reveal a provider match without changing the current query or selection. Requires Paging.Enabled.",
         "FillDown" => "Enable Ctrl+D with GridPaste.Handler. Select a rectangle of at least two rows to fill the rows below with the top row's typed values in one operation.",
         "GuardedCommand" => "Ask Form.TryLeaveAsync before running Command. Bind Form by ElementName and set ConfirmDiscard on the form to prompt for unsaved changes. Command receives the original CommandParameter.",
         "Match" => "Dispatches on the runtime type of Value across tx:When branches and an optional tx:Default fallback.",
@@ -377,6 +417,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         "Default" => "Fallback branch rendered when no tx:When or tx:Case branch matches.",
         "ThemeGroup" => "Groups peer ResourceDictionaries for compile-time theme parity checking (TX0242).",
         "LocSource" => "Declares the static resource class for compile-time {tx:Loc} / {Loc} localization (TX0243).",
+        "TypeArguments" => "Close a generic control with a type such as local:Supplier. Auto infers one type from a typed ItemsSource or Options binding.",
         "Switch" => "Dispatches on a typed enum or literal Value across tx:Case branches and an optional tx:Default fallback.",
         "Exhaustive" => "Warn about missing named enum values in this tx:Switch (TX0245).",
         "Value" => "Typed binding evaluated by this control-flow element.",

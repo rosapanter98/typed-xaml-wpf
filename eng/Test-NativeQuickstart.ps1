@@ -131,6 +131,154 @@ function Invoke-QuickstartDotNet([string]$Step, [string[]]$Arguments, [switch]$E
     }
 }
 
+function Read-BindingDiagnostic([string]$Step, [string]$Source, [string]$Binding, [string]$Pattern, [switch]$LineOnly) {
+    $location = @(Select-String -LiteralPath $Source -SimpleMatch $Binding)
+    if ($location.Count -ne 1) { throw "Expected one '$Binding' in the Toolkit fixture." }
+    $line = $location[0].LineNumber
+    $column = $location[0].Line.IndexOf($Binding, [StringComparison]::Ordinal) + 1
+    $lines = @(Get-Content -LiteralPath (Join-Path $run "$Step.log") |
+        Where-Object { $_ -match '\b(?:error|warning) TX\d+:' } | ForEach-Object Trim | Sort-Object -Unique)
+    $locationPattern = if ($LineOnly) { "\($line,[1-9]\d*(?:,$line,[1-9]\d*)?\)" }
+        else { "\($line,$column,$line,$($column + $Binding.Length)\)" }
+    $expected = [regex]::Escape($Source) + $locationPattern + ": $Pattern"
+    if ($lines.Count -ne 1 -or $lines[0] -notmatch $expected) {
+        $lines | Write-Host
+        throw "Expected one diagnostic covering '$Binding' in the authored XAML. See $Step.log."
+    }
+    $lines[0]
+}
+
+function Test-ToolkitBindings {
+    $fixture = Join-Path $quickstartProbe 'Toolkit'
+    $loanView = Join-Path (Get-Location).ProviderPath 'LoanView.xaml'
+    $model = "$loanView.cs"
+    $markup = [IO.File]::ReadAllText((Join-Path $fixture 'LoanView.xaml'))
+    $codeBehind = [IO.File]::ReadAllText((Join-Path $fixture 'LoanView.xaml.cs'))
+    $build = @('build', '--no-restore', '--disable-build-servers', '-tl:off', '-p:UseSharedCompilation=false')
+
+    [IO.File]::WriteAllText($model, $codeBehind)
+    [IO.File]::WriteAllText($loanView, $markup.Replace('Selected="{Bind Customer}"', 'Selected="{Bind Supplier}"'))
+    Invoke-QuickstartDotNet 'wrong-customer' $build -ExpectFailure
+    $mismatch = Read-BindingDiagnostic 'wrong-customer' $loanView '{Bind Supplier}' 'error TX0248:(?=.*\bSupplier\b)(?=.*\bCustomer\b)'
+
+    [IO.File]::WriteAllText($loanView, $markup)
+    [IO.File]::WriteAllText($model, $codeBehind.Replace('[NotifyPropertyChangedFor(nameof(Total))]', ''))
+    Invoke-QuickstartDotNet 'missing-notification' $build
+    $warning = Read-BindingDiagnostic 'missing-notification' $loanView '{Bind Total}' 'warning TX0247:(?=.*\bQuantity\b)(?=.*\bTotal\b)'
+    Invoke-QuickstartDotNet 'runtime-stale' @($probeDll, $appAssembly, 'LoanView', 'missing')
+    Invoke-QuickstartDotNet 'replay-notification' ($build + '-warnaserror:TX0247') -ExpectFailure
+    $replay = Read-BindingDiagnostic 'replay-notification' $loanView '{Bind Total}' 'error TX0247:'
+    if ($replay -cne $warning.Replace(': warning TX0247:', ': error TX0247:')) {
+        throw 'Rebuilding unchanged inputs must preserve the TX0247 span and message under warning promotion.'
+    }
+
+    # Only MainWindow changes. LoanView must still report the warning in a
+    # partial build, including when this invocation promotes it to an error.
+    try {
+        [IO.File]::WriteAllText($view, $xaml + [Environment]::NewLine)
+        Invoke-QuickstartDotNet 'other-page-notification' ($build + '-warnaserror:TX0247') -ExpectFailure
+        $other = Read-BindingDiagnostic 'other-page-notification' $loanView '{Bind Total}' 'error TX0247:'
+        if ($other -cne $replay) { throw 'An edit to another page changed the Toolkit diagnostic.' }
+    } finally {
+        [IO.File]::WriteAllText($view, $xaml)
+    }
+
+    # A C#-only repair must remove the warning without touching XAML or clearing the build cache.
+    [IO.File]::WriteAllText($model, $codeBehind)
+    Invoke-QuickstartDotNet 'notification-repaired' $build
+    if (Select-String -LiteralPath (Join-Path $run 'notification-repaired.log') -Pattern '\bwarning TX\d+:' -Quiet) {
+        throw 'The corrected Toolkit bindings must build without Typed XAML warnings.'
+    }
+    Invoke-QuickstartDotNet 'runtime-notified' @($probeDll, $appAssembly, 'LoanView', 'repaired')
+    [ordered]@{
+        IncompatibleBinding = $mismatch
+        MissingNotification = $warning
+        PromotedNotification = $replay
+        Before = (Get-Content -LiteralPath (Join-Path $run 'runtime-stale.log') -Raw).Trim()
+        After = (Get-Content -LiteralPath (Join-Path $run 'runtime-notified.log') -Raw).Trim()
+    }
+}
+
+function Assert-TrackedMarkupFile([string]$Configuration) {
+    $obj = Join-Path (Get-Location).ProviderPath "obj/$Configuration/$targetFramework"
+    $metadata = Join-Path $obj "$projectName.TypedXaml.Markup.g.cs"
+    $cleanList = Join-Path $obj "$projectName.csproj.FileListAbsolute.txt"
+    if (!(Test-Path -LiteralPath $metadata -PathType Leaf) -or
+        !(@(Get-Content -LiteralPath $cleanList | ForEach-Object { [IO.Path]::GetFullPath($_) }) -contains [IO.Path]::GetFullPath($metadata))) {
+        throw "The $Configuration temporary markup input was not generated and tracked for Clean."
+    }
+}
+
+function Test-TemporaryMarkupSigning([string[]]$Build) {
+    # A fresh configuration has no successful build's Clean list to mask a
+    # temporary compiler failure. The response file hides signing from MSBuild.
+    $keyFile = Join-Path $run 'sample.snk'
+    $response = Join-Path $run 'sign.rsp'
+    [IO.File]::WriteAllText($response, '/keyfile:"' + $keyFile + '"')
+    $signed = $Build + @('-c', 'Release', "-p:CompilerResponseFile=$response")
+    Invoke-QuickstartDotNet 'missing-key' $signed -ExpectFailure
+    if (!(Select-String -LiteralPath (Join-Path $run 'missing-key.log') -Pattern 'error CS7027:.*_wpftmp\.csproj' -Quiet)) {
+        throw 'Expected the temporary compiler to report the missing signing key.'
+    }
+    Assert-TrackedMarkupFile 'Release'
+
+    $csp = [Security.Cryptography.CspParameters]::new()
+    $csp.Flags = [Security.Cryptography.CspProviderFlags]::CreateEphemeralKey
+    $key = [Security.Cryptography.RSACryptoServiceProvider]::new(2048, $csp)
+    try { [IO.File]::WriteAllBytes($keyFile, $key.ExportCspBlob($true)) } finally { $key.Dispose() }
+    Invoke-QuickstartDotNet 'key-repaired' $signed
+    $assembly = Join-Path (Get-Location).ProviderPath "bin/Release/$targetFramework/$projectName.dll"
+    if ([Reflection.AssemblyName]::GetAssemblyName($assembly).GetPublicKeyToken().Length -ne 8) {
+        throw 'The application did not honor response-file signing after fixing the key.'
+    }
+}
+
+function Test-GenericPickers {
+    $fixture = Join-Path $quickstartProbe 'Toolkit'
+    foreach ($file in 'PickerView.xaml', 'PickerView.xaml.cs', 'RepeatPickerView.xaml') {
+        Copy-Item -LiteralPath (Join-Path $fixture $file) -Destination (Get-Location).ProviderPath
+    }
+    $picker = Join-Path (Get-Location).ProviderPath 'PickerView.xaml'
+    $markup = [IO.File]::ReadAllText($picker)
+    $build = @('build', '--no-restore', '--disable-build-servers', '-tl:off', '-p:UseSharedCompilation=false')
+    # A reference-only WPF pass must keep local internal members and accept
+    # embedded sources. The application must still be a normal executable.
+    Invoke-QuickstartDotNet 'generic-pickers' ($build + '-p:EmbedAllSources=true')
+    Invoke-QuickstartDotNet 'runtime-pickers' @($probeDll, $appAssembly, 'PickerView', 'initial')
+    $store = Join-Path (Get-Location).ProviderPath "obj/Debug/$targetFramework/wxsg"
+    Assert-TrackedMarkupFile 'Debug'
+    $signature = (Read-WxsgPublication $store).InputSignature
+    $assembly = (Get-FileHash -LiteralPath $appAssembly).Hash
+
+    # A bad edit to one page must leave both pages' shared control usable.
+    [IO.File]::WriteAllText($picker, $markup.Replace('{Bind Supplier}', '{tx:Bind Customer}'))
+    Invoke-QuickstartDotNet 'generic-selection' $build -ExpectFailure
+    $selection = Read-BindingDiagnostic 'generic-selection' $picker '{tx:Bind Customer}' 'error TX0248:(?=.*\bSupplier\b)(?=.*\bCustomer\b)'
+    [IO.File]::WriteAllText($picker, $markup.Replace('{Bind Suppliers}', '{tx:Bind Customers}'))
+    Invoke-QuickstartDotNet 'generic-options' $build -ExpectFailure
+    $options = Read-BindingDiagnostic 'generic-options' $picker '{tx:Bind Customers}' 'error TX0249:(?=.*\bSupplier\b)(?=.*\bCustomer\b)'
+    [IO.File]::WriteAllText($picker, $markup.Replace('{Bind Name}', '{Bind Nmae}'))
+    Invoke-QuickstartDotNet 'generic-template' $build -ExpectFailure
+    $template = Read-BindingDiagnostic 'generic-template' $picker '{Bind Nmae}' 'error TX0215:.*\bNmae\b' -LineOnly
+    if ((Read-WxsgPublication $store).InputSignature -cne $signature -or
+        (Get-FileHash -LiteralPath $appAssembly).Hash -cne $assembly) {
+        throw 'A failed generic picker build replaced the last valid compilation.'
+    }
+    Invoke-QuickstartDotNet 'runtime-pickers-retained' @($probeDll, $appAssembly, 'PickerView', 'initial')
+    [IO.File]::WriteAllText($picker, $markup.Replace('Tag="Initial"', 'Tag="Repaired"'))
+    Invoke-QuickstartDotNet 'generic-repaired' ($build + '-p:TypedXamlMarkupReferenceAssembly=false')
+    Invoke-QuickstartDotNet 'runtime-pickers-repaired' @($probeDll, $appAssembly, 'PickerView', 'repaired')
+    Test-TemporaryMarkupSigning $build
+    [ordered]@{
+        IncompatibleSelection = $selection
+        IncompatibleOptions = $options
+        ItemTemplateTypo = $template
+        RetainedPreviousBuild = $true
+        RecoveredResponseFileSigning = $true
+        Runtime = (Get-Content -LiteralPath (Join-Path $run 'runtime-pickers-repaired.log') -Raw).Trim()
+    }
+}
+
 Push-Location $run
 try {
     foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process') }
@@ -236,6 +384,10 @@ try {
         }
         Invoke-QuickstartDotNet 'repair' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false')
         Invoke-QuickstartDotNet 'runtime-repaired' @($probeDll, $appAssembly)
+        $toolkitBindings = if ($Toolkit -and [version]($version.Split('-')[0]) -ge [version]'3.10.0') {
+            Test-ToolkitBindings
+        }
+        $genericPickers = if ($toolkitBindings) { Test-GenericPickers }
         if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $verified.PackageSHA256) {
             throw 'The verified package archive changed during the quickstart smoke.'
         }
@@ -259,6 +411,8 @@ try {
         AddedRuntimeDlls = 0
         Runtime = $runtime
         TypoDiagnostic = $errors[0]
+        ToolkitBindings = $toolkitBindings
+        GenericPickers = $genericPickers
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'result.json')
     Get-Content -LiteralPath (Join-Path $run 'result.json')
 } finally {

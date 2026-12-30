@@ -1,0 +1,25 @@
+<UserControl x:Class="CheckoutDemo.PickerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:CheckoutDemo"
+             xmlns:tx="urn:typed-xaml"
+             x:DataType="local:Loan" Tag="Initial">
+    <UserControl.Resources>
+        <Style x:Key="PickerStyle" TargetType="ComboBox">
+            <Setter Property="MinWidth" Value="156" />
+        </Style>
+    </UserControl.Resources>
+    <StackPanel>
+        <local:PickerPanel x:Name="MetadataProbe" Note="internal" />
+        <local:Picker x:Name="Vendor" tx:TypeArguments="local:Supplier" Style="{StaticResource PickerStyle}"
+                      Options="{Bind Suppliers}" Selected="{Bind Supplier}" />
+        <local:Picker x:Name="Client" tx:TypeArguments="Auto" Style="{StaticResource PickerStyle}"
+                      ItemsSource="{Bind Customers}" Selected="{Bind Customer}">
+            <local:Picker.ItemTemplate>
+                <DataTemplate>
+                    <TextBlock Text="{Bind Name}" />
+                </DataTemplate>
+            </local:Picker.ItemTemplate>
+        </local:Picker>
+    </StackPanel>
+</UserControl>

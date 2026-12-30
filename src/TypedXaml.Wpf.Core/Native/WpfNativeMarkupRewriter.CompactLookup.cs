@@ -91,6 +91,11 @@ internal sealed partial class WpfNativeMarkupRewriter
             // Bind belongs to the row. Lookup belongs to the grid's enclosing view model.
             if (!WpfCompiledBinding.TryBindColumn(lookup, path, sourceSpan, context, WpfCompiledBinding.ColumnEdit.None,
                     out var collection, out expression)) return false;
+            if (WpfNativePaging.IsPagedRows(collection))
+            {
+                WpfNativePaging.Report(context, lookup, "Bind Lookup to a local collection so resolving a choice cannot fetch every page.");
+                return false;
+            }
             item = WpfNativeItemsSourceType.GetItemType(collection, context.Compilation);
             if (item is null)
                 return Error(lookup, "requires a collection with a known item type, such as ObservableCollection<Department>.", sourceSpan);

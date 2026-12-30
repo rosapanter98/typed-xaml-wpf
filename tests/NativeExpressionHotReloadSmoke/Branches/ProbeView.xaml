@@ -1,0 +1,8 @@
+<UserControl x:Class="ExpressionProbe.ProbeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:ExpressionProbe"
+             xmlns:tx="urn:typed-xaml"
+             x:DataType="local:Reading" Language="en-US">
+    <TextBlock x:Name="Display" Text="{tx:Expression Code='IsLive ? Latest : Frozen'}" />
+</UserControl>

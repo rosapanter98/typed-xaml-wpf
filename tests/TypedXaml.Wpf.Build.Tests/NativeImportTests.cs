@@ -194,6 +194,58 @@ public sealed class NativeImportTests
     }
 
     [Theory]
+    [InlineData(true, null, false, "APP_FEATURE", false)]
+    [InlineData(false, "true", false, "APP_FEATURE", false)]
+    [InlineData(true, "false", false, "APP_FEATURE", false)]
+    [InlineData(true, "true", false, "APP_FEATURE", true)]
+    [InlineData(true, "true", true, "APP_FEATURE", false)]
+    [InlineData(true, "true", false, "APP_FEATURE;DEBUG;TYPED_XAML_EXPRESSION_HOT_RELOAD", false)]
+    public async Task ActiveBranchesRequiresDirectOptInAndIsDisabledDuringHotReload(
+        bool direct, string active, bool hotReload, string symbols, bool expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml active branches ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp",
+                new XElement("TypedXamlDirectBindings", direct),
+                active is null ? null : new XElement("TypedXamlActiveBranches", active),
+                new XElement("TypedXamlHotReload", hotReload),
+                new XElement("DefineConstants", symbols));
+            var result = await BuildTaskTestHost.Run(project, "InspectDefines");
+            Assert.True(result.ExitCode == 0, result.Text);
+            Assert.Contains("APP_FEATURE", result.Text, StringComparison.Ordinal);
+            Assert.Equal(expected, result.Text.Contains("TYPEDXAML_WPF_ACTIVE_BRANCHES", StringComparison.Ordinal));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task ActiveBranchesRespectsLateOverridesAndPreservesCommandLineConstants()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml late branches ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp", new XElement("TypedXamlDirectBindings", true),
+                new XElement("TypedXamlActiveBranches", false));
+            File.WriteAllText(Path.Combine(directory.FullName, "Directory.Build.targets"),
+                "<Project><PropertyGroup><TypedXamlActiveBranches>true</TypedXamlActiveBranches></PropertyGroup></Project>");
+            var enabled = await BuildTaskTestHost.Run(project, "InspectDefines");
+            Assert.True(enabled.ExitCode == 0, enabled.Text);
+            Assert.Contains("TYPEDXAML_WPF_ACTIVE_BRANCHES", enabled.Text, StringComparison.Ordinal);
+            var disabled = await BuildTaskTestHost.Run(project, "InspectDefines", "-p:TypedXamlActiveBranches=false");
+            Assert.True(disabled.ExitCode == 0, disabled.Text);
+            Assert.DoesNotContain("TYPEDXAML_WPF_ACTIVE_BRANCHES", disabled.Text, StringComparison.Ordinal);
+            var custom = await BuildTaskTestHost.Run(project, "InspectDefines", "-p:DefineConstants=USER_FEATURE");
+            Assert.True(custom.ExitCode == 0, custom.Text);
+            Assert.Contains("USER_FEATURE", custom.Text, StringComparison.Ordinal);
+            Assert.Contains("TYPEDXAML_WPF_ACTIVE_BRANCHES", custom.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task SharedDispatcherQueueRespectsLateOverrides(bool enabled)
@@ -263,6 +315,23 @@ public sealed class NativeImportTests
             var result = await BuildTaskTestHost.Run(project, "InspectEject", args);
             Assert.True(result.ExitCode == 0, result.Text);
             Assert.Contains($"Eject={expectedStockEjection}|HotReload={expectedHotReload}", result.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task ReservedScenarioSymbolReportsBuildDiagnosticWithoutHost()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml verify define ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp",
+                new XElement("DefineConstants", "DEBUG;TYPEDXAML_WPF_VERIFY;OTHER"));
+            var result = await BuildTaskTestHost.Run(project, "PrepareForBuild");
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("error TX0304", result.Text, StringComparison.Ordinal);
+            Assert.Contains("TYPEDXAML_WPF_VERIFY", result.Text, StringComparison.Ordinal);
         }
         finally { directory.Delete(recursive: true); }
     }

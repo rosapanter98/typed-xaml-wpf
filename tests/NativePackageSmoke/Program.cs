@@ -70,9 +70,9 @@ internal static partial class Program
                 Console.WriteLine($"Native StackPanel spacing: {checks} checks passed.");
                 return 0;
             }
-            if (args.Length == 1 && args[0] == "--template-type")
+            if (args is ["--template-type"] or ["--template-type", "--stock-dictionary"])
             {
-                RunInferredTemplateType();
+                RunInferredTemplateType(stockDictionary: args.Length == 2);
                 Console.WriteLine($"Native template type inference: {checks} checks passed.");
                 return 0;
             }
@@ -241,25 +241,35 @@ internal static partial class Program
         Check(model.Name == "edited", "Explicit OneWay must prevent writes to the model.");
     }
 
-    private static void RunInferredTemplateType()
+    private static void RunInferredTemplateType(bool stockDictionary)
     {
         var key = new DataTemplateKey(typeof(SmokeModel));
         var selectedDescriptor = CheckInferredTemplate(new SelectedView(), "selected template");
-        CheckInferredTemplate(new NativeView(), "dictionary template", selectedDescriptor);
+        CheckInferredTemplate(new NativeView(), "dictionary template", selectedDescriptor, stockDictionary);
 
-        PropertyDescriptor CheckInferredTemplate(FrameworkElement owner, string marker, PropertyDescriptor? sharedWith = null)
+        PropertyDescriptor? CheckInferredTemplate(FrameworkElement owner, string marker,
+            PropertyDescriptor? sharedWith = null, bool stock = false)
         {
             var template = owner.TryFindResource(key) as DataTemplate;
             Check(template?.DataType is Type type && type == typeof(SmokeModel),
                 $"WPF must resolve the {marker} by its implicit DataTemplateKey.");
 
             var target = (TextBlock)template!.LoadContent();
-            var descriptor = BindingOperations.GetBinding(target, TextBlock.TextProperty)?.Path.PathParameters
-                .OfType<System.ComponentModel.PropertyDescriptor>().SingleOrDefault();
-            Check(Equals(target.Tag, marker) && descriptor?.ComponentType == typeof(SmokeModel) &&
-                descriptor.PropertyType == typeof(string) && descriptor.IsReadOnly && !descriptor.GetType().IsVisible &&
-                (sharedWith is null || (descriptor.GetType() == sharedWith.GetType() && !descriptor.Equals(sharedWith))),
-                $"The {marker} must use its own instance of the assembly's internal typed property descriptor.");
+            var binding = BindingOperations.GetBinding(target, TextBlock.TextProperty);
+            var descriptor = binding?.Path.PathParameters.OfType<PropertyDescriptor>().SingleOrDefault();
+            if (stock)
+            {
+                Check(Equals(target.Tag, marker) && binding is { Mode: BindingMode.OneWay, Path.Path: nameof(SmokeModel.Name) }
+                    && binding.Path.PathParameters.Count == 0,
+                    $"The {marker} must use the authored stock WPF path after opt-out.");
+            }
+            else
+            {
+                Check(Equals(target.Tag, marker) && descriptor?.ComponentType == typeof(SmokeModel) &&
+                    descriptor.PropertyType == typeof(string) && descriptor.IsReadOnly && !descriptor.GetType().IsVisible &&
+                    (sharedWith is null || (descriptor.GetType() == sharedWith.GetType() && !descriptor.Equals(sharedWith))),
+                    $"The {marker} must use its own instance of the assembly's internal typed property descriptor.");
+            }
 
             var first = new SmokeModel { Name = "first" };
             target.DataContext = first;
@@ -278,7 +288,7 @@ internal static partial class Program
             Pump();
             Check(initialRead && liveRead && replacementRead && target.Text == "replacement updated",
                 $"The {marker} must observe live values and a replacement DataContext.");
-            return descriptor!;
+            return descriptor;
         }
     }
 

@@ -9,7 +9,9 @@ param(
     [switch]$AutomaticCompilerReuse,
     [switch]$AutomaticSdkCompilerReuse,
     [switch]$SharedCSharp,
+    [switch]$AgainstStock,
     [switch]$CheckBindingReports,
+    [switch]$WithPageWarning,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
     [ValidateRange(0, 2147483647)][int]$ExtraSourceFiles = 0
 )
@@ -24,6 +26,9 @@ if ($AutomaticCompilerReuse -or $AutomaticSdkCompilerReuse) {
     $CompilerReuse = $true
 }
 if ($SharedCSharp -and !$CompilerReuse) { throw 'SharedCSharp requires a compiler reuse benchmark.' }
+if ($AgainstStock -and (!$AutomaticCompilerReuse -or $WithPageWarning -or $CheckBindingReports -or $Repetitions % 4)) {
+    throw 'AgainstStock requires AutomaticCompilerReuse, a multiple of four repetitions and no warning or report probe.'
+}
 if ($CompilerReuse -and $Repetitions -gt 31) { throw 'Use at most 31 warm pairs per compiler process.' }
 if (-not $IsWindows) { throw 'WPF builds require Windows.' }
 . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
@@ -46,6 +51,9 @@ $archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne $receipt.PackageSHA256) { throw 'The verified package archive hash changed.' }
 $viewCounts = @($ViewCounts | Sort-Object -Unique)
+if ($WithPageWarning -and (!$CompilerReuse -or $viewCounts[0] -lt 3 -or [version]($packageVersion.Split('-')[0]) -lt [version]'3.9.0')) {
+    throw 'WithPageWarning requires a compiler reuse benchmark, at least three views and TypedXaml.Wpf 3.9 or newer.'
+}
 $defaultSdk = Join-Path $PSScriptRoot '../global.json'
 $frameworkSdk = if ($SdkVersion) { $SdkVersion } else { (Get-Content -LiteralPath $defaultSdk -Raw | ConvertFrom-Json).sdk.version }
 if ($AutomaticSdkCompilerReuse -and ([version]$frameworkSdk).Major -notin 10,11) {
@@ -139,6 +147,16 @@ public sealed partial class Model
 }
 '@ | Set-Content -LiteralPath (Join-Path $directory 'LoanContext.cs')
     }
+    if ($WithPageWarning -and $fixture.Mode -eq 'Native') {
+        @'
+namespace BuildBenchmark;
+public sealed partial class Model
+{
+    public bool Show => true;
+    public string Draft { get; set; } = "";
+}
+'@ | Set-Content -LiteralPath (Join-Path $directory 'Draft.cs')
+    }
     if ($ExtraSourceFiles) {
         $models = [IO.Directory]::CreateDirectory((Join-Path $directory 'Models')).FullName
         for ($number = 1; $number -le $ExtraSourceFiles; $number++) {
@@ -156,12 +174,16 @@ function Write-UnrelatedMethod($Fixture, [int]$Value) {
 function Write-View($Fixture, [int]$Number, [string]$Tag) {
     $name = 'View{0:D4}' -f $Number
     $declaration = ''
+    $pendingEditor = ''
     $binding = 'Binding'
     $value = if ($AutomaticSdkCompilerReuse) { 'Contract.Loan.Type.FullName, Mode=OneTime' } else { 'Count, Mode=OneWay' }
     if ($Fixture.Mode -eq 'Native') {
         $uri = if ($legacyPackage) { 'urn:wxsg' } else { 'urn:typed-xaml' }
         $declaration = 'xmlns:tx="' + $uri + '" x:DataType="local:Model"'
         $binding = 'tx:Bind'
+        if ($WithPageWarning -and $Number -eq 1) {
+            $pendingEditor = '<tx:If When="{tx:Bind Show}"><TextBox Text="{tx:Bind Draft}" /></tx:If>'
+        }
     }
     @"
 <UserControl x:Class="BuildBenchmark.$name"
@@ -172,7 +194,7 @@ function Write-View($Fixture, [int]$Number, [string]$Tag) {
   <StackPanel>
     <local:Caption Text="{$binding Name, Mode=OneWay}" />
     <TextBlock Text="{$binding $value}" />
-  </StackPanel>
+  $pendingEditor</StackPanel>
 </UserControl>
 "@ | Set-Content -LiteralPath (Join-Path $Fixture.Directory "$name.xaml")
 }
@@ -180,6 +202,8 @@ function Write-View($Fixture, [int]$Number, [string]$Tag) {
 $common = @("-p:ArtifactsPath=$artifacts", '-p:UseArtifactsOutput=true', "-p:RestorePackagesPath=$packages",
     "-p:RestoreSources=$feed", "-p:RestoreConfigFile=$config", '-p:RestoreFallbackFolders=',
     '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false')
+if ($WithPageWarning) { $common += @('-p:BenchPageWarning=true', '-p:TypedXamlBuildProfile=true') }
+if ($AgainstStock) { $common += '-p:BenchAgainstStock=true' }
 if ($AutomaticCompilerReuse) {
     # This synthetic project needs no generated members. Keep both legs peer-free.
     $common += @('-p:BenchAutomatic=true', '-p:TypedXamlSkipGenerators=*')
@@ -210,6 +234,8 @@ $result = [ordered]@{
     ViewCounts = $viewCounts
     Repetitions = $Repetitions
     BindingsPerView = 2
+    ExtraBindingsInFirstView = if ($WithPageWarning) { 2 } else { 0 }
+    WithPageWarning = $WithPageWarning.IsPresent
     ExtraSourceFiles = $ExtraSourceFiles
     LocalTypePass = $true
     TimerScope = 'Elapsed dotnet build wall-clock time. Restore and Clean excluded. Build servers disabled.'
@@ -251,6 +277,16 @@ function Measure-Build($Fixture, [int]$Count, [int]$Iteration, [string]$State) {
 }
 function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
     $page = 'View{0:D4}.xaml' -f $ChangedView
+    if ($AgainstStock) {
+        $stock = $fixtures[0]
+        foreach ($tag in 'left', 'right') {
+            Write-View $stock $ChangedView $tag
+            Copy-Item -LiteralPath (Join-Path $stock.Directory $page) -Destination (Join-Path $source "stock-$tag.txt") -Force
+        }
+        Write-View $stock $ChangedView 'initial'
+        Invoke-DotNet "$Count-stock-initial" (@('build', $stock.Project, '-c', 'Release', '--no-restore',
+            '--disable-build-servers', '-v:quiet') + $common) $null
+    }
     foreach ($tag in 'left', 'right') {
         Write-View $Fixture $ChangedView $tag
         Copy-Item -LiteralPath (Join-Path $Fixture.Directory $page) -Destination (Join-Path $source "$tag.txt") -Force
@@ -272,16 +308,24 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
         '-v:minimal', '-p:Configuration=Release', "-p:UseSharedCompilation=$($SharedCSharp.IsPresent)",
         "-p:BenchView=$page", "-p:BenchPairs=$Repetitions") + $common) $null
     $log = Join-Path $logs "$name.log"
+    if ($WithPageWarning) {
+        $regenerated = if ([version]($packageVersion.Split('-')[0]) -ge [version]'3.10.0') { 2 } else { $Count }
+        $expected = "$Count pages, $($Count - $regenerated) reused, $regenerated regenerated"
+        $profiles = @(Select-String -LiteralPath $log -SimpleMatch $expected)
+        if ($profiles.Count -ne 2 * ($Repetitions + 1)) {
+            throw "Expected '$expected' on every edited build. See $log."
+        }
+    }
     $hashes = @{}
     $workerId = $null
     foreach ($line in Get-Content -LiteralPath $log) {
-        if ($line -notmatch 'Sample (\d+) (left|right) (true|false) (\d+) (\d+) (\d+|-) ([A-F0-9]{64}) (\d+) (\d+) (\d+)') { continue }
+        if ($line -notmatch 'Sample (\d+) (left|right) (true|false|stock) (\d+) (\d+) (\d+|-) ([A-F0-9]{64}) (\d+) (\d+) (\d+)') { continue }
         $pair = [int]$Matches[1]
-        $tag = $Matches[2]
+        $mode = if ($Matches[3] -eq 'stock') { 'Stock' } elseif ($Matches[3] -eq 'true') { 'Reused' } else { 'Fresh' }
+        $tag = if ($mode -eq 'Stock') { 'stock-' + $Matches[2] } else { $Matches[2] }
         $hash = $Matches[7]
         if ($hashes.ContainsKey($tag) -and $hashes[$tag] -ne $hash) { throw "Assembly mismatch for $tag." }
         $hashes[$tag] = $hash
-        $mode = if ($Matches[3] -eq 'true') { 'Reused' } else { 'Fresh' }
         if ($mode -eq 'Reused') {
             if ($workerId -and $workerId -ne $Matches[6]) { throw "Worker changed during measurement." }
             $workerId = $Matches[6]
@@ -298,7 +342,8 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
             })
         }
     }
-    if ($hashes.Count -ne 2 -or $hashes.left -eq $hashes.right) { throw "Incomplete or stale build results in $log." }
+    if ($hashes.left -eq $hashes.right -or ($AgainstStock -and ($hashes.Count -ne 4 -or $hashes['stock-left'] -eq $hashes['stock-right'])) -or
+        (!$AgainstStock -and $hashes.Count -ne 2)) { throw "Incomplete or stale build results in $log." }
 }
 
 function Get-NativePublicationStamp([string]$Directory) {
@@ -452,7 +497,8 @@ public partial class $name : System.Windows.Controls.UserControl
             $log = Join-Path $logs "report-$step.log"
             $rows = @(Select-String -LiteralPath $log -Pattern 'message TX0241: \[' | ForEach-Object { $_.Line.Trim() })
             $summaries = @(Select-String -LiteralPath $log -SimpleMatch 'message TX0241: Direct bindings:')
-            if ($summaries.Count -ne $generated -or $rows.Count -ne 2 * $generated -or
+            $expectedCount = $result.BindingsPerView * $generated + $result.ExtraBindingsInFirstView
+            if ($summaries.Count -ne $generated -or $rows.Count -ne $expectedCount -or
                 ($rows -notmatch '\(\d+,\d+,\d+,\d+\): message TX0241:')) {
                 throw "Incomplete binding summaries, decisions or spans in $log"
             }
@@ -469,8 +515,10 @@ public partial class $name : System.Windows.Controls.UserControl
                 continue
             }
             if (Compare-Object $expected $rows) { throw "Stale or missing binding spans in $log" }
-            if ($step -eq 'edit' -and $generated -gt 1 -and !(Select-String -LiteralPath $log -Quiet -SimpleMatch "Typed XAML reused $($generated-1) of $generated prepared pages.")) {
-                throw "Binding reports disabled page reuse in $log"
+            if ($step -eq 'edit' -and $generated -gt 1) {
+                $canReuse = !$WithPageWarning -or [version]($packageVersion.Split('-')[0]) -ge [version]'3.10.0'
+                $didReuse = Select-String -LiteralPath $log -Quiet -SimpleMatch "Typed XAML reused $($generated-1) of $generated prepared pages."
+                if ([bool]$didReuse -ne $canReuse) { throw "Unexpected page reuse with binding reports in $log" }
             }
         }
         $result.BindingReportsChecked = $generated
@@ -483,8 +531,13 @@ public partial class $name : System.Windows.Controls.UserControl
             elseif ($AutomaticCompilerReuse) { 'AutomaticPeerFree' } else { 'Explicit' }
         $result.SharedCSharp = $SharedCSharp.IsPresent
         $result.TimerScope = "Alternating same-node MSBuild builds. First pair excluded. Shared C# compilation requested: $($SharedCSharp.IsPresent)."
+        $comparison = 'Fresh'
+        if ($AgainstStock) {
+            $comparison = 'Stock'
+            $result.TimerScope = "Same-node stock WPF and automatic compiler reuse. Two warmup pairs excluded. Shared C# compilation requested: $($SharedCSharp.IsPresent)."
+        }
         $result.Summary = @(foreach ($count in $viewCounts) {
-            foreach ($mode in 'Fresh','Reused') {
+            foreach ($mode in $comparison,'Reused') {
                 $rows = @($measurements | Where-Object { $_.Views -eq $count -and $_.Mode -eq $mode })
                 if ($rows.Count -ne $Repetitions) { throw "Incomplete $mode timings for $count views." }
                 [pscustomobject]@{

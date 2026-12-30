@@ -55,6 +55,128 @@ For example, a grid cell can reevaluate after its row raises `PropertyChanged`,
 then skip a write because the formatted text is unchanged. A throwing getter
 can produce both a failure and a write when the binder applies a fallback.
 
+## Explain a control
+
+In 3.10, use the same Debug profiler to inspect one live control on its UI
+thread. For example, select a loan, clear its borrower and inspect Save.
+
+In Visual Studio 2026 with both 3.10 packages (compiler and extension),
+enable the Debug profiler above and rebuild. Put the caret on
+`x:Name="Save"` in the page and press **Ctrl+.**. Choose **Copy Watch
+expression for 'Save.IsEnabled'**. Pause on the UI thread in the view's
+code-behind after `InitializeComponent()` and paste into Watch. The
+expression calls `BindingProfiler.Describe` to show the current state,
+observed causes and binding locations on one line.
+
+Select a built-in dependency property in the XAML to inspect that property
+instead. The action requires a unique page field. For a recycled template
+or a conditional child, use the actual instance in code. Where the source
+is unambiguous, the menu also links to the bound member or to a Toolkit
+command's handler and `CanExecute` guard. Following a link or previewing
+the expression does not run the application code.
+
+For a report you can save and compare, use the same control and property.
+
+```csharp
+#if TYPEDXAML_WPF_BINDING_PROFILER
+TypedXaml.Wpf.Diagnostics.BindingProfiler.SaveExplanation(
+    Save, UIElement.IsEnabledProperty, "save.json");
+#endif
+```
+
+```powershell
+dotnet typed-xaml explain save.json
+dotnet typed-xaml explain save.json --json
+```
+
+The report identifies the dependency property's value source, coercion,
+animation, control state, validation and known command conditions.
+`BindingProfiler.Explain(Save, UIElement.IsEnabledProperty)` returns the
+same JSON in memory. Use the exact target instance, especially in a
+recycled template. The report can show the selected branch of a direct
+conditional and the binding's last transfer. A WPF attachment does not
+tell you whether a converter produced the intended value.
+
+For a disabled button, check the ancestor and command observations first.
+The 3.10 Controls form can distinguish a missing edit, validation in
+progress, a pending save and a rejection observed during the last submit
+check. For a generated `{Call}` command, the report can show an in-flight
+call or whether the last `When` check passed, returned false or failed to
+evaluate. Disconnecting the row hides its old observations. A validation
+error nearby isn't necessarily the reason the button is disabled. The
+inspector never calls `CanExecute` or replays a guard to discover the answer.
+
+The capture contains identifiers, source locations and diagnostic state.
+It omits application values, error text and command parameters. Review
+identifiers and paths before sharing. In Visual Studio 2026 use F12 on a
+binding location when the source still matches. Use `profile` for aggregate
+counters across instances and `explain` for a single control.
+
+## Verify a WPF interaction
+
+Use the 3.10 CLI with a trusted SDK-style .NET 8 or later C# WPF executable
+and the matching package. Add a static method to the app. For example,
+if `LoanView` has a named `TextBlock` called `Title` and its observable
+model has a `Name` property, check both the initial and updated display.
+
+```csharp
+#if TYPEDXAML_WPF_VERIFY
+using TypedXaml.Wpf.Diagnostics;
+
+namespace Loans;
+
+internal static class Checks
+{
+    internal static void Rename(BindingCheck check)
+    {
+        var model = new Loan { Name = "Camera" };
+        var view = new LoanView { DataContext = model };
+        check.Drain();
+        check.Equal("Initial title", "Camera", view.Title.Text);
+        model.Name = "Tripod";
+        check.Drain();
+        check.Equal("Updated title", "Tripod", view.Title.Text);
+    }
+}
+#endif
+```
+
+```powershell
+dotnet typed-xaml verify Loans.csproj --scenario Loans.Checks.Rename --json
+```
+
+The CLI builds Debug twice in fresh directories and runs the scenario on
+an STA dispatcher in each process. Both builds use the typed compiler.
+The baseline leaves binding transfers to WPF. The other build enables
+eligible direct bindings. The CLI checks both entry points before running
+either. The scenario replaces normal startup, so initialize any required
+application resources, test data or hidden presentation source yourself.
+Project builds and scenarios can run application code. Use a disposable
+database and run only projects you trust.
+
+- Use `check.True` or `check.Equal` for at least one expected result.
+  Both modes can agree on the same bug. `check.Observe` adds a value to
+  the comparison without requiring a fixed expectation.
+- Use unique, stable labels in the same order. Compare scalar values such as
+  text, numbers, enums, dates and Boolean flags. Labels can appear in the
+  report, so keep application data out of them.
+- Return `void` or `Task`. Await asynchronous work explicitly.
+  `check.Drain()` lets queued dispatcher work through. It cannot complete
+  a network request, timer or database operation for you.
+- Use `--framework net10.0-windows` for a multitargeted project. Use
+  `--scratch` with an existing directory outside the project for the
+  temporary builds.
+
+A passing run requires every assertion to pass, all observations to
+match and at least one direct site to execute. Compare `exercisedSites`
+with `directSites` to see how much ran. WPF site counts describe compiler
+coverage. They do not count runtime reads. Unvisited views and unobserved
+side effects are outside the comparison.
+
+See the [working Checkout scenario](../samples/EquipmentCheckout/Verification/LoanBindingScenario.cs)
+for editing a real form, inspecting the Save command and checking the
+persisted loan in SQLite.
+
 ## Read the counters
 
 | Counter | What it counts |

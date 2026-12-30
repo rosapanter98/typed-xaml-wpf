@@ -591,6 +591,63 @@ with `Visibility`. Use `NoWarn` to suppress `TX0246` or `WarningsAsErrors`
 to promote it. `TreatWarningsAsErrors` alone can leave it as a warning
 during Native preparation.
 
+### TX0247
+
+An observable property changes, but a computed property used by the view
+may keep showing its previous value. In this example, changing `Quantity`
+must also announce a change to `Total` for `Text="{Bind Total}"` to refresh.
+
+```csharp
+public sealed partial class Line : ObservableObject
+{
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Total))]
+    private int quantity;
+
+    public decimal Total => Quantity * 10m;
+}
+```
+
+The warning points to the XAML consumer. Add the dependent notification to
+the CommunityToolkit.Mvvm observable field or partial property, as above.
+Check for existing custom notifications before adding one. A one-time read
+does not need a notification. The compiler cannot infer the behavior of
+arbitrary C# methods or event handlers.
+
+### TX0248
+
+A typed binding supplies a value that a custom control's registered
+dependency property cannot accept. For example, a customer picker with a
+`Customer` selection cannot display a `Supplier` from `Selected="{Bind Supplier}"`.
+Bind the correct property or supply an explicit converter. The check uses
+the registered property type when the compiler can establish it from
+source. If your app installs a type converter at runtime with
+`TypeDescriptor.AddAttributes`, the compiler cannot see it. Specify a
+`Converter` on the typed binding or use ordinary `{Binding}` for that
+property to retain WPF's runtime conversion behavior.
+
+### TX0249
+
+The compiler could not construct or verify a [generic child control](WpfCompatibility.md#generic-controls).
+For `tx:TypeArguments="Auto"`, bind a single collection with a known item
+type, for example `ItemsSource="{Bind Suppliers}"`. If the collection type
+is only known at runtime, specify `tx:TypeArguments="local:Supplier"`.
+Check the number of arguments, the constructor and generic constraints,
+and any type declared on `ItemTemplate`. Use `x:TypeArguments` on a
+generic root with `x:Class`.
+
+### TX0250
+
+Check the [paged grid](LargeData.md#page-a-read-only-grid) and its source.
+Use a typed `PagedRows` collection, read-only columns such as
+`<Column Bind="Equipment" />` and row virtualization. Send filtering
+and ordering to the provider with `ui:Paging`. Use a separate edit form.
+Local searches, filter headers and summaries can scan unloaded rows.
+Combining `SelectedValue` with a nonempty `SelectedValuePath` can also
+scan the full result when the grid loads or refreshes, even with
+`Mode=OneWayToSource` or `SelectedValue="{x:Null}"`. Use
+[`LoadByKeyAsync`](LargeData.md#select-a-record-by-key) to select by key.
+
 See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
 routed events and conflicts in the view registry.
 
@@ -619,6 +676,10 @@ Use `TypedXamlGlobalXmlnsPrefixes` for namespace aliases and declare
 This StartupUri check applied to the retired SourceGen backend through 0.9.0.
 
 ### TX0304
+
+Do not define `TYPEDXAML_WPF_VERIFY` manually. The
+[verification CLI](BindingProfiler.md#verify-a-wpf-interaction) sets it
+only while compiling the scenario and selects the temporary entry point.
 
 Check that the project uses C# and WPF. Remove `TypedXamlBackend`. Existing `Native` values are accepted for compatibility. If the error reports a missing compiler host, check the package installation.
 

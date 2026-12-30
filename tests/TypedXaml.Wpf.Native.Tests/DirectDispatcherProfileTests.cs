@@ -101,6 +101,15 @@ public sealed partial class DirectBindingTests
             var label = (TextBlock)view.FindName("Label");
             var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
             var cell = (TextBlock)grid.Columns[0].GetCellContent(row);
+            void CheckTargets(string branch)
+            {
+                var display = NativeControlProfileTests.Explain(asm, cell, TextBlock.TextProperty);
+                Assert.Equal("direct-grid", Assert.Single(display.GetProperty("bindings").EnumerateArray()).GetProperty("engine").GetString());
+                var trigger = NativeControlProfileTests.Explain(asm, badge, TextBlock.OpacityProperty);
+                var observation = Assert.Single(trigger.GetProperty("bindings").EnumerateArray());
+                Assert.Equal("direct-trigger", observation.GetProperty("engine").GetString());
+                Assert.Equal(branch, observation.GetProperty("branch").GetString());
+            }
             int posted = 0, abort = 0;
             bool fail = false;
             void Posted(object? sender, DispatcherHookEventArgs args)
@@ -130,6 +139,7 @@ public sealed partial class DirectBindingTests
                 Assert.Equal("Ready", label.Text);
                 Assert.Equal("Ready", cell.Text);
                 Assert.Equal(0.5, badge.Opacity);
+                CheckTargets("true");
 
                 abort = 1;
                 Worker(() => { first.FirstName = "Retry"; });
@@ -156,6 +166,7 @@ public sealed partial class DirectBindingTests
                 Assert.Equal("Grace", label.Text);
                 Assert.Equal("Grace", cell.Text);
                 Assert.Equal(1, badge.Opacity);
+                CheckTargets("false");
 
                 Worker(() => { second.FirstName = "Ready"; });
                 reset();

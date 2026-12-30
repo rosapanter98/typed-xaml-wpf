@@ -302,7 +302,7 @@ internal static partial class WpfBindingPathValidator
         return false;
     }
 
-    private static PageNames CollectPageNames(BindingContext context, CancellationToken cancellationToken)
+    private static PageNames CollectPageNames(BindingContext context, CancellationToken cancellationToken, bool genericChildren)
     {
         var names = new PageNames(new HashSet<XamlObjectNode>(),
             new Dictionary<string, (INamedTypeSymbol? Type, bool IsPageRoot)>(StringComparer.Ordinal));
@@ -326,7 +326,7 @@ internal static partial class WpfBindingPathValidator
                 names.Sources[name] = (sourceType, isPageRoot);
             }
             return node.FactoryMethod is null && type is not null;
-        });
+        }, genericChildren);
         return names;
     }
 

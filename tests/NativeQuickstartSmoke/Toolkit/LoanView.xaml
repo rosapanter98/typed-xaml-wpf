@@ -1,0 +1,12 @@
+<UserControl x:Class="CheckoutDemo.LoanView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:CheckoutDemo"
+             x:DataType="local:Loan">
+    <StackPanel>
+        <TextBlock x:Name="Stock" Text="{Binding Total}" />
+        <TextBlock x:Name="Typed" Text="{Bind Total}" />
+        <TextBlock x:Name="Inline" Text="{= Quantity * Rate}" />
+        <local:CustomerPicker x:Name="Client" ItemsSource="{Bind Customers}" Selected="{Bind Customer}" />
+    </StackPanel>
+</UserControl>

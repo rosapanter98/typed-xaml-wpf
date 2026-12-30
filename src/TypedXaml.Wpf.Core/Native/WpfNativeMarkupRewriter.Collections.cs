@@ -75,14 +75,26 @@ internal sealed partial class WpfNativeMarkupRewriter
             !collection.AllInterfaces.Any(i => i.ToDisplayString() is "System.ComponentModel.IBindingList" or
                 "System.ComponentModel.IListSource");
 
+        var pagedRows = WpfNativePaging.IsPagedRows(collection);
         if (completionProbe is not null)
         {
-            if (hasValidHost && !list && hasValidSource)
+            if (!pagedRows && hasValidHost && !list && hasValidSource)
                 OfferColumnQueryCompletion(completionProbe, columns!, options, row!, context);
             if (options.Count == 0 && (columns is null || columns.Count == 0))
                 return;
         }
 
+        if (pagedRows)
+        {
+            var local = options.FirstOrDefault(option => option.PropertyName is not
+                ("Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering" or "DataGrid.FilterHeaders" or
+                 "DataGrid.DeferFilterRefresh") || !WpfNativePaging.Disabled(option)) ?? columns?.FirstOrDefault()?.Option;
+            if (local is not null)
+            {
+                WpfNativePaging.Report(context, local, "Use provider-side queries. For a DataGrid, use ui:Paging.Search or ui:Paging.Find and ui:Paging.Enabled for sorting.");
+                return;
+            }
+        }
         var first = options.FirstOrDefault() ?? columns![0].Option;
         if (!hasValidHost)
         {

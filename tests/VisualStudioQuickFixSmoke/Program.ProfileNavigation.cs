@@ -60,10 +60,11 @@ internal static partial class Program
         var path = Path.Combine(basePath, "Shared", "Editor.xaml");
         var secondPath = Path.Combine(basePath, "Other", "Editor.xaml");
         Solution WithPage(Solution current, string name, string xaml, string text, bool enabled = true,
-            string logical = @"Views\Lån.xaml")
+            string logical = @"Views\Lån.xaml", bool control = false)
         {
             var config = CreateConfig(xaml, itemGroup: "WxsgNativePage")
-                .Replace("is_global = true", "is_global = true\nbuild_property._TypedXamlSupportsEditor39 = " + enabled)
+                .Replace("is_global = true", "is_global = true\nbuild_property._TypedXamlSupportsEditor39 = " + enabled +
+                    "\nbuild_property._TypedXamlSupportsEditor310 = " + control)
                 .Replace("TargetPath = Editor.xaml", "TargetPath = " + logical);
             return AddProject(current, Path.Combine(basePath, name + ".csproj"), xaml, text, config).Solution;
         }
@@ -110,6 +111,52 @@ internal static partial class Program
             var changed = XamlProfileNavigation.Read(header + modified + footer, header.Length, token).Entry;
             Require(changed is not null && Resolve(selected, changed) is null,
                 "Changed coordinates or either changed source identity must block F12.");
+        }
+
+        var binding = row.Substring(0, row.IndexOf("\"notifications\"", StringComparison.Ordinal)) +
+            "\"state\":\"success\",\"branch\":\"false\"}";
+        const string cause = """{"code":"ancestor-disabled","detail":"A parent element is disabled."}""";
+        var explanation = $$"""
+            {"schemaVersion":1,"kind":"control","control":"TextBlock","name":"Status","property":"Text",
+             "valueSource":"Local","expression":false,"coerced":false,"animated":false,"enabled":false,
+             "visible":true,"hasError":false,"causes":[{{cause}}],"bindings":[{{binding}}]}
+            """;
+        var at = explanation.IndexOf("\"state\"", StringComparison.Ordinal);
+        var measuredControl = XamlProfileNavigation.Read(explanation, at, token).Entry;
+        Require(XamlProfileNavigation.LooksLikeCapture(explanation) &&
+            measuredControl is { Control: true, File: "Views/Lån.xaml", Line: 2, Column: 14 } &&
+            XamlControlQuickInfoProvider.Read(explanation, at, token) is { } hover &&
+            explanation.Substring(hover.Span.Start, hover.Span.Length) == binding &&
+            hover.Detail.Contains("branch false") && hover.Detail.Contains("F12"),
+            "Quick Info and F12 must agree about the captured binding at a UTF-16 caret.");
+        var reasonAt = explanation.IndexOf("ancestor-disabled", StringComparison.Ordinal);
+        Require(XamlControlQuickInfoProvider.Read(explanation, reasonAt, token) is { Site: null } reason &&
+            reason.Detail.Contains("parent element is disabled") &&
+            XamlProfileNavigation.Read(explanation, reasonAt, token).Entry is null,
+            "A control cause has a description, never a source destination.");
+        open.Clear();
+        var supported = WithPage(workspace.CurrentSolution, "Editor310", path, crlf, control: true);
+        Require(Resolve(selected, measuredControl) is null &&
+            Resolve(supported, measuredControl) is { } sourceHit && sourceHit.Text.ToString(sourceHit.Span) == "Text" &&
+            Resolve(WithPage(supported, "Duplicate310", secondPath, markup, control: true), measuredControl) is null,
+            "Control captures require one current source file in a 3.10 project.");
+        open[path] = SourceText.From(stale);
+        Require(Resolve(supported, measuredControl) is null, "A stale open view blocks control navigation.");
+        open.Clear();
+        foreach (var modified in new[] { explanation.Replace("419838", "119838"), explanation.Replace("39ae55", "a9ae55") })
+        {
+            var changed = XamlProfileNavigation.Read(modified, at, token).Entry;
+            Require(changed is not null && Resolve(supported, changed) is null, "Verify both control source identities.");
+        }
+        foreach (var invalid in new[] { explanation.Replace(binding, binding + "," + binding),
+            explanation.Replace("Views/Lån.xaml", "../Other.xaml"),
+            explanation.Replace("A parent element is disabled.", "PRIVATE"),
+            explanation.Replace("\"kind\":\"control\"", "\"kind\":\"control\",\"value\":\"PRIVATE\"") })
+        {
+            var position = invalid.IndexOf("\"state\"", StringComparison.Ordinal);
+            Require(XamlProfileNavigation.Read(invalid, position, token).Entry is null &&
+                XamlControlQuickInfoProvider.Read(invalid, position, token) is null,
+                "Malformed control JSON must never produce navigation or Quick Info.");
         }
     }
 }

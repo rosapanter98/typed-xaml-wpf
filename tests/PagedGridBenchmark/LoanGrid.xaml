@@ -1,0 +1,13 @@
+<DataGrid x:Class="PagedGridBenchmark.LoanGrid"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:local="clr-namespace:PagedGridBenchmark"
+          xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+          x:DataType="local:LoanList" ItemsSource="{Bind Loans, Mode=OneTime}"
+          IsReadOnly="True" CanUserAddRows="False" AutoGenerateColumns="False"
+          SelectionMode="Single" RowHeight="26" Virtualize="True"
+          ui:Paging.Enabled="True">
+    <Column Bind="Value.Id" Header="Id" Width="100"/>
+    <Column Bind="Equipment" Header="Equipment" Width="224"/>
+    <Column Bind="Borrower" Header="Borrower" Width="200"/>
+</DataGrid>

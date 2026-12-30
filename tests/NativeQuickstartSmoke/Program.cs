@@ -9,10 +9,16 @@ internal static class Program
     public static void Main(string[] args)
     {
         var assembly = Assembly.LoadFrom(args[0]);
+        var project = assembly.GetName().Name;
+        if (args.Length == 3)
+        {
+            var view = assembly.GetType($"{project}.{args[1]}", throwOnError: true)!;
+            view.GetMethod("Verify")!.Invoke(null, [args[2] == "repaired"]);
+            return;
+        }
 
         var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 
-        var project = assembly.GetName().Name;
         var windowType = assembly.GetType($"{project}.MainWindow", throwOnError: true)!;
         var window = (Window)Activator.CreateInstance(windowType)!;
         try

@@ -100,7 +100,8 @@ internal sealed class WpfNativeDeferredLoad
     internal static bool IsDeclaration(string xmlNamespace, string memberName) =>
         WpfXmlNamespaces.IsTypedXaml(xmlNamespace) && memberName is "ContentControl.Load" or "Load";
 
-    internal ResolvedPropertyAssignment? Bind(XamlObjectNode node, INamedTypeSymbol? host, BindingContext scope)
+    internal ResolvedPropertyAssignment? Bind(XamlObjectNode node, INamedTypeSymbol? host, BindingContext scope,
+        WpfNativeDirectBindingPlanner? direct)
     {
         var position = (node.Line, node.Column);
         if (!pending.TryGetValue(position, out var load)) return null;
@@ -193,6 +194,11 @@ internal sealed class WpfNativeDeferredLoad
         {
             if (scope.NativePathQuery is { SupportsEditor38: false }) return null;
             var condition = new XamlPropertyAssignment(load.Directive.Name.LocalName, "", load.Directive.Value, false, line, column);
+            if (direct?.TryConditionalGuard(load.Directive, host, condition, code, scope) == true)
+            {
+                AdmitConditional(load with { DirectGuard = true }, beforeGuard);
+                return null;
+            }
             if (!scope.CompiledBindingsAllowed || !WpfExpressionBinding.TryBindDeclarativeTrigger(condition, scope, code, out var guard))
             {
                 ReportGuard(load.Directive);
@@ -308,7 +314,7 @@ internal sealed class WpfNativeDeferredLoad
             Report(load.Directive, HostRequirement);
     }
 
-    internal void Apply()
+    internal void Apply(string directGuardProperty)
     {
         foreach (var load in admitted)
         {
@@ -356,10 +362,12 @@ internal sealed class WpfNativeDeferredLoad
                 continue;
             }
 
-            var binding = new XAttribute("Binding", load.Directive.Value);
+            var binding = load.DirectGuard
+                ? new XAttribute("Property", directGuardProperty)
+                : new XAttribute("Binding", load.Directive.Value);
             NativeXamlSourceMap.CopyOrigin(load.Directive, binding);
             var templateSetter = new XElement(Wpf + "Setter", new XAttribute("Property", "Template"));
-            var trigger = new XElement(Wpf + "DataTrigger", binding, new XAttribute("Value", "True"));
+            var trigger = new XElement(Wpf + (load.DirectGuard ? "Trigger" : "DataTrigger"), binding, new XAttribute("Value", "True"));
             if (load.ElseContainer is null)
                 trigger.Add(VisibilitySetter("Visible"));
             trigger.Add(templateSetter);
@@ -431,5 +439,5 @@ internal sealed class WpfNativeDeferredLoad
     }
 
     private sealed record Load(XAttribute Directive, XElement? Template, XElement? ElseContainer = null,
-        List<WpfNativeControlFlow.SwitchCase>? SwitchCases = null, bool Exhaustive = false);
+        List<WpfNativeControlFlow.SwitchCase>? SwitchCases = null, bool Exhaustive = false, bool DirectGuard = false);
 }

@@ -98,7 +98,8 @@ internal sealed class WpfBindingMigrationEdits
     }
 
     internal static WpfBindingMigrationQuickFix? TypedImport(string source, TextSpan selection,
-        IReadOnlyDictionary<string, string> prefixes, bool supportsEditor36, bool supportsEditor37 = true, bool supportsEditor39 = true)
+        IReadOnlyDictionary<string, string> prefixes, bool supportsEditor36, bool supportsEditor37 = true,
+        bool supportsEditor39 = true, bool supportsEditor310 = true)
     {
         if (prefixes.ContainsKey("tx") || source.IndexOf("tx:", StringComparison.Ordinal) < 0)
             return null;
@@ -116,6 +117,7 @@ internal sealed class WpfBindingMigrationEdits
             if (start > selection.Start || !xml.TryGetValueSpan(attribute, out _, out var end) ||
                 selection.End > end || attribute.Parent?.GetNamespaceOfPrefix("tx") is not null)
                 continue;
+            if (!supportsEditor310 && IsGenericControlAttribute(attribute)) return null;
             var value = attribute.Value.TrimStart();
             var typedName = attribute.Name.Namespace == TypedXaml &&
                 string.CompareOrdinal(source, start, "tx:", 0, 3) == 0;
@@ -338,6 +340,13 @@ internal sealed class WpfBindingMigrationEdits
 
     private static bool IsColumnPath(XAttribute attribute) =>
         attribute.Name == "Bind" && attribute.Parent?.Name.LocalName == "Column";
+
+    internal bool IsGenericControlAttribute(TextSpan selection) => attributes.Values.Any(attribute =>
+        NameStart(attribute) <= selection.Start && TryGetValueSpan(attribute, out _, out var end) &&
+        selection.End <= end + 1 && IsGenericControlAttribute(attribute));
+
+    private static bool IsGenericControlAttribute(XAttribute attribute) =>
+        attribute.Parent?.AncestorsAndSelf().Any(element => element.Attribute(TypedXaml + "TypeArguments") is not null) == true;
 
     internal bool HasSelectedBind(TextSpan selection, bool ordinaryBinding = false, bool implicitExtensions = false)
     {
@@ -630,6 +639,31 @@ internal sealed class WpfBindingMigrationEdits
 
     internal bool TryGetValueSpan(XAttribute attribute, out int start, out int end)
         => TryGetValueSpan(source, NameStart(attribute), out start, out end);
+
+    internal TextSpan? FindAttributeValueSpan(int line, int column) =>
+        attributes.TryGetValue((line, column), out var attribute) && TryGetValueSpan(attribute, out var start, out var end)
+            ? TextSpan.FromBounds(start, end) : null;
+
+    internal void RecordGenericType(int line, int column, INamedTypeSymbol control,
+        ImmutableArray<WpfGenericTypeReference>.Builder references)
+    {
+        if (!attributes.TryGetValue((line, column), out var attribute) || attribute.Name.LocalName != "TypeArguments" ||
+            !WpfXmlNamespaces.IsTypedXaml(attribute.Name.NamespaceName) ||
+            !TryGetValueSpan(attribute, out var start, out var end)) return;
+        var directive = TextSpan.FromBounds(NameStart(attribute), NameEnd(attribute));
+        var tokens = attribute.Value.Split(',');
+        if (tokens.Length != control.TypeArguments.Length) return;
+        var offset = 0;
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            var token = tokens[i].Trim();
+            var decoded = new TextSpan(offset + tokens[i].IndexOf(token, StringComparison.Ordinal), token.Length);
+            if (TryMapXmlValueSpan(start, end, attribute.Value, decoded, out var span))
+                references.Add(new WpfGenericTypeReference(directive, span, control, control.TypeArguments[i],
+                    tokens.Length == 1 && token == "Auto"));
+            offset += tokens[i].Length + 1;
+        }
+    }
 
     internal static bool TryGetValueSpan(string source, int nameStart, out int start, out int end)
     {

@@ -554,7 +554,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         ({{properties}}) &&
                         (pendingRenames == null || pendingRenames.Count < 256))
                     {
-                        pendingRenames ??= new global::System.Collections.Generic.HashSet<WatchKey>();
+                        if (pendingRenames == null) pendingRenames = new global::System.Collections.Generic.HashSet<WatchKey>();
                         pendingRenames.Add(new WatchKey(source, property.PropertyName));
                     }
                     else pendingRenames = null;

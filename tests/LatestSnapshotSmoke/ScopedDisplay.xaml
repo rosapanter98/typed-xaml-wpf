@@ -1,0 +1,16 @@
+<UserControl x:Class="LatestSnapshotSmoke.ScopedDisplay" DataType="Dashboard">
+    <StackPanel DataContext="{Bind Feed.Current}">
+        <TextBlock x:Name="Channel" Text="{Bind Channel}">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Bind Alert}" Value="True">
+                            <Setter Property="Opacity" Value="0.5" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+        <TextBlock x:Name="Value" Text="{Bind Value}" />
+    </StackPanel>
+</UserControl>

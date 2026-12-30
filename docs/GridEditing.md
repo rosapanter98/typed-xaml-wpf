@@ -93,6 +93,10 @@ set `ClipboardContentBinding` explicitly.
 
 ## Search and sort
 
+The operations in this section use a local collection. If loading every
+row is too expensive, [page through a provider](LargeData.md#page-a-read-only-grid)
+with the optional Controls package.
+
 Bind `ItemsSource` to a typed collection. In 3.7, a single search box can
 match a nested customer name or a supplier label, even when a loan stores
 only the supplier ID. [See the working example](../samples/EquipmentCheckout/Verification/Grid37Probe.xaml).
@@ -279,6 +283,13 @@ that enter or leave the view. Editing a value without changing membership
 does no counting work. Each occurrence of a matching row counts, even if
 two entries refer to the same object. Null rows and the new-item placeholder
 are excluded. A view reset, such as applying a new filter, rebuilds the count.
+
+In 3.10 a named change to one of several summarized values can update
+only the affected columns in that block of rows. For example, changing
+`Quantity` can leave an independent `UnitPrice` total alone. Calculations
+that use both still need to run. Raise a notification for each affected
+property, including calculated values. An empty property name asks the
+grid to refresh all values for that row.
 
 A summary supplies its own header template, so omit `HeaderTemplate`.
 If you move a column in code to another grid with the same row type,

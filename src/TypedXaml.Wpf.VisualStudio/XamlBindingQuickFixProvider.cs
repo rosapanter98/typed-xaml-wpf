@@ -133,8 +133,15 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var (input, compilation, generatorOptions, dictionary) = scope;
         var editor36 = SupportsEditor36(project);
         var editor37 = SupportsEditor37(project);
+        var editor310 = SupportsEditor310(project);
+        // The VSIX's own compiler understands the inferred item scope. Keep its fixes
+        // out of older consumers while preserving unrelated bindings on the same page.
+        if (!editor310 && text.IndexOf(":TypeArguments", StringComparison.Ordinal) >= 0 &&
+            WpfBindingMigrationEdits.TryRead(text, WpfFrameworkProfile.Instance.BuildParserSettings(
+                compilation, generatorOptions).GlobalXmlnsPrefixes)?.IsGenericControlAttribute(selection) == true)
+            return null;
         if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions, editor36, editor37,
-                SupportsEditor39(project)) is { } import)
+                SupportsEditor39(project), editor310) is { } import)
             return import;
         if (XamlTemplatePartEditor.Find(project, input, compilation, generatorOptions, selection, token)?.Fix(text) is { } part)
             return part;
@@ -154,7 +161,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var conversion = dictionary ? null :
             WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, implicitExtensions, token);
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
-            namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token);
+            namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token,
+            supportsEditor310: editor310);
         if (editor36)
         {
             fix ??= WpfBindingMigrationService.FindLocalizationKeyFix(input, compilation, selection, generatorOptions,
@@ -185,6 +193,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
             "_TypedXamlSupportsEditor39");
 
+    internal static bool SupportsEditor310(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "_TypedXamlSupportsEditor310");
+
     internal static bool SupportsSelectionShorthand(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
             "_TypedXamlSupportsSelectionShorthand");
@@ -212,7 +224,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     }
 
     internal static async Task<(XamlFileInput Input, Compilation Compilation, GeneratorOptions Options, bool Dictionary)?>
-        GetEditorInputAsync(Project project, string path, string text, CancellationToken token)
+        GetEditorInputAsync(Project project, string path, string text, CancellationToken token, bool selectedOnly = false)
     {
         if (!IsNativeProject(project)) return null;
         var options = project.AnalyzerOptions;
@@ -221,7 +233,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var matchingFiles = options.AdditionalFiles.Where(file => PathsEqual(file.Path, path)).ToArray();
         if (matchingFiles.Length != 1) return null;
         var metadata = provider.GetOptions(matchingFiles[0]);
-        var item = WpfNativeDesignTimeItem.Read(metadata, includeMigration: true);
+        var item = WpfNativeDesignTimeItem.Read(metadata, includeMigration: !selectedOnly);
         if (item is not { } page || string.IsNullOrWhiteSpace(page.TargetPath)) return null;
 
         var compilation = await project.GetCompilationAsync(token).ConfigureAwait(false);
@@ -431,9 +443,18 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                 if (!IsCurrent(range.Snapshot) || view.IsClosed || GetRequestedSelection(range) is not { } selection ||
                     !provider.documents.TryGetTextDocument(buffer, out var document)) return null;
 
+                var notifications = new List<WpfNotificationCorrection.Edit>();
                 var action = await XamlNavigationAction.CreateAsync(provider.workspace, provider.services,
-                    provider.adapters, Path.GetFullPath(document.FilePath), selection, token, provider.undoManagers).ConfigureAwait(false);
+                    provider.adapters, Path.GetFullPath(document.FilePath), selection, token, provider.undoManagers, notifications).ConfigureAwait(false);
                 var actions = action?.Actions();
+                if (actions is not null && notifications.Count != 0)
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    if (GetOwnership(selection.Snapshot) is { } owner)
+                        actions = notifications.Select(change => new XamlNotificationAction(change, provider.workspace,
+                            provider.services, provider.adapters, provider.documents, provider.undoManagers,
+                            owner.Path, owner.Owners, selection, () => GetOwnership(selection.Snapshot))).Concat(actions);
+                }
                 if (actions is null && XamlDesignerAction.IsCandidate(selection))
                 {
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
@@ -442,6 +463,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                             ownership.Owners, selection, token).ConfigureAwait(false) is { } preview)
                         actions = new[] { preview };
                 }
+                if (await GetControlActionsAsync(selection, token).ConfigureAwait(false) is { } debug)
+                    actions = (actions ?? Enumerable.Empty<ISuggestedAction>()).Concat(debug);
                 if (await GetTypeViewActionAsync(selection, token).ConfigureAwait(false) is { } migration)
                     actions = (actions ?? Enumerable.Empty<ISuggestedAction>()).Append(migration);
                 if (await GetProjectActionAsync(selection, token).ConfigureAwait(false) is { } project)
@@ -457,6 +480,26 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                 Trace.TraceWarning("Typed XAML navigation could not analyze the active view: {0}", error.Message);
                 return null;
             }
+        }
+
+        private async Task<IEnumerable<ISuggestedAction>?> GetControlActionsAsync(SnapshotSpan selection, CancellationToken token)
+        {
+            if (buffer.ContentType.IsOfType("CSharp") || !XamlControlDebugAction.IsCandidate(selection)) return null;
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+            if (!XamlProfileCommand.IsSupportedHost(provider.services) || GetOwnership(selection.Snapshot) is not { } owner)
+                return null;
+            var solution = provider.workspace.CurrentSolution;
+            var owners = owner.Owners.ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+            var plan = await Task.Run(() => XamlControlDebug.FindAsync(
+                XamlProjectOwnership.Contexts(solution, owners, token), owners, owner.Path, selection.Snapshot.GetText(),
+                new TextSpan(selection.Start.Position, selection.Length), token), token).ConfigureAwait(false);
+            if (plan is null || !IsCurrent(selection.Snapshot) || provider.workspace.CurrentSolution != solution) return null;
+            bool Current() => provider.workspace.CurrentSolution == solution &&
+                GetOwnership(selection.Snapshot) is { } fresh && owners.SetEquals(fresh.Owners) &&
+                XamlEditorDiagnostics.PathsEqual(fresh.Path, owner.Path);
+            ISuggestedAction Action(XamlControlDebug.Link? link) => new XamlControlDebugAction(plan, link, Current,
+                provider.services, provider.adapters);
+            return new[] { Action(null) }.Concat(plan.Links.Select(Action));
         }
 
         private async Task<XamlTypeViewAction?> GetTypeViewActionAsync(SnapshotSpan selection, CancellationToken token)

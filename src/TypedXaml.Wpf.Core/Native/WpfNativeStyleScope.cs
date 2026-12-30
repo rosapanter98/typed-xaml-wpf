@@ -214,12 +214,15 @@ internal sealed class WpfNativeStyleScope
         ResolveProperty(setter, setterType, context, out _, out var member) is not null ||
         member == expectedName;
 
-    internal bool MaySetItemTemplateContent(XamlObjectNode setter, INamedTypeSymbol? setterType, BindingContext context)
+    internal bool MaySetItemTemplateContent(XamlObjectNode setter, INamedTypeSymbol? setterType, BindingContext context,
+        bool onControl = false)
     {
         if (ResolveProperty(setter, setterType, context, out var identifier, out _, requireTargetType: false) is not null ||
             !WpfDependencyPropertyRegistrationResolver.TryResolve(identifier!, context, out var registration, out _))
             return true;
         var owner = registration.OwnerTypes[0];
+        if (onControl && owner.Name == "ItemsControl" && registration.Name is "ItemContainerStyle" or "ItemContainerStyleSelector")
+            return true;
         return owner.ContainingAssembly.Name == "PresentationFramework" &&
             (owner.Name, registration.Name) is
                 ("ContentControl" or "ContentPresenter", "Content") or

@@ -289,7 +289,7 @@ internal static partial class Program
                     foreach (var reference in references.EnumerateArray())
                     {
                         var file = ReadFullPath(reference);
-                        if (UsesReferenceHookOverride(reference))
+                        if (HasReferenceOverride(reference, "CustomAfterMicrosoftCommonTargets"))
                             throw new InvalidOperationException($"The project reference to {file} changes CustomAfterMicrosoftCommonTargets. " +
                                 "Typed XAML migration analysis cannot preserve that project-reference hook.");
                         pending.Enqueue(new Evaluation(file, ""));
@@ -316,16 +316,18 @@ internal static partial class Program
             options.Add($"-p:TargetFramework={evaluation.Framework}");
         }
 
-        private static bool UsesReferenceHookOverride(JsonElement reference)
+        internal static bool HasReferenceOverride(JsonElement reference, params string[] propertyNames)
         {
             foreach (var metadata in reference.EnumerateObject())
             {
-                if (metadata.Name is not ("AdditionalProperties" or "Properties" or "GlobalPropertiesToRemove" or "UndefineProperties"))
+                if (metadata.Name.ToLowerInvariant() is not ("additionalproperties" or "properties" or "globalpropertiestoremove" or
+                    "undefineproperties" or "removeproperties" or "setconfiguration" or "setplatform" or
+                    "settargetframework" or "additionalpropertiesfromproject"))
                     continue;
                 foreach (var setting in (metadata.Value.GetString() ?? "").Split(';'))
                 {
                     var name = setting.Split('=', 2)[0].Trim();
-                    if (name.Equals("CustomAfterMicrosoftCommonTargets", StringComparison.OrdinalIgnoreCase))
+                    if (propertyNames.Contains(name, StringComparer.OrdinalIgnoreCase))
                         return true;
                 }
             }

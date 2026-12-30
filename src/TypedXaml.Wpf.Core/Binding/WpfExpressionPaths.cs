@@ -317,12 +317,17 @@ internal static class WpfExpressionPaths
             SymbolEqualityComparer.Default.Equals(candidate, notifying);
     }
 
-    private static string EmitProperty(IPropertySymbol property, WpfAuthoredLocation location, BindingContext context)
+    internal static IFieldSymbol? FindDependencyProperty(IPropertySymbol property)
     {
         var dependencyProperty = property.ContainingType.GetMembers(property.Name + "Property").OfType<IFieldSymbol>()
             .FirstOrDefault(field => field.IsStatic && field.DeclaredAccessibility == Accessibility.Public &&
                 field.Type.ToDisplayString() == "System.Windows.DependencyProperty");
-        if (dependencyProperty is not null && IsDependencyObject(property.ContainingType))
+        return dependencyProperty is not null && IsDependencyObject(property.ContainingType) ? dependencyProperty : null;
+    }
+
+    private static string EmitProperty(IPropertySymbol property, WpfAuthoredLocation location, BindingContext context)
+    {
+        if (FindDependencyProperty(property) is { } dependencyProperty)
             return dependencyProperty.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".@" + dependencyProperty.Name;
         var changed = TypeMemberFinder.FindEvent(property.ContainingType, property.Name + "Changed");
         var changeEvent = changed is { IsStatic: false, DeclaredAccessibility: Accessibility.Public } &&

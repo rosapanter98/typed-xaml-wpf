@@ -180,6 +180,10 @@ internal static partial class Program
                 .GetType("TypedXaml.Wpf.Generator.WpfNativeDesignTimeAnalyzer", throwOnError: true)!;
             var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(analyzerType)!;
             var reference = new AnalyzerImageReference(ImmutableArray.Create(analyzer));
+            await VerifyNotificationsAsync(reference).ConfigureAwait(false);
+            await VerifyControlDebugAsync().ConfigureAwait(false);
+            await VerifyGenericTypesAsync(reference).ConfigureAwait(false);
+            await VerifyLiveDataAsync().ConfigureAwait(false);
             VerifyCompletionCommitOwnership();
             VerifyProjectChangeFilter();
             await VerifyBindingHoverAsync(Path.GetDirectoryName(args.Single())!).ConfigureAwait(false);

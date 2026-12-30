@@ -24,7 +24,8 @@ public static partial class GridPaste
     // WPF can translate a gesture on an ancestor of the focused element.
     // Leave shortcuts in editors, headers and nested grids alone.
     private static bool OwnsFill(DataGrid grid, object source) =>
-        grid.IsEnabled && !grid.IsReadOnly && grid.SelectedCells.Count >= 2 &&
+        grid.IsEnabled && !grid.IsReadOnly &&
+        (grid.SelectionUnit == DataGridSelectionUnit.FullRow ? grid.SelectedItems.Count >= 2 : grid.SelectedCells.Count >= 2) &&
         OwnsInput(grid, ReferenceEquals(source, grid) && grid.IsKeyboardFocusWithin ? Keyboard.FocusedElement ?? source : source);
 
     private static void CanExecuteFill(object sender, CanExecuteRoutedEventArgs args)

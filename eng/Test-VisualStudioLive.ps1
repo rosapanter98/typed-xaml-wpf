@@ -331,6 +331,15 @@ $project.Project.PropertyGroup.TargetFramework = $fixtureTarget
 # 2.0 defaults to compact mode, where tx is already in scope. The import/undo
 # scenario needs an unbound prefix while keeping the two shorthand switches on.
 $properties = $project.Project.PropertyGroup
+$editor39 = $VisualStudio -eq '2026' -and
+    [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.9' -and [version]$vsix.VsixVersion -ge [version]'3.9'
+$checkGrid39 = $IncludeMemberCompletion -and $editor39
+$checkProfile39 = $IncludeNavigation -and $editor39
+$checkControl310 = $checkProfile39 -and
+    [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.10' -and [version]$vsix.VsixVersion -ge [version]'3.10'
+if ($checkControl310) {
+    $properties.AppendChild($project.CreateElement('TypedXamlBindingProfiler')).InnerText = 'true'
+}
 if ($IncludeCompact) {
     foreach ($name in 'TypedXamlImplicitProperties','TypedXamlImplicitExtensions') {
         $null = $properties.RemoveChild($properties.SelectSingleNode($name))
@@ -368,10 +377,6 @@ $escapedFeed = [Security.SecurityElement]::Escape($feed)
 "@ | Set-Content -LiteralPath (Join-Path $fixture 'NuGet.Config')
 
 $checkTypeView = $IncludeTypeViewPreview -or ($IncludeNavigation -and [version]$vsix.VsixVersion -ge [version]'3.7')
-$editor39 = $VisualStudio -eq '2026' -and
-    [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.9' -and [version]$vsix.VsixVersion -ge [version]'3.9'
-$checkGrid39 = $IncludeMemberCompletion -and $editor39
-$checkProfile39 = $IncludeNavigation -and $editor39
 $environment = @{
     DOTNET_CLI_HOME = (Join-Path $OutputRoot 'dotnet-home')
     DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
@@ -399,6 +404,7 @@ $environment = @{
     TYPED_XAML_LIVE_EDITOR38 = $(if ($IncludeEditor38) { '1' } else { '0' })
     TYPED_XAML_LIVE_GRID39 = $(if ($checkGrid39) { '1' } else { '0' })
     TYPED_XAML_LIVE_PROFILE39 = $(if ($checkProfile39) { '1' } else { '0' })
+    TYPED_XAML_LIVE_CONTROL310 = $(if ($checkControl310) { '1' } else { '0' })
     TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
     TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
@@ -555,6 +561,16 @@ try {
                 (Select-String -LiteralPath $navigationReport -SimpleMatch 'Navigation.Profile39=True; StaleBlocked=True; Attribute=Text; DiskIntact=True' -CaseSensitive -Quiet)
             $result | Add-Member -NotePropertyName ProfileNavigationPassed -NotePropertyValue $profilePassed
             if (!$profilePassed) { $qualificationFailures.Add("The live profile F12 check did not pass. See $navigationReport.") }
+        }
+        if ($checkControl310) {
+            $watchPassed = $navigationPassed -and
+                (Select-String -LiteralPath $navigationReport -SimpleMatch 'Navigation.Watch310=True; Preview=True; Model=EditorModel.Name; DiskIntact=True' -CaseSensitive -Quiet)
+            $result | Add-Member -NotePropertyName ControlWatchPassed -NotePropertyValue $watchPassed
+            if (!$watchPassed) { $qualificationFailures.Add("The live Watch expression and C# source checks did not pass. See $navigationReport.") }
+            $controlPassed = $navigationPassed -and
+                (Select-String -LiteralPath $navigationReport -SimpleMatch 'Navigation.Control310=True; QuickInfo=True; StaleBlocked=True; Attribute=Text; DiskIntact=True' -CaseSensitive -Quiet)
+            $result | Add-Member -NotePropertyName ControlNavigationPassed -NotePropertyValue $controlPassed
+            if (!$controlPassed) { $qualificationFailures.Add("The live control capture Quick Info and F12 checks did not pass. See $navigationReport.") }
         }
     }
     if ($checkTypeView) {

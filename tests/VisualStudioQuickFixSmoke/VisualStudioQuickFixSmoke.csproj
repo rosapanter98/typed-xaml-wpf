@@ -14,7 +14,10 @@
 
   <ItemGroup>
     <EmbeddedResource Include="..\..\samples\EquipmentCheckout\Verification\*CompactTheme.xaml" LogicalName="%(Filename)%(Extension)" />
-    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" PrivateAssets="all" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" PrivateAssets="all" GeneratePathProperty="true" />
+    <!-- Exercise the Toolkit generator in the probe's Roslyn 4.8 workspace. -->
+    <Reference Include="CommunityToolkit.Mvvm.SourceGenerators"
+               HintPath="$(PkgCommunityToolkit_Mvvm)\analyzers\dotnet\roslyn4.3\cs\CommunityToolkit.Mvvm.SourceGenerators.dll" />
     <PackageReference Include="System.Text.Json" Version="$(XamlToCSharpGeneratorJsonVersion)" PrivateAssets="all" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.8.37222" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="$(MicrosoftCodeAnalysisVersion)" />

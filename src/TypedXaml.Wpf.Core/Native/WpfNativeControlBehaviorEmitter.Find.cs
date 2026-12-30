@@ -155,8 +155,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
                     void Post()
                     {
-                        var op = grid.Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Background,
-                            scan ??= (global::System.Action)Scan);
+                        if (scan == null) scan = Scan;
+                        var op = grid.Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Background, scan);
                         if (ticket == generation) pending = op;
                         else op.Abort();
                     }
@@ -237,7 +237,11 @@ internal static partial class WpfNativeControlBehaviorEmitter
                         var child = global::System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
                         if (child is global::System.Windows.Controls.VirtualizingPanel rows &&
                             global::System.Windows.Controls.ItemsControl.GetItemsOwner(rows) == grid) return rows;
-                        if (!(child is global::System.Windows.Controls.ItemsControl) && RowsPanel(child) is { } nested) return nested;
+                        if (!(child is global::System.Windows.Controls.ItemsControl))
+                        {
+                            var nested = RowsPanel(child);
+                            if (nested != null) return nested;
+                        }
                     }
                     return null;
                 }
@@ -259,7 +263,11 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
                 private void ShowMarker(global::System.Windows.Controls.DataGridRow row)
                 {
-                    if (markedRow == row) return;
+                    if (markedRow == row)
+                    {
+                        if (marker == null && row.IsLoaded) AddOutline();
+                        return;
+                    }
                     RemoveMarker();
                     markedRow = row;
                     row.Loaded += RowLoaded;

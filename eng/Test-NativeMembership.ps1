@@ -95,7 +95,20 @@ function Native-Snapshot([string[]]$Selected) {
     $sources = @($xml.SelectNodes('/NativeOutputs/Source'))
     $files = @($xml.SelectNodes('/NativeOutputs/File') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object -Unique)
     Assert-Same @($Selected | Sort-Object) @($pages | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object) 'Selected native membership changed.'
-    if ($xml.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -ne 1) { throw 'Expected only the selected view binding factory.' }
+    # The implicit template in Resources.xaml has a factory while selected.
+    # Brush-only dictionaries must never contribute one.
+    $factories = @($xml.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]"))
+    $factoryNames = @($factories | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) })
+    $dictionaries = [int]('Resources.xaml' -cin $Selected)
+    if ($factoryNames.Count -ne (1 + $dictionaries) -or 'Wxsg_NativePackageSmoke_SelectedView.native-bindings.g.cs' -cnotin $factoryNames -or
+        @($factoryNames -cmatch '^__WXSG_NativeResource_[0-9A-F]+\.native-bindings\.g\.cs$').Count -ne $dictionaries) {
+        throw 'Unexpected selected view or resource dictionary binding factories.'
+    }
+    # Only multi-page compilations emit per-factory ownership for page reuse.
+    if ($Selected.Count -gt 1) {
+        $expectedOwners = @('Resources.xaml','SelectedView.xaml') | ForEach-Object { Join-Path $source $_ }
+        Assert-Same $expectedOwners @($factories | ForEach-Object { $_.GetAttribute('OriginalPath') } | Sort-Object) 'Unexpected binding factory ownership.'
+    }
     foreach ($page in $pages) {
         $name = $page.GetAttribute('TargetPath')
         $namespaceOnly = if ($name -eq 'SelectedView.xaml') { 'false' } else { 'true' }
@@ -126,13 +139,13 @@ function Native-Snapshot([string[]]$Selected) {
     $inputs = Read-Xml $publication.InputsPath
     Assert-Same @($Selected | ForEach-Object { Join-Path $source $_ } | Sort-Object) @($inputs.SelectNodes('/NativeCompilation/Pages/Item') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object) 'Native compiler inputs retain incorrect selected pages.'
     $projectXml = Read-Xml $project
-    $allPages = @($projectXml.SelectNodes('/Project/ItemGroup/Page'))
+    # The conditional roadmap probe is a separate consumer, disabled here.
+    $allPages = @($projectXml.SelectNodes('/Project/ItemGroup[not(@Condition)]/Page'))
     $allNames = @(@('SelectedView.xaml','NativeView.xaml','Resources.xaml') + @($Selected | Where-Object { $_.StartsWith('Extras/') }) | Sort-Object)
     Assert-Same $allNames @($allPages | ForEach-Object { $_.GetAttribute('Include') } | Sort-Object) 'Copied project retains incorrect Page items.'
     Assert-Same @($Selected | Sort-Object) @($allPages | Where-Object { $_.GetAttribute('TypedXamlCompile') -eq 'true' } | ForEach-Object { $_.GetAttribute('Include') } | Sort-Object) 'Copied project selection metadata changed.'
-    # Unselected classless dictionaries stay stock WPF pages, outside compiler context.
-    $contextNames = @(@($Selected) + @('NativeView.xaml') | Sort-Object -Unique)
-    Assert-Same @($contextNames | ForEach-Object { Join-Path $source $_ } | Sort-Object) @($inputs.SelectNodes('/NativeCompilation/ContextPages/Item') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object) 'Native context pages retain incorrect membership.'
+    # Stock pages and dictionaries still provide resource context without being prepared.
+    Assert-Same @($allNames | ForEach-Object { Join-Path $source $_ } | Sort-Object) @($inputs.SelectNodes('/NativeCompilation/ContextPages/Item') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object) 'Native context pages retain incorrect membership.'
     $owned = @($publication.OwnedFiles | Sort-Object -Unique)
     $disk = @($privateRoots | Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
         ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File } | ForEach-Object FullName | Sort-Object -Unique)
@@ -152,19 +165,24 @@ function Build-Phase([string]$Name, [string[]]$Selected, [string]$ExtraKey = '',
     $arguments = @('build', $project, '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $artifacts,
         "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config",
         "-p:RestoreSources=$feed", '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
-        '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '--verbosity', 'diagnostic')
+        '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '-p:NativePackageIncludeRoadmap=false', '--verbosity', 'diagnostic')
     if (-not $Restore) { $arguments += '--no-restore' }
     $build = Run-DotNet $Name $arguments
     $keys = @(@('selectedview.baml','nativeview.baml','resources.baml') + @($ExtraKey | Where-Object { $_ }) | Sort-Object)
     $phase = [pscustomobject]@{ Name = $Name; BuildExitCode = $build.ExitCode; Log = $build.Log
         Sources = @(Snapshot-Files @(Get-ChildItem -LiteralPath $source -File -Recurse | ForEach-Object FullName) $source)
-        Native = Native-Snapshot $Selected; BamlKeys = $keys; SmokeChecks = 0; PreparationReused = $Reuse }
+        Native = Native-Snapshot $Selected; BamlKeys = $keys; SmokeChecks = 0; TemplateChecks = 0; PreparationReused = $Reuse }
     $result.Phases += $phase
     $brush = if ($ExtraKey) { 'FF8844CC' } else { 'none' }
-    $smoke = Run-DotNet ($Name + '-smoke') @((Join-Path $artifacts 'bin/NativePackageSmoke/release/NativePackageSmoke.dll'),
-        ('--baml-keys=' + ($keys -join ',')), "--extra-brush=$brush")
+    $dll = Join-Path $artifacts 'bin/NativePackageSmoke/release/NativePackageSmoke.dll'
+    $smoke = Run-DotNet ($Name + '-smoke') @($dll, ('--baml-keys=' + ($keys -join ',')), "--extra-brush=$brush")
     if (([IO.File]::ReadAllText($smoke.Log)).Trim() -cne 'Native package smoke: 13 checks passed.') { throw 'Unexpected membership smoke check count.' }
     $phase.SmokeChecks = 13
+    $templateArgs = @($dll, '--template-type')
+    if ('Resources.xaml' -cnotin $Selected) { $templateArgs += '--stock-dictionary' }
+    $templates = Run-DotNet ($Name + '-templates') $templateArgs
+    if (([IO.File]::ReadAllText($templates.Log)).Trim() -cne 'Native template type inference: 6 checks passed.') { throw 'Unexpected template check count.' }
+    $phase.TemplateChecks = 6
     $message = if ($Reuse) { "WXSG native preparation is unchanged; reused $($Selected.Count) prepared pages." } else { "WXSG native preparation completed for $($Selected.Count) pages." }
     if (-not ([IO.File]::ReadAllText($build.Log)).Contains($message)) { throw 'Unexpected native preparation reuse result.' }
     # The integrated SDK build, rather than the prepass, retires old FileWrites.
@@ -249,7 +267,8 @@ try {
     $null = Build-Phase '04-remove' @('SelectedView.xaml','Resources.xaml')
 
     $stock = $resourceOriginal.Replace('<ResourceDictionary>', '<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:models="clr-namespace:Wxsg.NativePackageSmoke.Models">').
-        Replace('<SmokeModel ', '<models:SmokeModel ').Replace('{x:Type SmokeModel}', '{x:Type models:SmokeModel}').Replace(' x:DataType="SmokeModel"', '')
+        Replace('<SmokeModel ', '<models:SmokeModel ').Replace('{x:Type SmokeModel}', '{x:Type models:SmokeModel}').Replace(' x:DataType="SmokeModel"', '').
+        Replace('{x:TypeExtension SmokeModel}', '{x:TypeExtension models:SmokeModel}').Replace('{wx:Bind Name, Mode=OneWay}', '{Binding Name, Mode=OneWay}')
     [IO.File]::WriteAllText($resourcesPath, $stock, [Text.UTF8Encoding]::new($false))
     $null = Read-Xml $resourcesPath
     Set-Page 'Resources.xaml' 'Resources.xaml' 'false'

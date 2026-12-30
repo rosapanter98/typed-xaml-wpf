@@ -290,6 +290,93 @@ public sealed class WpfXamlInputFailureTests
     }
 
     [Fact]
+    public async Task Native_editor_reinfers_a_named_generic_child_after_edits_and_preserves_valid_siblings()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Grid>
+              <TextBlock x:Name="Heading" />
+              <local:Picker x:Name="Selected" wx:TypeArguments="Auto" ItemsSource="{Bind Parents}" />
+            </Grid>
+            """, "local:Editor", implicitExtensions: true, extraSource: """
+                namespace NativePrepareFixture;
+                public class Picker<T> : System.Windows.Controls.ListBox { }
+                public class Editor : Model
+                {
+                    public Model[] Parents { get; } = [];
+                    public ChildModel[] Children { get; } = [];
+                }
+                """);
+        var options = new OptionsProvider(native: true, globalOverrides: new Dictionary<string, string>
+        {
+            ["build_property.TypedXamlImplicitExtensions"] = "true"
+        });
+        var cancellation = TestContext.Current.CancellationToken;
+        XamlText Page(string markup) => new(fixture.Input.FilePath, _ => SourceText.From(markup, Encoding.UTF8));
+        var input = Page(fixture.Input.Text);
+        var driver = CreateDriver(fixture.Compilation, [input], options);
+        await Check(input, "Model");
+        await Check(Page(fixture.Input.Text.Replace("Parents", "Children")), "ChildModel");
+        await Check(Page(fixture.Input.Text.Replace("Auto", "local:Unknown")), null);
+        await Check(Page(fixture.Input.Text), "Model");
+
+        async Task Check(XamlText page, string? itemType)
+        {
+            if (input != page) driver = driver.ReplaceAdditionalText(input, page);
+            input = page;
+            driver = driver.RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var updated, out var failures, cancellation);
+            Assert.Empty(failures);
+            var view = updated.GetTypeByMetadataName("NativePrepareFixture.View")!;
+            Assert.Single(view.GetMembers("Heading"));
+            var diagnostics = await updated.WithAnalyzers([new WpfNativeDesignTimeAnalyzer()], new AnalyzerOptions([page], options))
+                .GetAnalyzerDiagnosticsAsync(cancellation);
+            if (itemType is null)
+            {
+                Assert.Empty(view.GetMembers("Selected"));
+                Assert.Equal("TX0249", Assert.Single(diagnostics).Id);
+                return;
+            }
+            Assert.Empty(diagnostics);
+            var field = Assert.IsAssignableFrom<IFieldSymbol>(Assert.Single(view.GetMembers("Selected")));
+            Assert.Equal($"NativePrepareFixture.Picker<NativePrepareFixture.{itemType}>", field.Type.ToDisplayString());
+        }
+    }
+
+    [Fact]
+    public async Task Explicit_generic_names_remain_available_when_a_peer_supplies_the_collection()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <local:Picker x:Name="Manual" wx:TypeArguments="local:ChildModel" ItemsSource="{wx:Bind Rows}" />
+              <local:Picker x:Name="Inferred" wx:TypeArguments="Auto" ItemsSource="{wx:Bind Rows}" />
+            </StackPanel>
+            """, "local:Editor", extraSource: """
+                namespace NativePrepareFixture;
+                public class Picker<T> : System.Windows.Controls.ListBox { }
+                public partial class Editor : Model { }
+                """);
+        var options = new OptionsProvider(native: true);
+        var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
+        var cancellation = TestContext.Current.CancellationToken;
+        CreateDriver(fixture.Compilation, [input], options).AddGenerators([new PeerCollectionGenerator()])
+            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var updated, out var failures, cancellation);
+        Assert.Empty(failures);
+        var view = updated.GetTypeByMetadataName("NativePrepareFixture.View")!;
+        var field = Assert.IsAssignableFrom<IFieldSymbol>(Assert.Single(view.GetMembers("Manual")));
+        Assert.Equal("NativePrepareFixture.Picker<NativePrepareFixture.ChildModel>", field.Type.ToDisplayString());
+        // The generator cannot see its peers. The analyzer sees both outputs.
+        Assert.Empty(view.GetMembers("Inferred"));
+        Assert.Empty(await updated.WithAnalyzers([new WpfNativeDesignTimeAnalyzer()], new AnalyzerOptions([input], options))
+            .GetAnalyzerDiagnosticsAsync(cancellation));
+    }
+
+    private sealed class PeerCollectionGenerator : ISourceGenerator
+    {
+        public void Initialize(GeneratorInitializationContext context) { }
+        public void Execute(GeneratorExecutionContext context) =>
+            context.AddSource("Editor.g.cs", "namespace NativePrepareFixture; public partial class Editor { public ChildModel[] Rows => []; }");
+    }
+
+    [Fact]
     public void Native_design_time_generation_keeps_a_valid_sibling_after_a_read_failure()
     {
         var fixture = NativeTestSchema.Prepare("<TextBlock x:Name=\"HealthyLabel\" />");
@@ -836,6 +923,26 @@ public sealed class WpfXamlInputFailureTests
             Assert.Equal(raw.Message, error.GetMessage());
             Assert.EndsWith("#shared-compiler-diagnostics", error.Descriptor.HelpLinkUri, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Editor_and_native_build_agree_when_a_computed_getter_needs_an_inactive_branch(bool direct, bool active)
+    {
+        var fixture = NativeNotificationTests.Prepare("<TextBlock Text='{= IsBusy ? DoubleQuantity : Quantity}' />",
+            direct: direct, defines: active ? ["TYPEDXAML_WPF_ACTIVE_BRANCHES"] : null);
+        var settings = new OptionsProvider(native: true, globalOverrides: new Dictionary<string, string>
+        {
+            ["build_property.TypedXamlDirectBindings"] = direct.ToString()
+        });
+        var file = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
+        var analysis = fixture.Compilation.WithAnalyzers([new WpfNativeDesignTimeAnalyzer()], new AnalyzerOptions([file], settings));
+        var diagnostics = await analysis.GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken);
+        var warnings = fixture.Result.Diagnostics.Where(d => d.Id == "TX0247").ToArray();
+        Assert.Equal(direct && active ? 1 : 0, warnings.Length);
+        Assert.Equal(warnings.Select(d => d.Message), diagnostics.Select(d => d.GetMessage()));
     }
 
     [Theory]

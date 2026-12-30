@@ -43,6 +43,150 @@ TypedXaml.Wpf also checks resource keys and value types, infers template and `Da
 
 ## Performance measurements
 
+### Binding updates and summaries in 3.10
+
+These local Release runs used the 3.9.0 and 3.10.0 packages on one
+Windows x64 machine with .NET 10.0.16 and SDK 10.0.405. The
+[benchmark commands](NativeDevelopment.md#benchmark-wpf-builds) use fresh package restores.
+The results describe these workloads. Measure your own interaction
+before enabling an optimization across a project.
+
+For [build times](NativeDevelopment.md#edit-one-of-200-views), editing one
+of 200 views took 808 ms with stock WPF, 1,370 ms with 3.9 and 1,184 ms
+with 3.10 in a warm MSBuild host.
+
+**Eight grid totals.** A virtualized grid held 250,000 rows with eight
+editable columns showing sums. Each batch changed one quantity or 64
+quantities outside the viewport and drained the dispatcher. The
+[fixture](../tests/WpfBindingBenchmark/SummaryProbe.cs) verified the
+displayed totals after each sample. We ran both versions twice in
+opposite orders. Each process warmed up with 30 batches per workload,
+then recorded six samples of 120 batches each. The table shows median
+time and UI-thread allocation per batch across all 12 samples.
+
+| Rows changed | 3.9 time | 3.10 time | 3.9 allocation | 3.10 allocation |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 580 µs | 295 µs | 17,160 B | 13,056 B |
+| 64 | 1,577 µs | 391 µs | 247,992 B | 15,072 B |
+
+With 64 changes, the seven unrelated columns went from 28,672 getter
+reads to zero. The affected column still took 4,096 reads in both runs.
+Changing one value took 64 reads of the affected column in both versions.
+The timed batches exclude initial aggregation and editing controls.
+
+**Conditional expressions.** Each sample sent 100,000 synchronous
+notifications to one of [four labels](../tests/WpfBindingBenchmark/ConditionalCard.xaml).
+Stock WPF used a one-way `MultiBinding` and converter with cached values
+for unchanged inputs. The other cases used direct bindings. The last
+column also enabled [`TypedXamlActiveBranches`](Upgrade3.md#skip-updates-from-inactive-branches).
+Two runs in opposite order each rotated the workloads through 25 warmups
+and 24 measured rounds. The table shows medians across 48 samples.
+The labels were detached, so the timings exclude layout and drawing.
+
+| Change | WPF MultiBinding | 3.9 direct | 3.10 direct | 3.10 with active branches |
+| --- | ---: | ---: | ---: | ---: |
+| Current value while displaying the saved value | 26.68 ms | 3.00 ms | 2.85 ms | 0.49 ms |
+| Current value while displaying it | 30.77 ms | 5.88 ms | 5.44 ms | 5.66 ms |
+| Switch between the two values | 30.49 ms | 5.82 ms | 5.42 ms | 5.62 ms |
+| Primary value while displaying backup | 27.41 ms | 2.96 ms | 2.98 ms | 0.48 ms |
+| Primary value while displaying it | 31.55 ms | 5.88 ms | 5.56 ms | 5.58 ms |
+| Switch between primary and backup | 31.16 ms | 5.87 ms | 5.49 ms | 5.61 ms |
+| Right side of a short-circuited AND | 25.51 ms | 2.32 ms | 2.33 ms | 0.52 ms |
+| Right side of a short-circuited OR | 25.46 ms | 2.37 ms | 2.38 ms | 0.51 ms |
+
+For the first row, the opt-in setting eliminated 100,000 predicate reads,
+100,000 reads of the saved value and 3,200,000 bytes of UI-thread
+allocations compared with 3.10 direct. Changes to the displayed value
+and branch switches were slightly more expensive with tracking enabled.
+The nested cases kept `Connected` true and changed the primary value
+or the inner selector. The fixture checked disconnection separately.
+
+**Trigger conditions.** In a separate probe, one WPF template received
+250,000 changes to the last input of a three-condition `MultiDataTrigger`.
+Across 24 alternating pairs the median time fell from 2.13 to 1.08 ms
+when the first condition blocked the rule. Reads of the last input fell
+from 250,000 to zero. With the rule eligible about 10% of the time, the
+median fell from 2.05 to 1.44 ms. When every change required checking
+the last input, the extra tracking increased the median from 2.26 to
+2.66 ms. This is why active branches are opt-in. These figures cover
+notifications on a single item and exclude layout.
+
+**Direct cells against stock WPF.** The [direct template benchmark](NativeDevelopment.md#measure-direct-cells-and-triggers)
+used 250,000 rows with up to 19 realized at once. Each workload discarded
+seven warmup pairs and measured 12 pairs in balanced order. Scrolling
+visited 100 positions. Updates included 51 passes over visible rows,
+layout and dispatcher work. Branch tracking was off. Each column shows
+the median time in milliseconds for **scrolling / updating**.
+
+| Workload | WPF paired with 3.9 | 3.9 direct | WPF paired with 3.10 | 3.10 direct |
+| --- | ---: | ---: | ---: | ---: |
+| Dotted path | 155.80 / 24.62 | 151.45 / 24.45 | 163.41 / 25.74 | 148.38 / 24.40 |
+| Two-condition trigger (`Multi`) | 76.70 / 0.79 | 69.92 / 0.61 | 101.92 / 0.93 | 94.57 / 0.66 |
+| Formatted decimal | 156.03 / 25.67 | 150.12 / 25.69 | 276.48 / 47.04 | 252.13 / 46.72 |
+| Unchanged decimal | 159.67 / 0.80 | 161.99 / 0.46 | 266.55 / 1.32 | 254.03 / 0.72 |
+
+Version 3.10 had lower median scroll and update times than its paired
+WPF baseline in all nine workloads. Stock times varied substantially
+between runs, especially for decimals. These measurements support
+within-pair comparisons only. They cannot establish a scrolling speedup
+from 3.9 to 3.10.
+
+### Large grids and live readings in 3.10
+
+**One million rows.** The [SQLite fixture](../tests/PagedGridBenchmark)
+used a read-only table with dense integer keys. Stock WPF loaded the
+whole list on a worker. The [paged grid](LargeData.md) requested 128
+records at a time and cached six pages. The same virtualized WPF grid
+layout realized 13 rows in both cases. Each run started a new process.
+We discarded one warmup pair and alternated order over six measured pairs.
+
+| Measurement | WPF with full list | Paged with direct cells |
+| --- | ---: | ---: |
+| First visible values | 677.41 ms | 89.63 ms |
+| Records read by then | 1,000,000 | 128 |
+| Managed bytes allocated by then | 147.49 MB | 3.42 MB |
+| Increase in managed memory after collection | 145.27 MB | 1.28 MB |
+| Median scrollbar jump | 8.25 ms | 12.02 ms |
+| 95th percentile scrollbar jump | 16.17 ms | 23.15 ms |
+
+The first measurement starts after creating the empty grid. It includes
+querying SQLite and populating visible cells. Memory figures use decimal
+MB and cover the process's managed heap. They exclude the database file,
+native memory and the cost of creating the empty view.
+
+The 144 jumps per mode measured from moving the scrollbar until the
+requested row showed the right value. After 24 jumps the paged view
+had read 3,392 records in each process, with at most two simultaneous
+page reads. A jump to a row already in the full list was faster. Sorting
+by equipment and relocating the selected key took 533 ms in the paged
+case. That includes the provider's ranking query.
+
+Six more alternating pairs used WPF bindings in the paged cells.
+First values appeared in 84.13 ms against 644.79 ms for the full list.
+The main startup saving came from fetching fewer records. This comparison
+doesn't measure how quickly WPF draws pixels. Sparse keys, changing data
+and remote requests can have different costs.
+
+**Latest reading.** A [worker](../tests/LatestSnapshotSmoke/SnapshotBenchmark.cs)
+published 64 bursts of 127 immutable readings, waiting after each burst
+for its last reading to reach two labels and a trigger. Each mode had
+one warmup and six measured rounds in balanced order. The last column
+is the median of the six per-round 95th percentiles for the age of a
+delivered reading, measured from publication to matching UI properties.
+
+| Feed and bindings | Median dispatcher posts | Median elapsed | Age at p95 |
+| --- | ---: | ---: | ---: |
+| Post every reading, WPF | 8,128 | 1,554.38 ms | 23.42 ms |
+| Latest reading, WPF | 64 | 18.70 ms | 0.22 ms |
+| Latest reading, direct | 64 | 24.98 ms | 0.21 ms |
+
+Both latest-only cases skipped a median of 8,064 intermediate readings.
+When the producer waited after each of 512 publications, every mode
+delivered all 512. The benchmark checks rendered content separately.
+Use [`LatestSnapshot<T>`](LargeData.md#show-the-latest-reading) only
+when intermediate display states may be dropped. Keep edits, commands
+and alarms on a path that processes every event.
+
 ### Grids and forms in 3.9
 
 On one Windows x64 machine, the [Checkout selection test](../samples/EquipmentCheckout/README.md#measure-switching-between-edited-loans)

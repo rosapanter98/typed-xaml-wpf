@@ -41,6 +41,8 @@ internal static class Program
                 await DetailChecks.Run();
                 await GridPasteChecks.Run();
                 await GridFillChecks.Run();
+                await PagedRowsChecks.Run();
+                await PagingChecks.Run();
                 await InputChecks.Run();
                 await FormChecks.Run();
                 await GuardedCommandChecks.Run();

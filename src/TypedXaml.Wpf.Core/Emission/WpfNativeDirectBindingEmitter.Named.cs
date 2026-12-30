@@ -68,7 +68,8 @@ internal static partial class WpfNativeDirectBindingEmitter
                 {
                     sb.Append(indent).AppendLine("                    {");
                     sb.Append(indent).Append("                        if (changed != null) ").Append(site).AppendLine(".Notify();");
-                    sb.Append(indent).Append("                        var __txSample = ").Append(site).AppendLine(".Begin();");
+                    sb.Append(indent).Append("                        var __txSample = ").Append(site)
+                        .AppendLine(".Begin(display, global::System.Windows.Controls.TextBlock.TextProperty);");
                     sb.Append(indent).AppendLine("                        try {");
                 }
                 sb.Append(indent).Append("                        display.Text = editor is not null && ReferenceEquals(display.FindName(")

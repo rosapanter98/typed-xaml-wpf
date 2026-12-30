@@ -14,6 +14,7 @@ using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.ExpressionSemantics;
 using XamlToCSharpGenerator.MiniLanguageParsing.Bindings;
 using TypedXaml.Wpf.Core.Emission;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.Core.Binding;
 
@@ -64,9 +65,15 @@ internal static class WpfExpressionBinding
 
     internal sealed class DirectExpressionCapture
     {
+        internal bool ActiveBranches { get; init; }
+        internal bool ProfileBranches { get; init; }
+        internal string? ProfilePredicate { get; set; }
+        internal WpfDirectExpressionBranches? Branches { get; set; }
+        internal WpfDirectExpressionBranches? PreservedBranches { get; set; }
         internal string? ExpressionCode { get; set; }
         internal ITypeSymbol? ResultType { get; set; }
         internal ImmutableArray<string> ObservedRootProperties { get; set; } = ImmutableArray<string>.Empty;
+        internal List<WpfExpressionPaths.ObservedPath>? NotificationPaths { get; set; }
         internal bool UsesCulture { get; set; }
         internal bool FollowsLanguage { get; set; }
         internal string? FallbackReason { get; private set; }
@@ -79,11 +86,12 @@ internal static class WpfExpressionBinding
     }
 
     internal static bool TryAnalyzeForDirectBinding(XamlPropertyAssignment assignment, ITypeSymbol targetType,
-        BindingContext context, out DirectExpressionCapture capture)
+        BindingContext context, bool activeBranches, bool profileBranches, out DirectExpressionCapture capture,
+        string? conditionCode = null)
     {
         var savedDiagnostics = context.Diagnostics.Count;
-        capture = new DirectExpressionCapture();
-        TryBind(assignment, targetType, context, out _, directCapture: capture);
+        capture = new DirectExpressionCapture { ActiveBranches = activeBranches, ProfileBranches = profileBranches };
+        TryBind(assignment, targetType, context, out _, directCapture: capture, declarativeTriggerCode: conditionCode);
         if (context.Diagnostics.Count > savedDiagnostics)
         {
             while (context.Diagnostics.Count > savedDiagnostics)
@@ -95,7 +103,7 @@ internal static class WpfExpressionBinding
 
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
         INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
-        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false,
+        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, XamlPropertyAssignment? eventGuard = null,
         INamedTypeSymbol? templateParentType = null, string? declarativeTriggerCode = null,
         CommandGuard? commandGuard = null, DirectExpressionCapture? directCapture = null)
     {
@@ -103,7 +111,7 @@ internal static class WpfExpressionBinding
         expression = string.Empty;
         var templateParent = templateParentType is not null;
         var declarativeTrigger = declarativeTriggerCode is not null;
-        var guard = eventGuard || declarativeTrigger;
+        var guard = eventGuard is not null || declarativeTrigger;
         var options = declarativeTrigger ? null : templateParent
             ? WpfExpressionOptions.ParseTemplateParent(assignment.Value, context)
             : WpfExpressionOptions.Parse(assignment.Value, context);
@@ -212,7 +220,7 @@ internal static class WpfExpressionBinding
         // Conditions on a template or deferred host read the same model properties as
         // a display expression. Commands and event guards can bind a different source.
         if (context.NativePathQuery?.ProbeMember is { } probe && explicitExpression &&
-            options?.ElementName is null && !eventGuard && commandGuard is null && code.IndexOf(probe, StringComparison.Ordinal) >= 0)
+            options?.ElementName is null && eventGuard is null && commandGuard is null && code.IndexOf(probe, StringComparison.Ordinal) >= 0)
         {
             WpfBindingMemberCompletion.CollectExpressionMembers(syntax, context);
             expression = "new global::System.Windows.Data.Binding()";
@@ -438,11 +446,14 @@ internal static class WpfExpressionBinding
         }
         if (recordProperty is not null && identifiers is not null && assignment.Condition is null)
         {
+            var callGuard = (eventGuard is not null || commandGuard is not null) &&
+                context.NativePathQuery?.RecordMissingNotification is not null;
+            var authoredSource = callGuard ? eventGuard ?? assignment : assignment;
             foreach (var (member, property) in BoundSourceProperties(identifiers, sourceExpression, resultSyntax, semanticModel, options))
             {
-                if (FindMemberInMarkup(assignment.Value, code, member, context, templateParent, declarativeTrigger,
-                        searchLaterOccurrences: true) is { } span)
-                    recordProperty(assignment, span, property);
+                if (FindMemberInMarkup(authoredSource.Value, code, member, context, templateParent, declarativeTrigger,
+                        searchLaterOccurrences: true, callGuard: callGuard) is { } span)
+                    recordProperty(authoredSource, span, property);
             }
         }
 
@@ -477,7 +488,10 @@ internal static class WpfExpressionBinding
             {
                 if (path.Root != "__context" || path.Properties.Count != 1)
                     return directCapture.UseWpf("WPF tracks nested properties. Direct expressions read properties on the current data context.");
-                if (!notifies && WpfCompiledBinding.HasNativeSignal(context.DataType, path.Properties[0], context.Compilation))
+                // A dependency property signals through WPF even when the model
+                // also implements INPC for its ordinary CLR properties.
+                if (WpfExpressionPaths.FindDependencyProperty(path.Properties[0]) is not null ||
+                    !notifies && WpfCompiledBinding.HasNativeSignal(context.DataType, path.Properties[0], context.Compilation))
                     return directCapture.UseWpf("WPF tracks a dependency property or a property-specific change event in this expression.");
                 if (WpfExpressionPaths.EmitCollectionCountBinding(path, context.DataType, null,
                         new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column),
@@ -494,14 +508,49 @@ internal static class WpfExpressionBinding
                 SupportsZeroBoxingInterpolatedStringCreate(context.Compilation),
                 parseOptions);
             var directExpression = (ExpressionSyntax)interpolationRewriter.Visit(coreExpression)!;
+            if (directCapture.ActiveBranches || directCapture.ProfileBranches)
+            {
+                var original = directExpression;
+                var branches = directCapture.ActiveBranches
+                    ? WpfDirectExpressionBranches.ExtractNested(coreExpression, semanticModel, ref directExpression, directCapture.ProfileBranches)
+                    : null;
+                branches ??= WpfDirectExpressionBranches.Extract(coreExpression, semanticModel, ref directExpression,
+                    directCapture.ProfileBranches);
+                if (branches is not null)
+                {
+                    // Observing a predicate must never change which notifications
+                    // are delivered. Only the separate active-branches opt-in filters.
+                    if (directCapture.ActiveBranches && branches.HasRoutes)
+                    {
+                        if (WpfNotificationAnalysis.NeedsAllInputs(context, observedPaths, branches))
+                            directCapture.PreservedBranches = branches;
+                        else directCapture.Branches = branches;
+                    }
+                    if (directCapture.Branches is null)
+                    {
+                        // Keep the profiler decision without emitting nested
+                        // state when pruning would lose a notification.
+                        if (!directCapture.ProfileBranches) directExpression = original;
+                        else if (!branches.Nested) directCapture.ProfilePredicate = branches.Predicate;
+                        else
+                        {
+                            directExpression = original;
+                            directCapture.ProfilePredicate = WpfDirectExpressionBranches.Extract(
+                                coreExpression, semanticModel, ref directExpression, profile: true)?.Predicate;
+                        }
+                    }
+                }
+            }
             directCapture.ExpressionCode = directExpression.ToString();
             directCapture.ResultType = resultType;
             directCapture.ObservedRootProperties = rootProps.ToImmutable();
+            if (context.Notifications is not null) directCapture.NotificationPaths = observedPaths;
             directCapture.UsesCulture = interpolationRewriter.UsesCulture;
             directCapture.FollowsLanguage = interpolationRewriter.FollowsLanguage;
             return true;
         }
 
+        context.Notifications?.ObserveExpression(eventGuard ?? assignment, context.DataType, observedPaths);
         var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
         if (classBackedNative &&
             options is { VisibilityWhenFalse: "Collapsed", ElementName: null, StringFormatExpression: null } &&
@@ -915,7 +964,7 @@ internal static class WpfExpressionBinding
     }
 
     private static TextSpan? FindMemberInMarkup(string value, string code, SyntaxToken member, BindingContext context,
-        bool templateParent, bool declarativeTrigger, bool searchLaterOccurrences = false)
+        bool templateParent, bool declarativeTrigger, bool searchLaterOccurrences = false, bool callGuard = false)
     {
         // Mark the same occurrence in the markup and parse it again to prove the exact
         // token position after quote removal, escape decoding and expression normalization.
@@ -930,6 +979,12 @@ internal static class WpfExpressionBinding
         for (; rawIndex >= 0; rawIndex = value.IndexOf(token, rawIndex + 1, StringComparison.Ordinal))
         {
             var marked = value.Insert(rawIndex + token.Length, marker);
+            if (callGuard)
+            {
+                if (WpfNativeEventCalls.TryReadOptions(marked, context, out _, out var guard) && guard == expected)
+                    return new TextSpan(rawIndex, token.Length);
+                continue;
+            }
             string markedCode;
             var markedOptions = templateParent ? WpfExpressionOptions.ParseTemplateParent(marked, context) :
                 WpfExpressionOptions.Parse(marked, context);

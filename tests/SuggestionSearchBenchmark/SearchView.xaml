@@ -1,0 +1,12 @@
+<UserControl x:Class="SuggestionSearchBenchmark.SearchView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+             xmlns:local="clr-namespace:SuggestionSearchBenchmark"
+             tx:Scope.DataType="local:Team">
+    <StackPanel>
+        <ui:AutoCompleteBox x:Name="Flat" ItemsSource="{tx:Bind People, Mode=OneTime}" DisplayMemberPath="Name"/>
+        <ui:AutoCompleteBox x:Name="Nested" ItemsSource="{tx:Bind People, Mode=OneTime}" DisplayMemberPath="Company.Name"/>
+    </StackPanel>
+</UserControl>

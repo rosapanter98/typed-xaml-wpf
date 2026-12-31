@@ -52,7 +52,7 @@ public sealed class NativePreparationTaskTests
             foreach (var page in pages) File.WriteAllText(page, Dictionary("SensitiveKey", "Azure"));
             Assert.Contains("View0.xaml, View1.xaml, View2.xaml +2 more", await Run());
             File.WriteAllBytes(dependency, [1, 2, 4]);
-            Assert.Contains("cache miss (shared inputs changed)", await Run());
+            Assert.Contains("cache miss (references changed)", await Run());
 
             async Task<string> Run()
             {
@@ -63,6 +63,87 @@ public sealed class NativePreparationTaskTests
                 foreach (var value in new[] { root, "PrivateFolder", "PrivateModel", "SensitiveKey", "Coral", "Azure" })
                     Assert.DoesNotContain(value, line, StringComparison.OrdinalIgnoreCase);
                 return line;
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task SourceChangesKeepWorkerEligibilityButNeverReuseBindingDecisions()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml source edits ");
+        try
+        {
+            var root = directory.FullName;
+            var intermediate = Path.Combine(root, "obj");
+            var pages = new[] { "First.xaml", "Second.xaml" }.Select(name => Path.Combine(root, name)).ToArray();
+            foreach (var path in pages) File.WriteAllText(path, Dictionary("Accent", "Red"));
+            var model = Path.Combine(root, "PrivateModel.cs");
+            File.WriteAllText(model, "class Model { public int Count => 1; }");
+            var project = WriteProject(root, intermediate,
+                Selected(pages[0], "First.xaml"), Selected(pages[1], "Second.xaml"),
+                new XElement("Compile", new XAttribute("Include", model)));
+            var definition = XDocument.Load(project);
+            var task = definition.Descendants("WxsgPrepareNativeXaml").Single();
+            task.SetAttributeValue("Sources", "@(Compile)");
+            definition.Save(project);
+
+            var baseline = await Build("no valid publication");
+            var timestamp = File.GetLastWriteTimeUtc(model);
+            File.WriteAllText(model, "class Model { public int Count => 2; }");
+            File.SetLastWriteTimeUtc(model, timestamp);
+            var body = await Build("C# sources changed");
+            Assert.NotEqual(baseline.Shared, body.Shared);
+            Assert.Equal(baseline.Worker, body.Worker);
+            File.WriteAllText(model, "class Model { public int Total => 2; }");
+            var rename = await Build("C# sources changed");
+            Assert.NotEqual(body.Shared, rename.Shared);
+            Assert.Equal(body.Worker, rename.Worker);
+
+            // A dual-role source can drive a generator independently of C# parsing.
+            task.SetAttributeValue("AdditionalFiles", model);
+            definition.Save(project);
+            var dual = await Build("generator inputs");
+            Assert.NotEqual(rename.Worker, dual.Worker);
+            File.WriteAllText(model, "class Model { public int Total => 3; }");
+            var changed = await Build("generator inputs changed");
+            Assert.NotEqual(dual.Worker, changed.Worker);
+            task.SetAttributeValue("DefineConstants", "PRIVATE_FEATURE");
+            definition.Save(project);
+            var settings = await Build("project settings changed");
+            Assert.NotEqual(changed.Worker, settings.Worker);
+            var added = Path.Combine(root, "Extra.cs");
+            File.WriteAllText(added, "class Extra { }");
+            definition.Descendants("Compile").Single().AddAfterSelf(new XElement("Compile", new XAttribute("Include", added)));
+            definition.Save(project);
+            var membership = await Build("C# file list");
+            Assert.NotEqual(settings.Worker, membership.Worker);
+            definition.Descendants("SelectedPage").First().SetElementValue("TypedXamlActiveBranches", "true");
+            definition.Save(project);
+            var branches = await Build("XAML context changed");
+            Assert.NotEqual(membership.Worker, branches.Worker);
+            definition.Descendants("SelectedPage").First().SetElementValue("TypedXamlActiveBranches", "off");
+            definition.Save(project);
+            var invalid = await BuildTaskTestHost.Run(project, "Prepare");
+            Assert.NotEqual(0, invalid.ExitCode);
+            Assert.Contains("TX0304", invalid.Text);
+            Assert.Contains("TypedXamlActiveBranches", invalid.Text);
+            Assert.Contains("First.xaml", invalid.Text);
+
+            async Task<(string Shared, string Worker)> Build(string reason)
+            {
+                var result = await BuildTaskTestHost.Run(project, "Prepare", "-p:TypedXamlBuildProfile=true");
+                Assert.True(result.ExitCode == 0, result.Text);
+                Assert.Contains("PreviousPageCount=0", result.Text);
+                var profile = Assert.Single(result.Text.Split('\n'), line => line.Contains("Typed XAML build |"));
+                Assert.Contains(reason, profile);
+                Assert.Contains("2 pages, 0 reused, 2 regenerated", profile);
+                Assert.DoesNotContain("PrivateModel", profile);
+                Assert.DoesNotContain("PRIVATE_FEATURE", profile);
+                var record = Directory.GetFiles(Path.Combine(intermediate, "wxsg", "native"), "publication_*.xml")
+                    .Order(StringComparer.Ordinal).Last();
+                var output = XDocument.Load(record).Root!;
+                return (output.Attribute("SharedInputs")!.Value, output.Attribute("WorkerInputs")!.Value);
             }
         }
         finally { directory.Delete(recursive: true); }
@@ -167,7 +248,7 @@ public sealed class NativePreparationTaskTests
 
             var baseline = await Prepare();
             File.WriteAllText(first, Dictionary("Loan", "Blue"));
-            Assert.Equal(baseline, await Prepare());
+            Assert.Equal(baseline, await Prepare(previousPages: 1));
 
             var timestamp = File.GetLastWriteTimeUtc(reference);
             File.WriteAllBytes(reference, [1, 2, 4]);
@@ -181,7 +262,7 @@ public sealed class NativePreparationTaskTests
             definition.Save(project);
             Assert.NotEqual(changedReference, await Prepare("ModelAlias"));
 
-            async Task<string> Prepare(string alias = "")
+            async Task<string> Prepare(string alias = "", int previousPages = 0)
             {
                 var build = await BuildTaskTestHost.Run(project, "Prepare");
                 Assert.True(build.ExitCode == 0, build.Text);
@@ -190,6 +271,7 @@ public sealed class NativePreparationTaskTests
                 var digest = (string)publication.Attribute("SharedInputs")!;
                 Assert.Equal(64, digest.Length);
                 Assert.Contains("RequestSharedInputs=" + digest, build.Text, StringComparison.Ordinal);
+                Assert.Contains("PreviousPageCount=" + previousPages, build.Text, StringComparison.Ordinal);
                 var retained = XDocument.Load((string)publication.Attribute("ContextManifestPath")!).Root!;
                 Assert.Null(retained.Attribute(XName.Get("SharedInputs", "urn:typed-xaml:native-input-snapshot")));
                 Assert.Equal(alias, retained.Element("References")!.Element("Item")!.Attribute("Aliases")?.Value ?? "");
@@ -218,7 +300,7 @@ public sealed class NativePreparationTaskTests
             var first = await Prepare(reused: false);
             Assert.Equal(first, await Prepare(reused: true));
 
-            // Force a second revision of the same logical page into the same bucket.
+            // Force the old one-digit folder collision for two revisions of a page.
             // Keep the input length unchanged even with different checkout line endings.
             var bucket = SHA256.HashData(File.ReadAllBytes(paths[^1]))[0] >> 4;
             var color = Enumerable.Range(0, 4096).Select(i => $"#{i:X3}").First(value =>
@@ -235,6 +317,16 @@ public sealed class NativePreparationTaskTests
             Assert.Equal(Dictionary("Accent", "Pink"), File.ReadAllText(edited[^1]));
             Assert.Equal(Dictionary("Accent", color), File.ReadAllText(repaired[^1]));
             Assert.Equal(repaired, await Prepare(reused: true));
+
+            // WPF embeds the prepared path in its debug directives. A fresh build
+            // of the same inputs must choose the same path as the incremental edit.
+            var clean = Path.Combine(root, "fresh");
+            var document = XDocument.Load(project);
+            document.Descendants("WxsgPrepareNativeXaml").Single().SetAttributeValue("IntermediateDirectory", clean);
+            document.Save(project);
+            records = Path.Combine(clean, "wxsg", "native");
+            var rebuilt = await Prepare(reused: false);
+            Assert.Equal(Path.GetRelativePath(intermediate, edited[^1]), Path.GetRelativePath(clean, rebuilt[^1]));
 
             async Task<string[]> Prepare(bool reused)
             {
@@ -318,7 +410,8 @@ public sealed class NativePreparationTaskTests
             var text = Path.Combine(root, "words.txt");
             File.WriteAllText(text, "words");
             var project = WriteProject(root, intermediate, Selected(first, "Loan.xaml"), Selected(second, "Return.xaml"),
-                new XElement("Words", new XAttribute("Include", text), new XElement("Path", "logical/words.txt")));
+                new XElement("Words", new XAttribute("Include", text), new XElement("Path", "logical/words.txt"),
+                    new XElement("NativeInputSHA256", "user value"), new XElement("Note", "Ångström & <東京>")));
             var definition = XDocument.Load(project);
             definition.Descendants("WxsgPrepareNativeXaml").Single().SetAttributeValue("AdditionalFiles", "@(Words)");
             definition.Root!.Add(
@@ -337,6 +430,14 @@ public sealed class NativePreparationTaskTests
             Assert.Equal(text, item.Attribute("Path")?.Value);
             var metadata = Assert.Single(item.Elements("Metadata"));
             Assert.Equal(("Path", "logical/words.txt"), (metadata.Attribute("Name")?.Value, metadata.Attribute("Value")?.Value));
+            var request = XDocument.Load(Path.Combine(root, "captured request.xml"));
+            var sent = Assert.Single(request.Root!.Element("AdditionalFiles")!.Elements("Item"));
+            var digest = sent.Attribute(XName.Get("NativeInputSHA256", "urn:typed-xaml:native-input-snapshot"));
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(text))), digest?.Value);
+            digest!.Remove();
+            Assert.Equal("user value", sent.Attribute("NativeInputSHA256")?.Value);
+            Assert.Equal("Ångström & <東京>", sent.Attribute("Note")?.Value);
+            Assert.True(XNode.DeepEquals(item, sent));
 
             var staging = Path.Combine(intermediate, "wxsg", "native-staging");
             var abandoned = Directory.CreateDirectory(Path.Combine(staging, Guid.NewGuid().ToString("N"), "candidate")).Parent!;
@@ -470,13 +571,17 @@ public sealed class NativePreparationTaskTests
             var request = XDocument.Load(args[0]).Root!;
             System.Console.WriteLine("RequestSharedInputs=" + request.Attribute(XName.Get("SharedInputs", "urn:typed-xaml:native-input-snapshot"))?.Value);
             var project = (string)request.Attribute("ProjectDirectory")!;
+            if (request.Element("AdditionalFiles")?.HasElements == true)
+                File.Copy(args[0], Path.Combine(project, "captured request.xml"), overwrite: true);
             var faultPath = Path.Combine(project, "candidate fault");
             var fault = File.Exists(faultPath) ? File.ReadAllText(faultPath) : "";
             var originals = request.Element("Pages")!.Elements("Item").ToArray();
             if (originals.Length < 2) return 5;
             var candidate = args[2];
             Directory.CreateDirectory(candidate);
-            var result = new XElement("NativeOutputs");
+            XNamespace snapshot = "urn:typed-xaml:native-input-snapshot";
+            System.Console.WriteLine("PreviousPageCount=" + originals.Count(page => page.Attribute(snapshot + "PreviousSupport") != null));
+            var result = new XElement("NativeOutputs", new XAttribute("BindingContext", new string('A', 64)));
             foreach (var original in originals.Take(fault == "omit" ? 1 : originals.Length))
             {
                 var input = (string)original.Attribute("Path")!;
@@ -485,6 +590,7 @@ public sealed class NativePreparationTaskTests
                 // page must stay in staging even though its new contents are valid.
                 if (fault != "missing" || original != originals[1]) File.Copy(input, path);
                 result.Add(new XElement("Page", new XAttribute("Path", path), new XAttribute("OriginalPath", input),
+                    new XAttribute("BindingSupport", "None"),
                     new XAttribute("InputHash", original.Attribute(XName.Get("NativeInputSHA256", "urn:typed-xaml:native-input-snapshot"))!.Value),
                     original.Attribute("TargetPath")!, original.Attribute("PhysicalTargetPath")!,
                     original.Attribute("SourceItemGroup")!, original.Attribute("NamespaceOnly")!));

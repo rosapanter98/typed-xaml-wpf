@@ -47,10 +47,15 @@
     <PropertyGroup>
       <_WxsgLeaseEnabled>false</_WxsgLeaseEnabled>
       <_WxsgLeaseEnabled Condition="'$(TypedXamlEnabled)' == 'true'">true</_WxsgLeaseEnabled>
+      <_WxsgReuseMarkup>false</_WxsgReuseMarkup>
+      <_WxsgReuseMarkup Condition="'$(TypedXamlReuseMarkup)' != 'false' and '$(MSBuildRuntimeType)' == 'Core' and
+                                   '$(TypedXamlMarkupReferenceAssembly)' != 'false' and '$(GenerateTemporaryTargetAssemblyDebuggingInformation)' != 'true' and
+                                   '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(BuildingInsideVisualStudio)' != 'true' and
+                                   '$(CI)' != 'true' and '$(ContinuousIntegrationBuild)' != 'true'">true</_WxsgReuseMarkup>
     </PropertyGroup>
     <TypedXaml.Wpf.Build.Tasks.WxsgAcquireIntermediateLease
         ProjectFile="$(MSBuildProjectFullPath)" IntermediateDirectory="$(IntermediateOutputPath)"
-        Enabled="$(_WxsgLeaseEnabled)" />
+        Enabled="$(_WxsgLeaseEnabled)" ReuseMarkup="$(_WxsgReuseMarkup)" />
   </Target>
 
   <UsingTask TaskName="TypedXaml.Wpf.Build.Tasks.WxsgPrepareNativeXaml" AssemblyFile="$(_WxsgPackagedTaskAssembly)"
@@ -162,7 +167,6 @@
         ParentProjectName="$(_TargetAssemblyProjectName)" AssemblyName="$(AssemblyName)">
       <Output TaskParameter="AdditionalFiles" ItemName="_WxsgNativeTemporaryAdditional" />
       <Output TaskParameter="DefineConstants" PropertyName="_WxsgNativeParentDefines" />
-      <Output TaskParameter="DirectBindings" PropertyName="_TypedXamlTemporaryDirectBindings" />
       <Output TaskParameter="LangVersion" PropertyName="_WxsgNativeParentLangVersion" />
     </TypedXaml.Wpf.Build.Tasks.WxsgRestoreNativeAdditionalFiles>
     <PropertyGroup>
@@ -172,9 +176,9 @@
       <_TypedXamlVerifyingParent>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_WxsgNativeParentDefines)', '(^|[;,\s])TYPEDXAML_WPF_VERIFY($|[;,\s])'))</_TypedXamlVerifyingParent>
       <StartupObject Condition="'$(_TypedXamlVerifyingParent)' == 'true' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe')">TypedXaml.Wpf.Diagnostics.BindingScenarioHost</StartupObject>
       <LangVersion Condition="'$(_WxsgNativeParentLangVersion)' != ''">$(_WxsgNativeParentLangVersion)</LangVersion>
-      <!-- The final Csc still checks and emits every implementation. If the host
-           locks DefineConstants the child simply compiles the full binder. -->
-      <DefineConstants Condition="'$(_TypedXamlTemporaryDirectBindings)' == 'true'">$(DefineConstants);__TYPEDXAML_WPF_MARKUP_PASS2</DefineConstants>
+      <!-- The final Csc always compiles the full implementation. Also keep it in
+           the child when inspecting temporary bodies or debugging that assembly. -->
+      <DefineConstants Condition="'$(TypedXamlMarkupReferenceAssembly)' != 'false' and '$(GenerateTemporaryTargetAssemblyDebuggingInformation)' != 'true'">$(DefineConstants);__TYPEDXAML_WPF_MARKUP_PASS2</DefineConstants>
     </PropertyGroup>
     <ItemGroup>
       <AdditionalFiles Remove="@(AdditionalFiles)" />
@@ -251,9 +255,19 @@
 
   <!-- A reserved define in the parent must never silently remove runtime bindings. -->
   <Target Name="_TypedXamlCheckMarkupSymbol" BeforeTargets="CoreCompile"
-          Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlEnabled)' == 'true' and '$(TypedXamlDirectBindings)' == 'true'">
+          Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlEnabled)' == 'true'">
     <Error Code="TX0304" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])__TYPEDXAML_WPF_MARKUP_PASS2($|[;,\s])'))"
            Text="Remove __TYPEDXAML_WPF_MARKUP_PASS2 from DefineConstants. Typed XAML reserves it for WPF temporary assemblies." />
+    <!-- Csc reads response-file defines separately. Let its own preprocessor
+         check the effective symbols in the final build, including nested files. -->
+    <ItemGroup Condition="'$(CompilerResponseFile)' != ''">
+      <_TypedXamlMarkupGuard Include="$(IntermediateOutputPath)$(MSBuildProjectName).TypedXaml.MarkupGuard.g.cs" />
+      <Compile Include="@(_TypedXamlMarkupGuard)" Visible="false" />
+      <FileWrites Include="@(_TypedXamlMarkupGuard)" />
+    </ItemGroup>
+    <WriteLinesToFile File="@(_TypedXamlMarkupGuard)" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Condition="'@(_TypedXamlMarkupGuard)' != ''"
+                      Lines="#if __TYPEDXAML_WPF_MARKUP_PASS2;#error TX0304 Remove __TYPEDXAML_WPF_MARKUP_PASS2 from compiler response files. Typed XAML reserves it for WPF temporary assemblies.;#endif" />
   </Target>
 
   <!-- Resolve compatibility names after all imports, including Directory.Build.targets,
@@ -402,8 +416,10 @@
       <_TypedXamlSupportsGrid38>true</_TypedXamlSupportsGrid38>
       <_TypedXamlSupportsEditor38>true</_TypedXamlSupportsEditor38>
       <_TypedXamlSupportsGrid39>true</_TypedXamlSupportsGrid39>
+      <_TypedXamlSupportsCoalesceWheel>true</_TypedXamlSupportsCoalesceWheel>
       <_TypedXamlSupportsEditor39>true</_TypedXamlSupportsEditor39>
       <_TypedXamlSupportsEditor310>true</_TypedXamlSupportsEditor310>
+      <_TypedXamlSupportsEditor311>true</_TypedXamlSupportsEditor311>
       <_TypedXamlSupportsColumnEditors>true</_TypedXamlSupportsColumnEditors>
       <_TypedXamlSupportsEditableColumns>true</_TypedXamlSupportsEditableColumns>
       <_TypedXamlSupportsButtonStyles>true</_TypedXamlSupportsButtonStyles>
@@ -415,9 +431,11 @@
       <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews;_TypedXamlSupportsCollections25;_TypedXamlSupportsGrid34;_TypedXamlSupportsGrid35;_TypedXamlSupportsEditor36;_TypedXamlSupportsColumnEditors;_TypedXamlSupportsEditableColumns;_TypedXamlSupportsButtonStyles" />
       <CompilerVisibleProperty Include="_TypedXamlSupportsGrid37;_TypedXamlSupportsEditor37" />
       <CompilerVisibleProperty Include="_TypedXamlSupportsGrid38;_TypedXamlSupportsEditor38" />
-      <CompilerVisibleProperty Include="_TypedXamlSupportsGrid39;_TypedXamlSupportsEditor39;_TypedXamlSupportsEditor310" />
+      <CompilerVisibleProperty Include="_TypedXamlSupportsCoalesceWheel" />
+      <CompilerVisibleProperty Include="_TypedXamlSupportsGrid39;_TypedXamlSupportsEditor39;_TypedXamlSupportsEditor310;_TypedXamlSupportsEditor311" />
       <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlAutomaticSelection" Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" />
+      <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlActiveBranches" Condition="'@(_WxsgNativeDesignTimeOriginal)' != '' and '$(TypedXamlHotReload)' != 'true'" />
       <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlMigrationContext" MetadataName="SourceItemGroup" Condition="'@(_TypedXamlMigrationContext)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlMigrationContext" MetadataName="TargetPath" Condition="'@(_TypedXamlMigrationContext)' != ''" />

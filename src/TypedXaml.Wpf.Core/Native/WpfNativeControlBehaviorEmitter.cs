@@ -12,7 +12,7 @@ internal enum WpfControlBehavior
     EmptyText = 65536, ShowBusy = 131072, StackBelow = 262144, Shortcut = 524288,
     MinColumnWidth = 1048576, ValidationSummary = 2097152, FocusFirstError = 4194304,
     CollectionQuery = 8388608, Loading = 16777216, LoadingText = 33554432, ImagePhase = 67108864,
-    ControlsFormFocus = 1 << 27, RememberLayout = 1 << 28, FormDirty = 1 << 29
+    ControlsFormFocus = 1 << 27, RememberLayout = 1 << 28, FormDirty = 1 << 29, CoalesceWheel = 1 << 30
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter
@@ -74,6 +74,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{((features & WpfControlBehavior.ScrollToSelection) != 0 ? EmitScrollToSelection(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.TreeSelection) != 0 ? EmitTreeSelection(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.AutoScroll) != 0 ? Property("AutoScroll", "ScrollViewer", "bool", "false", "OnAutoScrollChanged") + AutoScroll : "")}}
+            {{((features & WpfControlBehavior.CoalesceWheel) != 0 ? Property("CoalesceWheel", "DataGrid", "bool", "false", "OnCoalesceWheelChanged") + CoalesceWheel : "")}}
             {{((features & WpfControlBehavior.Searchable) != 0 ? Property("Searchable", "ComboBox", "bool", "false", "OnSearchableChanged") + Searchable : "")}}
             {{((features & WpfControlBehavior.Selectable) != 0 ? Property("Selectable", "TextBlock", "bool", "false", "OnSelectableChanged") + Selectable : "")}}
             {{((features & WpfControlBehavior.RememberPlacement) != 0 ? Property("RememberPlacement", "Window", "bool", "false", "OnRememberPlacementChanged") + RememberPlacement : "")}}

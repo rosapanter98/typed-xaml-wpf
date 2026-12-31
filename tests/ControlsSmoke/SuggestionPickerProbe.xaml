@@ -1,0 +1,15 @@
+<UserControl x:Class="ControlsSmoke.SuggestionPickerProbe" tx:Scope.DataType="Auto"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls">
+    <StackPanel x:Name="PickerPanel" Tag="{Bind #Local.Text}" ToolTip="{Binding Text, ElementName=Local}">
+        <ui:AutoCompleteBox x:Name="Local" ItemsSource="{Bind People}" DisplayMemberPath="Company.Name"
+                            SelectedItem="{Bind Chosen, Mode=TwoWay}"/>
+        <ui:AutoCompleteBox x:Name="Remote" DisplayMemberPath="Company.Name"
+                            SuggestAsync="{tx:Handler FindAsync}" Delay="0"/>
+        <ui:MultiSelectComboBox x:Name="LocalTeams" ItemsSource="{Bind People}" IsSearchable="True"
+                                DisplayMemberPath="Company.Name" SelectedItems="{Bind Teams}"/>
+        <ui:MultiSelectComboBox x:Name="Teams" SelectedItems="{Bind Teams}"
+                                DisplayMemberPath="Company.Name" Delay="0"
+                                SuggestAsync="{tx:Handler FindAsync}"/>
+    </StackPanel>
+</UserControl>

@@ -1,0 +1,9 @@
+<Project>
+  <!-- The host is owned by one watch command. Request a new BuildManager build
+       for each edit, so task objects with build lifetime and all leases expire. -->
+  <UsingTask TaskName="TypedXaml.Wpf.Tool.WatchSessionTask"
+             AssemblyFile="$(MSBuildThisFileDirectory)..\TypedXaml.Wpf.Tool.dll" />
+  <Target Name="Run">
+    <WatchSessionTask Project="$(TypedXamlWatchProject)" Session="$(TypedXamlWatchRoot)" />
+  </Target>
+</Project>

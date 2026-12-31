@@ -31,7 +31,8 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
     public bool HasPendingInput => pending || typedDate?.HasPendingInput == true;
     internal bool InvalidInput => invalidTime || typedDate?.InvalidInput == true;
     bool IPendingInputEditor.InvalidInput => InvalidInput;
-    string IPendingInputEditor.InvalidMessage => typedDate?.InvalidInput == true ? "a valid date" : "a time such as 14:30";
+    string IPendingInputEditor.InvalidMessage => typedDate?.InvalidInput == true
+        ? ControlText.Get(this, "ValidDate", "a valid date") : ControlText.Get(this, "ValidTime", "a time such as 14:30");
     public event EventHandler? PendingChanged;
 
     public void CommitInput() => Commit();

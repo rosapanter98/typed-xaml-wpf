@@ -27,13 +27,18 @@ internal static partial class Program
             var deltas = pairs.Select(p => p.Delta).OfType<Metrics>().Where(m => m.Evaluations.HasValue).ToArray();
             var delta = new Metrics(Sum(deltas.Select(m => m.Notifications)), Sum(deltas.Select(m => m.Evaluations)),
                 Sum(deltas.Select(m => m.Writes)), Sum(deltas.Select(m => m.Failures)), Sum(deltas.Select(m => m.Transitions)),
-                deltas.Length == 0 ? null : deltas.Sum(m => m.ElapsedMilliseconds));
+                deltas.Length == 0 ? null : deltas.Sum(m => m.ElapsedMilliseconds),
+                Sum(deltas.Select(m => m.BranchSignals)), Sum(deltas.Select(m => m.SkippedSignals)));
             int Count(string status) => pairs.Count(p => p.Status == status);
+            var version = before.SchemaVersion == 3 || after.SchemaVersion == 3 ? 3 : 2;
+            var measured = pairs.Count(p => p.Delta != null && p.Before?.Evaluations > 0 && p.After?.Evaluations > 0);
             var summary = new
             {
                 matched = Count("matched"), engineChanged = Count("engineChanged"), changed = Count("changed"),
                 added = Count("added"), removed = Count("removed"), ambiguous = Count("ambiguous"),
-                unverified = Count("unverified"), measuredPairs = deltas.Length, delta
+                unverified = Count("unverified"), comparablePairs = deltas.Length,
+                // In the v2 contract measuredPairs included zero-count direct sites.
+                measuredPairs = version == 2 ? deltas.Length : measured, delta
             };
             var first = before.Queue();
             var last = after.Queue();
@@ -46,7 +51,8 @@ internal static partial class Program
             {
                 return JsonSerializer.Serialize(new
                 {
-                    schemaVersion = 2, sort, partial = before.Truncated || after.Truncated || limited,
+                    schemaVersion = version,
+                    sort, partial = before.Truncated || after.Truncated || limited,
                     before = new { before.SchemaVersion, before.TimestampFrequency, before.Truncated, summary = baseline },
                     after = new { after.SchemaVersion, after.TimestampFrequency, after.Truncated, summary = current },
                     summary, dispatcher = new { before = first, after = last, delta = queueDelta },
@@ -59,7 +65,8 @@ internal static partial class Program
             }
 
             var text = new StringBuilder();
-            text.AppendLine($"After minus before. {summary.measuredPairs} measured pairs. Showing {selected.Length} of {pairs.Count} entries.");
+            text.AppendLine($"After minus before. {measured} of {summary.comparablePairs} comparable pairs ran in both captures. " +
+                $"Showing {selected.Length} of {pairs.Count} entries.");
             text.AppendLine($"Matched {summary.matched}, engine changed {summary.engineChanged}, changed {summary.changed}, " +
                 $"added {summary.added}, removed {summary.removed}, ambiguous {summary.ambiguous}, unverified {summary.unverified}.");
             if (before.SchemaVersion == 1 || after.SchemaVersion == 1)
@@ -80,7 +87,18 @@ internal static partial class Program
                     var engine = pair.Before != null && pair.After != null && pair.Before.Engine != pair.After.Engine
                         ? pair.Before.Engine + " -> " + pair.After.Engine : site.Engine;
                     var side = pair.Before == null ? " after" : pair.After == null ? " before" : "";
-                    text.AppendLine($"{Columns(pair.Delta)}  {former}{Location(site)} {site.Member} -> {site.Target} [{engine}, {pair.Status}{side}]");
+                    text.Append($"{Columns(pair.Delta)}  {former}{Location(site)} {site.Member} -> {site.Target} [{engine}, {pair.Status}{side}]");
+                    if (pair.Before?.BranchSignals != null)
+                    {
+                        text.Append(" before");
+                        AppendBranch(text, pair.Before, recommend: false);
+                    }
+                    if (pair.After?.BranchSignals != null)
+                    {
+                        text.Append(" after");
+                        AppendBranch(text, pair.After);
+                    }
+                    text.AppendLine();
                 }
             }
             return text.ToString().TrimEnd();
@@ -177,7 +195,9 @@ internal static partial class Program
                 var last = after.Measure(next);
                 result.Add(new(old.Engine == next.Engine ? "matched" : "engineChanged", old, next, new Metrics(
                     last.Notifications - first.Notifications, last.Evaluations - first.Evaluations, last.Writes - first.Writes,
-                    last.Failures - first.Failures, last.Transitions - first.Transitions, last.ElapsedMilliseconds - first.ElapsedMilliseconds)));
+                    last.Failures - first.Failures, last.Transitions - first.Transitions, last.ElapsedMilliseconds - first.ElapsedMilliseconds,
+                    last.BranchSignals - first.BranchSignals,
+                    old.ActiveBranches == next.ActiveBranches ? last.SkippedSignals - first.SkippedSignals : null)));
             }
         }
     }

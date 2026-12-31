@@ -334,7 +334,9 @@ internal static partial class Program
                 foreach (var setting in (metadata.Value.GetString() ?? "").Split(';'))
                 {
                     var name = setting.Split('=', 2)[0].Trim();
-                    if (propertyNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+                    // With no filter the caller needs the whole evaluated child
+                    // configuration to match, including application-specific flags.
+                    if (name.Length != 0 && (propertyNames.Length == 0 || propertyNames.Contains(name, StringComparer.OrdinalIgnoreCase)))
                         return true;
                 }
             }

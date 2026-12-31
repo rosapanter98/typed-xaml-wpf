@@ -130,7 +130,7 @@ internal static class WpfNativeGenericInference
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
         if (!string.IsNullOrWhiteSpace(node.DataType))
-            return context.WithDataType(TypeResolver.ResolveTypeToken(node.DataType!, context) as INamedTypeSymbol);
+            return context.WithDataType(WpfViewModelSource.ResolveDeclaredType(node, context));
         // DataContext itself binds to the parent, while ItemsSource binds to the new model.
         if (WpfNativeSnapshotScope.Infer(node, owner, context) is { } snapshot)
             return context.WithDataType(snapshot, snapshotSource: true);

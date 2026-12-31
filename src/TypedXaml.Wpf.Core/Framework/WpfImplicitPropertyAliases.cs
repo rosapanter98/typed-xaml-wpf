@@ -54,6 +54,7 @@ internal static class WpfImplicitPropertyAliases
         ["Selectable"] = "TextBlock.Selectable",
         ["RememberPlacement"] = "Window.RememberPlacement",
         ["RememberLayout"] = "DataGrid.RememberLayout",
+        ["CoalesceWheel"] = "DataGrid.CoalesceWheel",
         ["SearchMode"] = "DataGrid.SearchMode",
         ["FilterHeaders"] = "DataGrid.FilterHeaders",
         ["FilterHeaderDelay"] = "DataGrid.FilterHeaderDelay",

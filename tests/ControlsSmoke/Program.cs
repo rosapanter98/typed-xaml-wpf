@@ -53,6 +53,7 @@ internal static class Program
                 await PendingInputChecks.Run();
                 await EditorBehaviorChecks.Run();
                 await SearchChecks.Run();
+                await ControlTextChecks.Run();
                 await Navigation27Checks.Run();
                 await CommandPaletteChecks.Run();
                 await AuthoringChecks.Run();
@@ -171,7 +172,11 @@ internal static class Program
         input.Text = "Laser";
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         var suggestions = (Popup)Part(gallery.Search, "DropDown");
-        Require(suggestions.IsOpen && suggestions.Child is ListBox { Items.Count: 2 }, "Filtered suggestions");
+        var results = (ListBox)Part(gallery.Search, "Results");
+        Require(suggestions.IsOpen && results.IsVisible &&
+            (suggestions.Child == results || suggestions.Child.IsAncestorOf(results)) &&
+            results.Items.Cast<string>().SequenceEqual(["Laser level", "Laser measure"]),
+            "The open suggestions popup must show both matching items in source order");
         Render(suggestions.Child, "suggestions");
         rail.Focus();
         var states = VisualStateManager.GetVisualStateGroups((FrameworkElement)VisualTreeHelper.GetChild(gallery.Tags, 0))

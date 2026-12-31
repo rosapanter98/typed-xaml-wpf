@@ -13,11 +13,11 @@
                         <DockPanel>
                             <UniformGrid DockPanel.Dock="Right" Rows="2" Width="28" Margin="1">
                                 <RepeatButton x:Name="PART_Increase" Style="{DynamicResource {local:ThemeKey RepeatButton}}" Focusable="False" Padding="0"
-                                              ToolTip="Increase (Up)" AutomationProperties.Name="Increase">
+                                              ToolTip="{local:ControlString IncreaseTip}" AutomationProperties.Name="{local:ControlString Increase}">
                                     <Path Data="M0,4 L4,0 8,4" StrokeThickness="1.5" Stroke="{DynamicResource {local:ThemeKey Text}}"/>
                                 </RepeatButton>
                                 <RepeatButton x:Name="PART_Decrease" Style="{DynamicResource {local:ThemeKey RepeatButton}}" Focusable="False" Padding="0"
-                                              ToolTip="Decrease (Down)" AutomationProperties.Name="Decrease">
+                                              ToolTip="{local:ControlString DecreaseTip}" AutomationProperties.Name="{local:ControlString Decrease}">
                                     <Path Data="M0,0 L4,4 8,0" StrokeThickness="1.5" Stroke="{DynamicResource {local:ThemeKey Text}}"/>
                                 </RepeatButton>
                             </UniformGrid>

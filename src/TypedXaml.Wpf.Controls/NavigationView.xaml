@@ -2,6 +2,7 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:local="clr-namespace:TypedXaml.Wpf.Controls">
     <Style TargetType="{x:Type local:NavigationView}">
+        <Setter Property="PaneToggleText" Value="{local:ControlString NavigationPane}"/>
         <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
@@ -39,7 +40,7 @@
                                          Style="{DynamicResource {local:ThemeKey ListBox}}" ItemContainerStyle="{TemplateBinding RailItemStyle}"
                                          ItemsSource="{TemplateBinding ItemsSource}"
                                          SelectedItem="{Binding SelectedItem, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
-                                         IsSynchronizedWithCurrentItem="False" AutomationProperties.Name="Navigation"
+                                         IsSynchronizedWithCurrentItem="False" AutomationProperties.Name="{local:ControlString Navigation}"
                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>

@@ -39,7 +39,7 @@ public sealed partial class ColorPicker : Control, IPendingInputEditor
 
     bool IPendingInputEditor.HasPendingInput => pending;
     bool IPendingInputEditor.InvalidInput => invalid;
-    string IPendingInputEditor.InvalidMessage => "a color such as #2563EB";
+    string IPendingInputEditor.InvalidMessage => ControlText.Get(this, "ValidColor", "a color such as #2563EB");
     private event EventHandler? PendingChanged;
     event EventHandler? IPendingInputEditor.PendingChanged
     {

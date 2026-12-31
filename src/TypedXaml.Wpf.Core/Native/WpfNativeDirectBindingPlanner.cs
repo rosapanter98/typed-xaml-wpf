@@ -86,6 +86,10 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         internal bool PreservesInputs { get; init; }
         internal string? ProfileSite { get; set; }
         internal string? ProfilePredicate { get; init; }
+        // Only Branches authorizes dropping an update. A profiled view can
+        // also retain the same decision purely to count potential savings.
+        internal WpfDirectExpressionBranches? MeasuredBranches { get; init; }
+        internal WpfDirectExpressionBranches? Decision => Branches ?? MeasuredBranches;
     }
 
     internal sealed class TemplateGroup(XElement rootElement, INamedTypeSymbol rowType)
@@ -565,6 +569,7 @@ internal sealed partial class WpfNativeDirectBindingPlanner
             Branches: expression.Branches)
         {
             ProfilePredicate = expression.ProfilePredicate,
+            MeasuredBranches = expression.MeasuredBranches,
             IsConditionalGuard = conditionalGuard,
             PreservesInputs = expression.PreservedBranches is not null
         };
@@ -979,6 +984,13 @@ internal sealed partial class WpfNativeDirectBindingPlanner
         {
             if (updateTrigger is not (null or "PropertyChanged")) return false;
             updateTrigger = "PropertyChanged";
+        }
+        if (path.StartsWith("#", StringComparison.Ordinal))
+        {
+            if (namedSource is not null || context.NativePathQuery?.SupportsEditor311 == false ||
+                !WpfElementSource.TrySplitPath(path, out var source, out var memberPath)) return false;
+            namedSource = source;
+            path = memberPath;
         }
         return path.Length > 0 && path != ".";
     }

@@ -11,15 +11,20 @@ internal static partial class Program
 {
     private static async Task<int> WatchExpressionsAsync(string[] args, CancellationToken token)
     {
-        if (args is not (["watch", _] or ["watch", _, "--session", _]) || !OperatingSystem.IsWindows() ||
-            !args[1].EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) || !File.Exists(args[1]))
+        if (args is not (["watch", _] or ["watch", _, "--check"] or ["watch", _, "--session", _]) || !OperatingSystem.IsWindows())
         {
-            Console.Error.WriteLine("On Windows, run dotnet typed-xaml watch <app.csproj> [--session <new-absolute-directory>].");
+            Console.Error.WriteLine(ToolHelp.For(args));
+            return 2;
+        }
+        if (!args[1].EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) || !File.Exists(args[1]))
+        {
+            Console.Error.WriteLine("Pass the path to an existing WPF executable .csproj. Run dotnet typed-xaml watch --help for examples.");
             return 2;
         }
 
         var project = Path.GetFullPath(args[1]);
-        var temporary = args.Length == 2;
+        var checkOnly = args.Length == 3;
+        var temporary = args.Length < 4;
         var requested = temporary ? Path.GetTempPath() : args[3];
         if (!Path.IsPathFullyQualified(requested) || !temporary && Path.Exists(requested))
         {
@@ -58,6 +63,12 @@ internal static partial class Program
         Directory.CreateDirectory(Path.Combine(session, "managed"));
         using var lease = new FileStream(Path.Combine(session, "watching.lock"), FileMode.CreateNew, FileAccess.Write,
             FileShare.Read, 1, FileOptions.DeleteOnClose);
+        var watch = new ExpressionWatch(project, session, targets);
+        if (checkOnly)
+        {
+            await watch.CheckAsync(token);
+            return 0;
+        }
         using var stopped = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var stop = new FileSystemWatcher(session, "stop.txt");
         stop.Created += (_, _) => stopped.Cancel();
@@ -66,7 +77,7 @@ internal static partial class Program
         Console.WriteLine($"Expression watch session: {session}");
         try
         {
-            await new ExpressionWatch(project, session, targets).RunAsync(stopped.Token);
+            await watch.RunAsync(stopped.Token);
         }
         catch (OperationCanceledException) when (stopped.IsCancellationRequested && !token.IsCancellationRequested) { }
         return 0;
@@ -136,10 +147,34 @@ internal static partial class Program
         private readonly string liveSource = Path.Combine(session, "managed", "Expressions.cs");
         private readonly string ready = Path.Combine(session, "ready.txt");
 
+        public async Task CheckAsync(CancellationToken token)
+        {
+            var decisions = new List<string>();
+            var snapshot = await CaptureAsync(token, decisions: decisions);
+            if (!snapshot.IsCurrent())
+                throw new InvalidDataException("A project input changed during the check. Run watch --check again.");
+            foreach (var site in decisions) Console.WriteLine(site);
+            if (decisions.Count > 0)
+            {
+                var eligible = decisions.Count(s => s.Contains("): Eligible.", StringComparison.Ordinal));
+                Console.WriteLine($"Eligible expressions: {eligible}. Rebuild required: {decisions.Count - eligible}. The app was not started.");
+            }
+            else if (snapshot.Source.Contains("__TypedXamlEvaluate_", StringComparison.Ordinal))
+                Console.WriteLine("Eligible expressions found. Update TypedXaml.Wpf to 3.11 or newer for file and line details.");
+            else
+                Console.WriteLine("No eligible Debug expressions. See the expression Hot Reload guide.");
+        }
+
         public async Task RunAsync(CancellationToken token)
         {
             using var changes = new ExpressionChanges(root);
             var initial = await CaptureAsync(token);
+            var sdk = CreateSdkStart(project);
+            foreach (var option in new[] { "msbuild", Path.Combine(Path.GetDirectoryName(targets)!, "WatchSession.proj"),
+                "-nologo", "-verbosity:quiet", "-m:1", "-nr:false", "-t:Run" })
+                sdk.ArgumentList.Add(option);
+            Settings(sdk, live: false);
+            await using var builds = new WatchBuildSession(sdk);
             changes.IncludeLinkedInputs(initial.Authored.Keys);
             CheckStartup();
             var original = Publish(initial.Source);
@@ -155,7 +190,7 @@ internal static partial class Program
                 await ConfirmAsync(ready, original, original, running.Token);
                 CheckStartup();
                 Console.WriteLine("Watching expressions. Save a XAML file or press Ctrl+C to stop.");
-                await WatchAsync(changes, initial, original, running.Token);
+                await WatchAsync(changes, builds, initial, original, running.Token);
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && process.HasExited)
             {
@@ -181,7 +216,7 @@ internal static partial class Program
             }
         }
 
-        private async Task WatchAsync(ExpressionChanges changes, Snapshot initial, string original, CancellationToken token)
+        private async Task WatchAsync(ExpressionChanges changes, WatchBuildSession builds, Snapshot initial, string original, CancellationToken token)
         {
             var inputs = initial.Authored;
             var observed = new Dictionary<string, string?>(inputs, StringComparer.OrdinalIgnoreCase);
@@ -210,7 +245,12 @@ internal static partial class Program
                         Console.WriteLine("Rebuild required. A project or C# input changed. Restore it or start a fresh session.");
                         continue;
                     }
-                    candidate = await CaptureAsync(token);
+                    // Keep graph changes and referenced projects on the normal SDK
+                    // path. Only an edit to an already captured page can reuse restore.
+                    var pageOnly = touched.All(p => inputs.ContainsKey(p) && p.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase))
+                        && !inputs.Keys.Any(p => !string.Equals(p, project, StringComparison.OrdinalIgnoreCase) &&
+                            p.EndsWith("proj", StringComparison.OrdinalIgnoreCase));
+                    candidate = await CaptureAsync(token, pageOnly ? builds : null);
                     if (!candidate.IsCurrent() || changes.Pending)
                     {
                         // Retry once for late notifications of identical bytes.
@@ -271,25 +311,40 @@ internal static partial class Program
             start.Environment["TypedXamlWatchProject"] = project;
             start.Environment["TypedXamlWatchRoot"] = session;
             start.Environment["TypedXamlWatchAck"] = "true";
+            start.Environment["TypedXamlWatchCheck"] = "false";
             start.Environment["TypedXamlWatchLive"] = live ? "true" : "false";
             start.Environment["ArtifactsPath"] = Path.Combine(session, live ? "live" : "capture");
+            start.Environment["RestoreLockedMode"] = "true";
+            start.Environment["RestoreForceEvaluate"] = "false";
             start.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
             start.Environment["DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER"] = "1";
         }
 
-        private async Task<Snapshot> CaptureAsync(CancellationToken token)
+        private async Task<Snapshot> CaptureAsync(CancellationToken token, WatchBuildSession? builds = null,
+            List<string>? decisions = null)
         {
             var inputs = Path.Combine(session, "inputs.txt");
             var authored = Path.Combine(session, "authored.txt");
-            File.WriteAllText(inputs, "");
-            File.WriteAllText(authored, "");
-            var start = CreateBuildStart(project, capture,
-                ["-c", "Debug", "-clp:NoSummary", $"-p:CustomBeforeMicrosoftCommonTargets={targets}"]);
-            Settings(start, live: false);
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
-            await WaitForSdkAsync(process, token);
-            if (process.ExitCode != 0)
-                throw new InvalidDataException("The candidate did not compile. The running evaluator was left intact.");
+            void ResetCapture()
+            {
+                File.WriteAllText(inputs, "");
+                File.WriteAllText(authored, "");
+            }
+            if (builds != null) ResetCapture();
+            if (builds == null || !await builds.TryBuildAsync(token))
+            {
+                // A failed SDK child can leave a complete but unacknowledged
+                // contract behind. Never associate it with its replacement.
+                ResetCapture();
+                var start = CreateBuildStart(project, capture,
+                    ["-c", "Debug", "-clp:NoSummary", $"-p:CustomBeforeMicrosoftCommonTargets={targets}"]);
+                Settings(start, live: false);
+                if (decisions != null) start.Environment["TypedXamlWatchCheck"] = "true";
+                using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
+                await WaitForSdkAsync(process, token);
+                if (process.ExitCode != 0)
+                    throw new InvalidDataException("The candidate did not compile. The running evaluator was left intact.");
+            }
 
             var sources = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in File.ReadLines(authored))
@@ -310,6 +365,13 @@ internal static partial class Program
                 if (generated && path.EndsWith(".native-bindings.g.cs", StringComparison.Ordinal))
                 {
                     var text = NativeInputFile.ReadAllText(path);
+                    if (decisions != null)
+                    {
+                        const string prefix = "// Typed XAML watch: ";
+                        using var reader = new StringReader(text);
+                        while (reader.ReadLine() is { } line)
+                            if (line.StartsWith(prefix, StringComparison.Ordinal)) decisions.Add(line[prefix.Length..]);
+                    }
                     var match = ExpressionBlock().Match(text);
                     if (match.Success)
                     {
@@ -324,8 +386,9 @@ internal static partial class Program
                 contract.Add((generated ? Path.GetFileName(path) : Path.GetRelativePath(root, path)) + "/" + hash);
             }
             var source = methods.ToString();
-            if (!source.Contains("__TypedXamlEvaluate_", StringComparison.Ordinal) ||
-                !sources.ContainsKey(project))
+            if (!sources.ContainsKey(project) || contract.Count == 0)
+                throw new InvalidDataException("Rebuild required. The SDK did not capture the project inputs.");
+            if (decisions == null && !source.Contains("__TypedXamlEvaluate_", StringComparison.Ordinal))
                 throw new InvalidDataException("Rebuild required. No eligible Debug expressions. See the expression Hot Reload guide.");
             return new Snapshot(source, contract.ToArray(), sources);
         }

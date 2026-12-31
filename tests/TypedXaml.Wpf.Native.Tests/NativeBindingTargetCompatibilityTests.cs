@@ -28,6 +28,28 @@ public sealed class NativeBindingTargetCompatibilityTests
     }
 
     [Fact]
+    public void Root_inference_and_named_paths_preserve_the_registered_target_check()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <local:CustomerPicker Selected="{Bind Supplier}" />
+              <local:CustomerPicker Selected="{Bind #Host.Supplier}" />
+            </StackPanel>
+            """, dataType: null, declarations: """x:Name="Host" wx:Scope.DataType="Auto" """,
+            implicitExtensions: true, extraSource: Source + "\n" + """
+            public partial class View
+            {
+                public View(Loan loan) => DataContext = loan;
+                public Supplier Supplier => new();
+            }
+            """);
+        fixture.AssertFailure("TX0248");
+        Assert.Collection(fixture.Result.Diagnostics.Where(d => d.IsError).OrderBy(d => d.Line),
+            d => Assert.Contains("'Supplier'", d.Message, StringComparison.Ordinal),
+            d => Assert.Contains("'#Host.Supplier'", d.Message, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Explicit_one_way_and_two_way_use_the_registered_value_type_even_with_an_object_wrapper()
     {
         var fixture = Prepare("""

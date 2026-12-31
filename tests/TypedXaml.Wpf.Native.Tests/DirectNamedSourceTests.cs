@@ -7,13 +7,15 @@ namespace TypedXaml.Wpf.Native.Tests;
 
 public sealed partial class DirectBindingTests
 {
-    [Fact]
-    public void Named_text_survives_recycling_and_uses_the_current_registered_editor()
+    [Theory]
+    [InlineData("Text, ElementName=Editor", "Text.Length, ElementName=Editor")]
+    [InlineData("#Editor.Text", "#Editor.Text.Length")]
+    public void Named_text_survives_recycling_and_uses_the_current_registered_editor(string text, string lengthPath)
     {
-        var fixture = PrepareDirect("""
+        var fixture = PrepareDirect($$"""
             <StackPanel>
-                <TextBlock x:Name="Echo" Text="{Bind Text, ElementName=Editor}" />
-                <TextBlock x:Name="Length" Text="{Bind Text.Length, ElementName=Editor, Mode=OneWay}" />
+                <TextBlock x:Name="Echo" Text="{Bind {{text}}}" />
+                <TextBlock x:Name="Length" Text="{Bind {{lengthPath}}, Mode=OneWay}" />
                 <TextBox x:Name="Editor" Text="initial" />
             </StackPanel>
             """);

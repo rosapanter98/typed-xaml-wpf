@@ -1,6 +1,9 @@
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 internal static class Program
@@ -23,6 +26,11 @@ internal static class Program
         var window = (Window)Activator.CreateInstance(windowType)!;
         try
         {
+            if (args is [_, "checkout"])
+            {
+                VerifyCheckout(window);
+                return;
+            }
             var model = window.DataContext;
             var toolkit = project == "CheckoutDemo";
             var name = model.GetType().GetProperty(toolkit ? "EditorTitle" : "Name")!;
@@ -49,12 +57,12 @@ internal static class Program
             if (toolkit)
             {
                 var button = (Button)panel.Children[2];
-                if (button.Command?.CanExecute(null) != true)
+                if (!button.IsEnabled || button.Command?.CanExecute(null) != true)
                     throw new InvalidOperationException("The generated Clear command was unavailable.");
                 button.Command.Execute(null);
                 Pump();
-                if (label.Text != "No items")
-                    throw new InvalidOperationException("Clear must update the conditional label.");
+                if (label.Text != "No items" || button.IsEnabled || button.Command.CanExecute(null))
+                    throw new InvalidOperationException("Clear must update the conditional label and disable itself.");
             }
             Console.WriteLine("Detached typed edit, writeback, and conditional label passed.");
         }
@@ -62,6 +70,66 @@ internal static class Program
         {
             window.Close();
             application.Shutdown();
+        }
+    }
+
+    private static void VerifyCheckout(Window window)
+    {
+        var search = (TextBox)window.FindName("SearchBox");
+        var escape = window.InputBindings.OfType<KeyBinding>().Single(k => k.Key == Key.Escape);
+        var root = (FrameworkElement)window.Content;
+        window.Content = null;
+        root.DataContext = window.DataContext;
+        using var host = new HwndSource(new HwndSourceParameters("Checkout example")
+        {
+            WindowStyle = 0, Width = 520, Height = 340
+        }) { RootVisual = root };
+
+        var clear = Descendants(root).OfType<Button>().Single(b => Equals(b.Content, "Clear"));
+        void Check(string text, bool canClear)
+        {
+            Pump();
+            if (!Descendants(root).OfType<TextBlock>().Any(t => t.Text == text) ||
+                clear.IsEnabled != canClear || escape.Command?.CanExecute(null) != canClear)
+                throw new InvalidOperationException($"Expected '{text}' with Clear enabled={canClear}.");
+        }
+
+        Check("Showing 3 of 3 loans", false);
+        search.SetCurrentValue(TextBox.TextProperty, "Ada");
+        // Let the documented debounce deliver the edit. A forced UpdateSource would mask a broken trigger.
+        var frame = new DispatcherFrame();
+        var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        timeout.Tick += (_, _) => frame.Continue = false;
+        void StopWaiting(object sender, DependencyPropertyChangedEventArgs e) => frame.Continue = false;
+        clear.IsEnabledChanged += StopWaiting;
+        timeout.Start();
+        try
+        {
+            if (!clear.IsEnabled) Dispatcher.PushFrame(frame);
+        }
+        finally
+        {
+            timeout.Stop();
+            clear.IsEnabledChanged -= StopWaiting;
+        }
+        Check("Showing 1 of 3 loans", true);
+        var action = Descendants(root).OfType<Button>().Single(b => Equals(b.Content, "Return"));
+        if (!action.IsEnabled || action.Command?.CanExecute(action.CommandParameter) != true)
+            throw new InvalidOperationException("The matching loan cannot be returned.");
+        action.Command.Execute(action.CommandParameter);
+        Check("Showing 0 of 2 loans", true);
+        escape.Command.Execute(null);
+        Check("Showing 2 of 2 loans", false);
+        Console.WriteLine("Checkout search, return and Escape passed.");
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var descendant in Descendants(child)) yield return descendant;
         }
     }
 

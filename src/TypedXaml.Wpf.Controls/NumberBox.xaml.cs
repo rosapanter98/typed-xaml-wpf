@@ -62,7 +62,8 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
     internal void DiscardInput() => ShowValue();
     bool IPendingInputEditor.HasPendingInput => HasPendingInput;
     bool IPendingInputEditor.InvalidInput => InvalidInput;
-    string IPendingInputEditor.InvalidMessage => IsInteger ? "a whole number" : "a number";
+    string IPendingInputEditor.InvalidMessage => IsInteger
+        ? ControlText.Get(this, "WholeNumber", "a whole number") : ControlText.Get(this, "Number", "a number");
     event EventHandler? IPendingInputEditor.PendingChanged { add => PendingChanged += value; remove => PendingChanged -= value; }
     void IPendingInputEditor.CommitInput() => CommitInput();
     void IPendingInputEditor.DiscardInput() => DiscardInput();

@@ -36,12 +36,15 @@ internal sealed class WpfNativePathQuery
     internal bool SupportsEditor38 { get; init; } = true;
     internal bool SupportsEditor39 { get; init; } = true;
     internal bool SupportsEditor310 { get; init; } = true;
+    internal bool SupportsEditor311 { get; init; } = true;
     internal string? ProbeMember { get; init; }
     internal string Prefix { get; init; } = "";
     internal ImmutableSortedSet<string>.Builder? Members { get; init; }
     internal Action<XamlPropertyAssignment, int, int, IPropertySymbol>? RecordPathProperty { get; init; }
+    internal Action<XamlPropertyAssignment, XamlNameDeclaration>? RecordNamedElement { get; init; }
     internal Action<XamlPropertyAssignment, IPropertySymbol>? RecordImageProperty { get; init; }
     internal Action<XamlPropertyAssignment, TextSpan, IPropertySymbol>? RecordExpressionProperty { get; init; }
+    internal Action<XamlPropertyAssignment, TextSpan, IPropertySymbol>? RecordLiteralProperty { get; init; }
     internal Action<XamlPropertyAssignment, string, IMethodSymbol>? RecordHandler { get; init; }
     internal Action<XamlPropertyAssignment, string, INamedTypeSymbol, IPropertySymbol>? RecordLocalization { get; init; }
     internal Action<int, int, INamedTypeSymbol, ImmutableArray<IFieldSymbol>>? RecordMissingCases { get; init; }

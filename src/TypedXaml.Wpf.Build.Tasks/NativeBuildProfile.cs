@@ -21,15 +21,16 @@ internal sealed class NativeBuildProfile
 
     internal void InputsReady() => inputs = elapsed.ElapsedMilliseconds;
 
-    internal void Checked(bool skipped, bool repair, NativePublication? previous, string sharedInputs)
+    internal void Checked(bool skipped, bool repair, NativePublication? previous, NativeInputSignatures? signatures)
     {
         cache = elapsed.ElapsedMilliseconds - inputs;
         hit = skipped;
         if (hit) return;
         if (repair) reason = "repair requested";
         else if (previous is null) reason = "no valid publication";
-        else if (sharedInputs.Length == 0 || previous.Document.DocumentElement!.GetAttribute("SharedInputs") != sharedInputs)
-            reason = "shared inputs changed";
+        else if (signatures is null) reason = "shared inputs changed";
+        else if (previous.Document.DocumentElement!.GetAttribute("SharedInputs") != signatures.SharedInputs)
+            reason = signatures.DescribeChanges(previous.Document.DocumentElement);
         else
         {
             reason = "XAML changed";

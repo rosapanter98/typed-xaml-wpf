@@ -96,7 +96,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             or "TextBlock.Selectable" or "ComboBox.Searchable" or "Window.RememberPlacement"
             or "TextBox.Submit" or "ListBox.SelectedItems" or "DataGrid.SelectedItems"
             or "TextBox.ClearButton" or "TextBlock.AutoToolTip" or "ListBox.ScrollToSelection"
-            or "ListBox.DoubleClick" or "DataGrid.RowDoubleClick" or "DataGrid.RememberLayout" or "DataGrid.ShowValidation";
+            or "ListBox.DoubleClick" or "DataGrid.RowDoubleClick" or "DataGrid.RememberLayout" or "DataGrid.ShowValidation"
+            or "DataGrid.CoalesceWheel";
 
     internal void RewriteControlBehavior(XamlObjectNode node, XamlPropertyAssignment assignment, INamedTypeSymbol? host,
         BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool commandScope,
@@ -121,7 +122,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             "TreeView.SelectedItem" => "TreeView",
             "ScrollViewer.AutoScroll" => "ScrollViewer",
             "ListBox.SelectedItems" or "ListBox.ScrollToSelection" or "ListBox.DoubleClick" => "ListBox",
-            "DataGrid.SelectedItems" or "DataGrid.RowDoubleClick" or "DataGrid.RememberLayout" or "DataGrid.ShowValidation" => "DataGrid",
+            "DataGrid.SelectedItems" or "DataGrid.RowDoubleClick" or "DataGrid.RememberLayout" or "DataGrid.ShowValidation"
+                or "DataGrid.CoalesceWheel" => "DataGrid",
             "TextBlock.AutoToolTip" or "TextBlock.Selectable" => "TextBlock",
             "ComboBox.Searchable" or "ComboBox.Label" or "ComboBox.Required" or "ComboBox.ShowValidation" => "ComboBox",
             "DatePicker.Label" or "DatePicker.Required" or "DatePicker.ShowValidation" => "DatePicker",
@@ -299,6 +301,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             case "Button.ShowBusy":
             case "TextBox.ClearButton":
             case "ScrollViewer.AutoScroll":
+            case "DataGrid.CoalesceWheel":
             case "ComboBox.Searchable":
             case "TextBlock.Selectable":
             case "Window.RememberPlacement":
@@ -315,6 +318,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     "Button.ShowBusy" => WpfControlBehavior.ShowBusy,
                     "TextBox.ClearButton" => WpfControlBehavior.ClearButton,
                     "ScrollViewer.AutoScroll" => WpfControlBehavior.AutoScroll,
+                    "DataGrid.CoalesceWheel" => WpfControlBehavior.CoalesceWheel,
                     "ComboBox.Searchable" => WpfControlBehavior.Searchable,
                     "TextBlock.Selectable" => WpfControlBehavior.Selectable,
                     "Window.RememberPlacement" => WpfControlBehavior.RememberPlacement,

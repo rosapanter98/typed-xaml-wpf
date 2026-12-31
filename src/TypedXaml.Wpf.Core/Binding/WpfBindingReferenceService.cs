@@ -18,10 +18,13 @@ namespace TypedXaml.Wpf.Core.Binding;
 public sealed record WpfBindingPropertyReference(TextSpan Span, IPropertySymbol Property)
 {
     internal bool IsEscaped { get; init; }
+    internal bool IsLiteral { get; init; }
 }
 
 // Handler methods participate in navigation and Quick Info, never property rename edits.
 internal readonly record struct WpfFormHandlerReference(TextSpan ValueSpan, TextSpan MethodSpan, IMethodSymbol Method);
+
+internal readonly record struct WpfNamedElementReference(TextSpan Usage, TextSpan Declaration, string Name);
 
 // Keep the authored generic control separate from the generated subclass used by BAML.
 internal readonly record struct WpfGenericTypeReference(TextSpan Directive, TextSpan Argument,
@@ -59,7 +62,8 @@ public static class WpfBindingReferenceService
         bool supportsEditor36 = true, bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsEditor38 = true,
         bool supportsGrid39 = true, bool supportsEditor39 = true, ImmutableArray<WpfFormHandlerReference>.Builder? handlers = null,
         ImmutableArray<WpfNotificationCorrection>.Builder? notifications = null, bool supportsEditor310 = true,
-        ImmutableArray<WpfGenericTypeReference>.Builder? genericTypes = null)
+        ImmutableArray<WpfGenericTypeReference>.Builder? genericTypes = null, bool supportsEditor311 = true,
+        ImmutableArray<WpfNamedElementReference>.Builder? namedElements = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -83,11 +87,19 @@ public static class WpfBindingReferenceService
             SupportsGrid39 = supportsGrid39,
             SupportsEditor39 = supportsEditor39,
             SupportsEditor310 = supportsEditor310,
+            SupportsEditor311 = supportsEditor311,
             DirectTwoWayBindings = directTwoWayBindings,
             RecordPathProperty = RecordPath,
+            RecordNamedElement = !supportsEditor311 || namedElements is null ? null : (assignment, name) =>
+            {
+                if (authored.FindElementNameSpan(assignment, name.Name) is { } usage &&
+                    authored.FindAttributeValueSpan(name.Line, name.Column) is { } declaration)
+                    namedElements.Add(new WpfNamedElementReference(usage, declaration, name.Name));
+            },
             // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.
             RecordImageProperty = includeDeferredImages ? RecordImage : null,
             RecordExpressionProperty = directOnly ? null : RecordExpression,
+            RecordLiteralProperty = directOnly ? null : RecordLiteral,
             RecordLocalization = supportsEditor36 && localizations is not null ? RecordLocalization : null,
             RecordHandler = supportsEditor39 && handlers is not null ? RecordHandler : null,
             RecordGenericType = !supportsEditor310 || genericTypes is null ? null : (line, column, control) =>
@@ -140,7 +152,13 @@ public static class WpfBindingReferenceService
                 Record(span, property, assignment.Value[decodedSpan.Start] == '@');
         }
 
-        void Record(TextSpan span, IPropertySymbol property, bool escaped)
+        void RecordLiteral(XamlPropertyAssignment assignment, TextSpan decodedSpan, IPropertySymbol property)
+        {
+            if (authored.FindAttributeValueSpan(assignment, decodedSpan) is { } span)
+                Record(span, property, escaped: false, literal: true);
+        }
+
+        void Record(TextSpan span, IPropertySymbol property, bool escaped, bool literal = false)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // Linked files can share syntax trees across assemblies. An external property
@@ -152,7 +170,7 @@ public static class WpfBindingReferenceService
                     property.DeclaringSyntaxReferences.Length == 1 &&
                     compilation.SourceModule.ReferencedAssemblySymbols.Any(assembly =>
                         SymbolEqualityComparer.Default.Equals(assembly, property.ContainingAssembly)))
-                    references.Add(new WpfBindingPropertyReference(span, property) { IsEscaped = escaped });
+                    references.Add(new WpfBindingPropertyReference(span, property) { IsEscaped = escaped, IsLiteral = literal });
                 return;
             }
 
@@ -166,7 +184,7 @@ public static class WpfBindingReferenceService
             if (!models.TryGetValue(declaration.SyntaxTree, out var model))
                 models.Add(declaration.SyntaxTree, model = compilation.GetSemanticModel(declaration.SyntaxTree));
             if (model.GetDeclaredSymbol(declaration, cancellationToken) is { } sourceProperty)
-                references.Add(new WpfBindingPropertyReference(span, sourceProperty) { IsEscaped = escaped });
+                references.Add(new WpfBindingPropertyReference(span, sourceProperty) { IsEscaped = escaped, IsLiteral = literal });
         }
     }
 }

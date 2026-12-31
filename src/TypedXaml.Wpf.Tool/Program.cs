@@ -9,37 +9,19 @@ internal static partial class Program
 {
     private enum ScanMode { Bindings, Resources, CompactPreview, DisableProperties, DisableExtensions }
 
-    private const string Usage = """
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources|--compact-preview] [--summary|--broken-only] [--fail-on-broken] [--json]
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> (--write-baseline <new-file> | --baseline <file> [--fail-on-new-broken]) [--summary|--broken-only] [--json] [--scratch <directory>]
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf --verify [--scratch <directory>] [--json]
-          --verify builds trusted projects to check direct trigger coverage.
-        dotnet typed-xaml watch <app.csproj> [--session <new-absolute-directory>]
-          Build and run a trusted .NET 10 WPF app and reload eligible saved expressions.
-        dotnet typed-xaml verify <app.csproj> --scenario <Namespace.Type.Method> [--framework <tfm>] [--scratch <directory>] [--json]
-          Build a trusted .NET 8+ WPF app twice and compare a scenario with direct bindings off and on.
-        dotnet typed-xaml explain <capture.json> [--json]
-          Explain the captured state of one WPF control property without loading the app.
-        dotnet typed-xaml profile <bindings.json> [--compare <before.json>] [--sort time|notifications|evaluations|writes|failures|transitions|source] [--top <count>] [--json]
-        dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
-        dotnet typed-xaml opt-out <project.csproj> [--properties|--extensions] [--scratch <directory>] [--apply]
-        dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]
-        dotnet typed-xaml fix <project.csproj> [--json] [--apply] [--scratch <directory>]
-        dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--file <view.xaml>]... [--scratch <directory>] [--apply]
-        dotnet typed-xaml doctor <project.csproj|solution.sln|solution.slnx> [--json]
-        dotnet typed-xaml ai-rules [--stdout | --format stdout | [--format agents|copilot|cursor|llms] [--output <new-file>]]
-          Defaults to stdout. File output never overwrites existing instructions.
-        dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
-        """;
-
     private enum ReportOutput { Full, Summary, BrokenOnly }
 
     private static async Task<int> Main(string[] args)
     {
-        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor" or "ai-rules" or "profile" or "watch" or "verify" or "explain", "--help" or "-h"])
+        if (args is [] or ["--help" or "-h"])
         {
-            Console.WriteLine(Usage);
+            Console.WriteLine(ToolHelp.Overview);
+            return 0;
+        }
+        // Resolve help before interpreting any argument as a file to create or a project to build.
+        if (args.Any(arg => arg is "--help" or "-h") && ToolHelp.For(args) is { } help)
+        {
+            Console.WriteLine(help);
             return 0;
         }
         if (args[0] == "ai-rules")
@@ -68,7 +50,9 @@ internal static partial class Program
 
             if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles, out var reportOutput, out var failOnBroken, out var baseline))
             {
-                Console.Error.WriteLine(Usage);
+                if (args[0] == "analyze" && args.Contains("--json") && args.Any(arg => arg is "--resources" or "--compact-preview"))
+                    Console.Error.WriteLine("Resource and compact preview reports are text only. Remove --json.");
+                Console.Error.WriteLine(ToolHelp.For(args) ?? ToolHelp.Overview);
                 return 2;
             }
 

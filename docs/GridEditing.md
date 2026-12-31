@@ -24,6 +24,30 @@ shorthand disabled use `tx:Column`, `{tx:Bind ...}`, `tx:Items.Virtualize`,
 `tx:Items.Search`, `tx:DataGrid.ShowValidation` and `tx:DataGrid.RememberLayout`.
 The column options keep their plain names.
 
+## Combine rapid wheel input
+
+Add `CoalesceWheel="True"` to an existing virtualized WPF grid in a class-backed
+view. With shorthand disabled use `tx:DataGrid.CoalesceWheel="True"`.
+
+~~~xml
+<DataGrid ItemsSource="{Bind Loans}" Virtualize="True" CoalesceWheel="True">
+    <Column Bind="Equipment" />
+    <Column Bind="Quantity" Editable="True" />
+</DataGrid>
+~~~
+
+The first complete row movement runs immediately. During a burst the generated
+handler accumulates the wheel distance and requests a new position roughly every
+16 ms. Partial notches add up using the Windows wheel setting. This can change
+how far a high-resolution wheel moves the grid. Clicking or pressing a key
+cancels any remaining delayed movement so it cannot move the target afterwards.
+
+The option is off by default. It handles unmodified wheel input over the stock
+virtualized row presenter in item scrolling mode. Nested scroll viewers, grouped
+grids, custom row panels and pixel scrolling keep their WPF handling. Existing
+columns, templates, selection and editors stay in place. Leave this off if the
+grid already handles wheel gestures or needs every intermediate scroll event.
+
 ## Choose an editor
 
 Generated single-line text and dropdown labels are vertically centered

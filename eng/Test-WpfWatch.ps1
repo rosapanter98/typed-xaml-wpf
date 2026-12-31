@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^10\.\d+\.\d+$')][string]$ConsumerSdk,
     [Parameter(Mandatory)][string]$LibraryPackage,
     [Parameter(Mandatory)][string]$ToolPackage,
-    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')][string]$PackageVersion
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')][string]$PackageVersion,
+    [ValidateRange(0, 20)][int]$MeasureSaves = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +26,7 @@ $managed = Join-Path $session 'managed/Expressions.cs'
 $xaml = Join-Path $source 'ProbeView.xaml'
 $model = Join-Path $source 'Program.cs'
 $original = [IO.File]::ReadAllText("$fixture/ProbeView.xaml")
+$checkWarm = [version]($PackageVersion.Split('-')[0]) -ge [version]'3.11.0'
 $libraryHash = (Get-FileHash -LiteralPath $LibraryPackage).Hash
 $toolHash = (Get-FileHash -LiteralPath $ToolPackage).Hash
 New-Item -ItemType Directory -Path $source,"$source/obj","$run/tmp","$run/home","$run/feed","$run/tools" | Out-Null
@@ -38,10 +40,18 @@ $feed = [Security.SecurityElement]::Escape("$run/feed")
 "<configuration><packageSources><clear/><add key='local' value='$feed'/></packageSources></configuration>" |
     Set-Content "$run/Tool.NuGet.Config"
 
+[IO.File]::WriteAllText("$run/external.txt", 'initial')
 # Arm only for the last save. Cancellation must also stop the in-flight
 # candidate build, including its child process, without touching the live file.
 @'
 <Project>
+  <ItemGroup>
+    <AdditionalFiles Include="$(TYPED_XAML_EXPRESSION_PROBE)/external.txt" />
+  </ItemGroup>
+  <Target Name="RecordCandidateCompile" BeforeTargets="CoreCompile"
+          Condition="'$(TypedXamlWatchLive)' != 'true' and Exists('$(TYPED_XAML_EXPRESSION_PROBE)/warm')">
+    <WriteLinesToFile File="$(TYPED_XAML_EXPRESSION_PROBE)/rebuilt" Lines="unexpected" />
+  </Target>
   <Target Name="HoldCandidate" BeforeTargets="PrepareForBuild"
           Condition="'$(TypedXamlWatchLive)' != 'true' and Exists('$(TYPED_XAML_EXPRESSION_PROBE)/hold')">
     <Exec Command="pwsh -NoProfile -NonInteractive -Command &quot;[IO.File]::WriteAllText([IO.Path]::Combine($env:TYPED_XAML_EXPRESSION_PROBE, 'held.pid'), $PID.ToString()); Start-Sleep -Seconds 90&quot;" />
@@ -63,6 +73,7 @@ $settings = @{
 $previous = @{}
 $watcher = $null
 $children = @{}
+$pollMilliseconds = 150
 
 function Wait-Watch([string]$Description, [scriptblock]$Check, [int]$Seconds = 90) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
@@ -70,7 +81,7 @@ function Wait-Watch([string]$Description, [scriptblock]$Check, [int]$Seconds = 9
         $result = & $Check
         if ($result) { return $result }
         if ($watcher.HasExited) { break }
-        Start-Sleep -Milliseconds 150
+        Start-Sleep -Milliseconds $pollMilliseconds
     } while ([DateTime]::UtcNow -lt $deadline)
     foreach ($file in $log, $errors, $states) {
         if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file -Tail 15 | Write-Host }
@@ -147,6 +158,22 @@ try {
         throw 'The installed tool is not the supplied package.'
     }
 
+    if ($checkWarm) {
+        $checkOnly = $original.Replace('</StackPanel>', '<Button Content="{= Quantity * Price}" /></StackPanel>')
+        try {
+            [IO.File]::WriteAllText($xaml, $checkOnly)
+            & dotnet typed-xaml watch Loans.csproj --check *> "$run/check.log"
+            $report = Get-Content -LiteralPath "$run/check.log" -Raw
+            if ($LASTEXITCODE -or (Test-Path -LiteralPath $states) -or
+                $report -notmatch 'ProbeView.xaml\(8,\d+\): Eligible\.' -or
+                $report -notmatch 'ProbeView.xaml\(9,\d+\): Eligible\.' -or
+                $report -notmatch 'ProbeView.xaml\(11,\d+\): Rebuild required\. Only TextBlock.Text' -or
+                $report -notmatch 'Eligible expressions: 2. Rebuild required: 1.' -or $report.Contains('Quantity * Price')) {
+                throw "Expression eligibility or startup check failed. See $run/check.log."
+            }
+        } finally { [IO.File]::WriteAllText($xaml, $original) }
+    }
+
     # This fixture never shows a window. Its dependency property observer also
     # checks the original view, model, binding instances and keyboard focus.
     $watcher = Start-Process -FilePath dotnet -WindowStyle Hidden -PassThru -WorkingDirectory $source -ArgumentList @(
@@ -180,6 +207,41 @@ try {
     $first = Wait-Revision 'applied.txt' $applied 0
     $updated = Wait-Value 'Loan 0?' 10 0
 
+    if ($checkWarm) {
+        # Alter a generator input outside the watcher tree. The next page
+        # capture must spot the new bytes even though the project is unchanged.
+        [IO.File]::WriteAllText("$run/warm", '')
+        [IO.File]::WriteAllText("$run/external.txt", 'changed')
+        $count = Get-StatusCount 'Rebuild required.'
+        Save-View $edit.Replace('"?"', '"x"')
+        $null = Wait-Watch 'a changed generator input' { (Get-StatusCount 'Rebuild required.') -gt $count }
+        if ([IO.File]::ReadAllText("$session/applied.txt") -cne $first) { throw 'A changed generator input reached the app.' }
+        [IO.File]::WriteAllText("$run/external.txt", 'initial')
+    }
+    # Exclude startup and the first accepted edit. Use a different literal
+    # for every save and wait for the running view to show that exact value.
+    if ($MeasureSaves) {
+        $pollMilliseconds = 15
+        $timings = for ($i = 0; $i -lt $MeasureSaves; $i++) {
+            $letter = [char]([int][char]'c' + $i)
+            $candidate = $edit.Replace('"?"', ('"' + $letter + '"'))
+            $count = Get-StatusCount $applied
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            Save-View $candidate
+            $null = Wait-Revision 'applied.txt' $applied $count
+            $ack = $clock.Elapsed.TotalMilliseconds
+            $state = Wait-Value "Loan 0$letter" 10 0
+            $clock.Stop()
+            if ($state.Instance -cne $initial.Instance -or $state.Pid -ne $initial.Pid -or
+                (Get-FileHash -LiteralPath $dll).Hash -cne $hash) { throw 'A timed save restarted or rebuilt the app.' }
+            [pscustomobject]@{
+                Save = $i + 1; AppliedMs = [math]::Round($ack)
+                ObservedMs = [math]::Round($clock.Elapsed.TotalMilliseconds)
+            }
+        }
+        $pollMilliseconds = 150
+        ConvertTo-Json -InputObject @($timings) | Set-Content "$run/warm-saves.json"
+    }
     $count = Get-StatusCount $applied
     $last = $edit.Replace('1.25m', '1.5m').Replace('"?"', '"#"')
     Save-View $edit.Replace('"?"', '"a"')
@@ -188,6 +250,10 @@ try {
     $rapid = Wait-Value 'Loan 0#' 12 0
     $latest = Wait-Revision 'applied.txt' $applied $count
     if ((Get-StatusCount $applied) -ne $count + 1) { throw 'Rapid saves were not coalesced.' }
+    if ($checkWarm) {
+        if (Test-Path -LiteralPath "$run/rebuilt") { throw 'A page-only save recompiled the capture executable.' }
+        [IO.File]::Delete("$run/warm")
+    }
 
     $accepted = (Get-FileHash -LiteralPath $managed).Hash
     foreach ($case in @(
@@ -257,7 +323,9 @@ try {
         Passed = $true; PackageVersion = $PackageVersion; ConsumerSdk = $ConsumerSdk
         LibraryPackageSHA256 = $libraryHash; ToolPackageSHA256 = $toolHash
         Before = $initial; After = $updated; Rapid = $rapid; NextNotification = $next; Reverted = $reverted
-        RejectedChanges = 5; AppDllUnchanged = $true; CanceledDuringBuild = $true; ProcessesExited = $children.Count
+        RejectedChanges = if ($checkWarm) { 6 } else { 5 }
+        CheckedWithoutLaunch = $checkWarm; WarmCapture = $checkWarm
+        AppDllUnchanged = $true; CanceledDuringBuild = $true; ProcessesExited = $children.Count
     } | ConvertTo-Json -Depth 4 | Set-Content "$run/result.json"
     Get-Content "$run/result.json"
 } finally {

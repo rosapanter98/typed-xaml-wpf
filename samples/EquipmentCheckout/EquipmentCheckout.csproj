@@ -5,13 +5,11 @@
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <!-- Keep plain builds on a published version while CI tests the candidate via CheckoutPackageVersion. -->
-    <WxsgReleaseVersion>3.0.0</WxsgReleaseVersion>
-    <!-- Only the CLI scenario needs the current Controls and test helpers. -->
+    <!-- CI can override the published default to test a candidate or an older package. -->
+    <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">3.10.0</CheckoutPackageVersion>
+    <!-- CLI verification also needs the controls workspace and scenario helpers. -->
     <CheckoutBindingScenario Condition="'$(TypedXamlVerificationProject)' == '$(MSBuildProjectDirectory)\EquipmentCheckout.csproj'">true</CheckoutBindingScenario>
-    <CheckoutPackageVersion Condition="'$(CheckoutBindingScenario)' == 'true' and '$(CheckoutPackageVersion)' == ''">3.10.0</CheckoutPackageVersion>
     <CheckoutIncludeControls Condition="'$(CheckoutBindingScenario)' == 'true'">true</CheckoutIncludeControls>
-    <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutUsesDevelopmentEditor Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.10.0'))">true</CheckoutUsesDevelopmentEditor>
     <CheckoutIncludeVerification Condition="'$(CheckoutIncludeVerification)' == ''">false</CheckoutIncludeVerification>
@@ -239,6 +237,9 @@
   <PropertyGroup Condition="'$(CheckoutControls38)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.9.0'))">
     <CheckoutControls39>true</CheckoutControls39>
     <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_39</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutControls39)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.11.0'))">
+    <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_311</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Page Remove="Views\LoanWorkspace.xaml" Condition="'$(CheckoutControls39)' != 'true'" />

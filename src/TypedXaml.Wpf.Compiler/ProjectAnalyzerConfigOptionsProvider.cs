@@ -14,10 +14,12 @@ internal sealed class ProjectAnalyzerConfigOptionsProvider : AnalyzerConfigOptio
     // This provider lives for one manifest, including when a worker is reused.
     private readonly ConcurrentDictionary<string, AnalyzerConfigOptions> byPath = new(StringComparer.Ordinal);
 
-    internal ProjectAnalyzerConfigOptionsProvider(CompilationManifest manifest)
+    internal ProjectAnalyzerConfigOptionsProvider(CompilationManifest manifest, NativeCSharpSourceParser.WorkerCache? worker)
     {
-        var parsed = manifest.AnalyzerConfigs.Select(item => AnalyzerConfig.Parse(item.ReadInputText(), item.Path)).ToImmutableArray();
-        configs = AnalyzerConfigSet.Create(parsed);
+        // Read and verify every snapshot even on a cache hit. Paths and order affect
+        // sections and precedence, and each invocation still owns its path lookups.
+        var verified = manifest.AnalyzerConfigs.Select(item => (item.Path, item.ReadInputText())).ToImmutableArray();
+        configs = NativeCSharpSourceParser.ParseConfigs(verified, worker);
         GlobalOptions = new DictionaryOptions(configs.GlobalConfigOptions.AnalyzerOptions);
         SyntaxTreeOptions = new TreeOptions(configs);
     }

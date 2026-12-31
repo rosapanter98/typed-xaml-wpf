@@ -7,11 +7,20 @@
       <_TypedXamlTree Condition="'$(TypedXamlWatchLive)' == 'true'">live</_TypedXamlTree>
       <_TypedXamlTree Condition="'$(TypedXamlWatchLive)' != 'true'">capture</_TypedXamlTree>
       <_TypedXamlAllowed>$([MSBuild]::NormalizeDirectory('$(TypedXamlWatchRoot)', '$(_TypedXamlTree)'))</_TypedXamlAllowed>
+      <!-- Locked restore can still create a missing lock when requested. -->
+      <RestoreLockedMode>true</RestoreLockedMode>
+      <RestoreForceEvaluate>false</RestoreForceEvaluate>
     </PropertyGroup>
+    <Error Condition="'$(RestorePackagesWithLockFile)' == 'true' and
+                      (('$(NuGetLockFilePath)' != '' and !Exists('$(NuGetLockFilePath)')) or
+                       ('$(NuGetLockFilePath)' == '' and !Exists('packages.lock.json') and !Exists('packages.$(MSBuildProjectName).lock.json')))"
+           Text="Expression Hot Reload requires the requested NuGet lock file to exist. Restore the project before watching." />
     <ItemGroup>
       <_TypedXamlOutput Include="$(OutputPath);$(OutDir);$(TargetDir);$(TargetPath);$(BaseOutputPath);
                                  $(IntermediateOutputPath);$(BaseIntermediateOutputPath);$(MSBuildProjectExtensionsPath);
-                                 $(ProjectAssetsFile);$(RestoreOutputPath);$(ProjectDepsFilePath);$(ProjectRuntimeConfigFilePath);
+                                 $(ProjectAssetsFile);$(ProjectAssetsCacheFile);$(TargetRefPath);$(RestoreOutputPath);
+                                 $(ProjectDepsFilePath);$(ProjectRuntimeConfigFilePath);
+                                 $(ProjectRuntimeConfigDevFilePath);$(PdbFile);$(ErrorLog);
                                  $(GeneratedGlobalUsingsFile);$(GeneratedAssemblyInfoFile);$(GeneratedAssemblyInfoInputsCacheFile);
                                  $(TargetFrameworkMonikerAssemblyAttributesPath);$(GeneratedMSBuildEditorConfigFile);
                                  $(DocumentationFile);$(CompilerGeneratedFilesOutputPath);$(PackageOutputPath)" />
@@ -38,6 +47,8 @@
                                   @(Resource->WithMetadataValue('Extension', '.xaml'));
                                   @(Content->WithMetadataValue('Extension', '.xaml'))" />
       <_TypedXamlBuildInput Include="$(DirectoryBuildPropsPath);$(DirectoryBuildTargetsPath);$(DirectoryPackagesPropsPath);
+                                    $(NuGetLockFilePath);$(MSBuildProjectDirectory)\packages.lock.json;
+                                    $(MSBuildProjectDirectory)\packages.$(MSBuildProjectName).lock.json;
                                     @(None->WithMetadataValue('Extension', '.props'));
                                     @(None->WithMetadataValue('Extension', '.targets'))" />
       <_TypedXamlAuthored Include="@(_TypedXamlBuildInput)" Condition="Exists('%(_TypedXamlBuildInput.FullPath)')" />
@@ -49,10 +60,18 @@
                       Lines="@(_TypedXamlFingerprint->'%(FileHash)|%(FullPath)')" />
   </Target>
 
+  <!-- A warm capture still evaluates the project, resolves references, runs
+       the typed compiler and collects the complete output contract. The
+       running WPF view accepts only evaluator bodies. Compiling a second
+       BAML tree and executable here cannot update either one in that view. -->
+  <Target Name="_TypedXamlPrepareWatchCandidate"
+          DependsOnTargets="PrepareForBuild;_WxsgPrepareNativeXamlCSharp" />
+
   <!-- Imported only in an opt-in session, scoped to the requested executable. -->
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(MSBuildProjectFullPath)' == '$(TypedXamlWatchProject)'">
     <_TypedXamlWatching>true</_TypedXamlWatching>
     <DefineConstants>$(DefineConstants);TYPED_XAML_EXPRESSION_HOT_RELOAD</DefineConstants>
+    <DefineConstants Condition="'$(TypedXamlWatchCheck)' == 'true'">$(DefineConstants);TYPED_XAML_EXPRESSION_CHECK</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlWatchLive)' == 'true'">$(DefineConstants);TYPED_XAML_EXTERNAL_EXPRESSIONS</DefineConstants>
   </PropertyGroup>
 
@@ -96,11 +115,25 @@
     <!-- Page/ApplicationDefinition now include both prepared pages and all
          ordinary WPF markup that the typed compiler did not transform. -->
     <ItemGroup>
-      <_TypedXamlInput Include="$(MSBuildProjectFullPath);@(Page);@(ApplicationDefinition);
+      <_TypedXamlInput Include="$(MSBuildProjectFullPath);$(ProjectAssetsFile);@(Page);@(ApplicationDefinition);
                                @(Resource->WithMetadataValue('Extension', '.xaml'));
                                @(Content->WithMetadataValue('Extension', '.xaml'));
-                               @(_WxsgNativeBindingCode);@(_WxsgNativeContextCode);
-                               @(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))" />
+                               @(_WxsgNativeBindingCode);@(_WxsgNativeContextCode)" />
+      <!-- A file reference or source-generator input can change without a
+           project edit. These are comparison inputs, never live sources. -->
+      <_TypedXamlDependency Include="@(AdditionalFiles)" />
+      <_TypedXamlDependency Remove="@(_WxsgNativeOriginal)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+      <_TypedXamlDependency Include="@(ReferencePathWithRefAssemblies);@(Analyzer);@(EditorConfigFiles);
+                                     @(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))" />
+      <_TypedXamlInput Include="@(_TypedXamlDependency)" Condition="Exists('%(_TypedXamlDependency.FullPath)')" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(TypedXamlWatchRoot)\graph.txt" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="$(TargetFramework)|$(RuntimeIdentifier)|$(RuntimeIdentifiers)|$(DefineConstants);
+                             @(ReferencePathWithRefAssemblies->'%(FullPath)|%(Aliases)|%(EmbedInteropTypes)');
+                             @(PackageReference->'%(Identity)|%(Version)|%(VersionOverride)|%(PrivateAssets)|%(IncludeAssets)|%(ExcludeAssets)');
+                             @(PackageVersion->'%(Identity)|%(Version)');@(FrameworkReference);@(ProjectReference);@(PackageDownload->'%(Identity)|%(Version)')" />
+    <ItemGroup>
+      <_TypedXamlInput Include="$(TypedXamlWatchRoot)\graph.txt" />
     </ItemGroup>
     <WriteLinesToFile File="$(TypedXamlWatchRoot)\inputs.txt" Overwrite="true" Lines="@(_TypedXamlInput->'%(FullPath)')" />
   </Target>

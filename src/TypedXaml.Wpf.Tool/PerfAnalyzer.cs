@@ -88,22 +88,11 @@ internal static partial class PerfAnalyzer
 
     internal static async Task<int> RunAsync(string[] args, CancellationToken token)
     {
-        const string usage = """
-            dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf [--fix [--apply]] [--json]
-            dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> --perf --verify [--scratch <directory>] [--json]
-            """;
         if (!TryParseArgs(args, out var targetArg, out var json, out var fix, out var apply, out var verify,
-            out var scratch, out var showHelp))
+            out var scratch))
         {
-            Console.Error.WriteLine("Usage: " + usage);
+            Console.Error.WriteLine(ToolHelp.Performance);
             return 2;
-        }
-
-        if (showHelp)
-        {
-            Console.WriteLine(usage);
-            Console.WriteLine("--verify builds trusted projects to check direct trigger coverage.");
-            return 0;
         }
 
         try
@@ -165,8 +154,7 @@ internal static partial class PerfAnalyzer
         out bool fix,
         out bool apply,
         out bool verify,
-        out string? scratch,
-        out bool showHelp)
+        out string? scratch)
     {
         target = null;
         json = false;
@@ -174,7 +162,6 @@ internal static partial class PerfAnalyzer
         apply = false;
         verify = false;
         scratch = null;
-        showHelp = false;
         var perfSeen = false;
 
         if (args.Length < 2 || args[0] != "analyze")
@@ -183,11 +170,6 @@ internal static partial class PerfAnalyzer
         for (var i = 1; i < args.Length; i++)
         {
             var arg = args[i];
-            if (arg is "--help" or "-h")
-            {
-                showHelp = true;
-                return true;
-            }
             if (arg == "--perf" && !perfSeen)
             {
                 perfSeen = true;

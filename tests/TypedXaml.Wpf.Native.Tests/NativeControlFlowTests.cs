@@ -275,6 +275,54 @@ public sealed class NativeControlFlowTests
     }
 
     [Fact]
+    public void Await_canceled_keeps_the_outer_scope_and_branch_local_namespaces()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Await Task="LoadOrderTask">
+                <wx:Canceled xmlns:inner="urn:typed-xaml">
+                    <TextBlock Text="{inner:Bind EmptyMessage}" />
+                </wx:Canceled>
+                <wx:Loaded><TextBlock Text="{wx:Bind CustomerName}" /></wx:Loaded>
+            </wx:Await>
+            """, dataType: "local:ViewModel", extraSource: Model);
+        fixture.AssertSuccess(4);
+        Assert.DoesNotContain(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(), e => e.Name.Namespace == Tx);
+    }
+
+    [Theory]
+    [InlineData("<wx:Canceled><Border /></wx:Canceled><wx:Canceled><Border /></wx:Canceled>", "TX0218")]
+    [InlineData("<wx:Canceled />", "TX0218")]
+    [InlineData("<wx:Canceled><TextBlock Text=\"{wx:Bind CustomerName}\" /></wx:Canceled>", "TX0215")]
+    public void Await_reports_invalid_canceled_branches(string branch, string diagnostic) =>
+        NativeTestSchema.Prepare("<wx:Await Task=\"LoadOrderTask\">" + branch +
+            "<wx:Loaded><Border /></wx:Loaded></wx:Await>", dataType: "local:ViewModel", extraSource: Model)
+            .AssertFailure(diagnostic);
+
+    [Theory]
+    [InlineData("{:Bind LoadOrderTask}")]
+    [InlineData("{:Async LoadOrderTask}")]
+    [InlineData("{wx:Bind LoadOrderTask, Mode=OneWay, Mode=OneWay}")]
+    [InlineData("{wx:Bind LoadOrderTask, Path=LoadOrderTask}")]
+    [InlineData("{wx:Bind LoadOrderTask,}")]
+    [InlineData("{wx:Bind ,LoadOrderTask}")]
+    [InlineData("{wx:Bind Path='LoadOrderTask}")]
+    [InlineData("{wx:Bind Path=LoadOrderTask'}")]
+    [InlineData("{wx:Bind Path='{Binding LoadOrderTask}'}")]
+    public void Malformed_await_sources_report_a_XAML_diagnostic(string value) =>
+        NativeTestSchema.Prepare("<wx:Await Task=\"" + value +
+            "\"><wx:Loaded><TextBlock /></wx:Loaded></wx:Await>", dataType: "local:ViewModel", extraSource: Model)
+            .AssertFailure("TX0218");
+
+    [Theory]
+    [InlineData("{wx:Bind Path='LoadOrderTask', Mode=OneWay}")]
+    [InlineData("{wx:Async Mode=OneWay, Path=&quot;LoadOrderTask&quot;}")]
+    [InlineData("{wx:Bind 'LoadOrderTask', Mode='OneWay'}")]
+    public void Quoted_await_paths_preserve_the_result_type(string value) =>
+        NativeTestSchema.Prepare("<wx:Await Task=\"" + value +
+            "\"><wx:Loaded><TextBlock Text=\"{wx:Bind CustomerName}\" /></wx:Loaded></wx:Await>",
+            dataType: "local:ViewModel", extraSource: Model).AssertSuccess(3);
+
+    [Fact]
     public void Await_reports_TX0215_for_unknown_member_inside_Loaded()
     {
         var fixture = NativeTestSchema.Prepare("""

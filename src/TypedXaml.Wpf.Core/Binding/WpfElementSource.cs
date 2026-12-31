@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Framework;
@@ -38,9 +39,34 @@ internal static class WpfElementSource
             }
         }
 
-        return value.IndexOf("ElementName", StringComparison.Ordinal) >= 0 &&
-            (WpfExpressionOptions.Parse(value, context)?.ElementName is not null ||
-             WpfCompiledBinding.HasElementName(value, context));
+        if (value.IndexOf("ElementName", StringComparison.Ordinal) >= 0)
+            return WpfExpressionOptions.Parse(value, context)?.ElementName is not null ||
+                WpfCompiledBinding.HasElementName(value, context);
+        return value.IndexOf('#') > 0 && value.TrimStart().StartsWith("{", StringComparison.Ordinal) &&
+            WpfCompiledBinding.HasElementName(value, context);
+    }
+
+    internal static bool TrySplitPath(string path, out string name, out string memberPath)
+    {
+        name = memberPath = string.Empty;
+        var dot = path.IndexOf('.');
+        if (dot <= 1 || dot == path.Length - 1 || path[0] != '#') return false;
+        name = path.Substring(1, dot - 1);
+        if (!SyntaxFacts.IsValidIdentifier(name)) return false;
+        memberPath = path.Substring(dot + 1);
+        return true;
+    }
+
+    internal static void CompleteName(string path, BindingContext context)
+    {
+        if (context.NativePathQuery is not { ProbeMember: { } marker, Members: { } members } query ||
+            !context.NativeElementNamesAllowed || context.NativeElementNames is not { } scope ||
+            path != "#" + marker && !path.StartsWith("#" + marker + ".", StringComparison.Ordinal)) return;
+
+        foreach (var candidate in scope.Names)
+            if (candidate.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
+                SyntaxFacts.IsValidIdentifier(candidate) && Resolve(candidate, context, out _) is not null)
+                members.Add(candidate);
     }
 
     internal static INamedTypeSymbol? Resolve(string name, BindingContext context, out string? error) =>
@@ -70,7 +96,7 @@ internal static class WpfElementSource
         error = null;
         isExactType = false;
         if (context.NativeElementNames is not { } scope || !scope.TryGetType(name, out var named)) return false;
-        (type, isExactType) = named;
+        (type, isExactType) = (named.Type, named.IsExactType);
         if (type is null) error = InvalidName(name);
         return true;
     }
@@ -80,19 +106,19 @@ internal static class WpfElementSource
 
     internal sealed class PageScope
     {
-        private readonly Lazy<Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>> names;
+        internal readonly record struct Entry(INamedTypeSymbol? Type, bool IsExactType, XamlNameDeclaration? Declaration);
+        private readonly Lazy<Dictionary<string, Entry>> names;
 
         internal PageScope(BindingContext context, bool genericChildren) =>
-            names = new Lazy<Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>>(() => BuildNameIndex(context, genericChildren));
+            names = new Lazy<Dictionary<string, Entry>>(() => BuildNameIndex(context, genericChildren));
 
         internal IEnumerable<string> Names => names.Value.Keys;
 
-        internal bool TryGetType(string name, out (INamedTypeSymbol? Type, bool IsExactType) type) =>
-            names.Value.TryGetValue(name, out type);
+        internal bool TryGetType(string name, out Entry entry) => names.Value.TryGetValue(name, out entry);
 
-        private static Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)> BuildNameIndex(BindingContext context, bool genericChildren)
+        private static Dictionary<string, Entry> BuildNameIndex(BindingContext context, bool genericChildren)
         {
-            var result = new Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>(StringComparer.Ordinal);
+            var result = new Dictionary<string, Entry>(StringComparer.Ordinal);
             VisitPageScope(context, (node, type, nodeContext, conditional) =>
             {
                 // Runtime-name metadata distinguishes Name aliases from ordinary CLR data.
@@ -102,7 +128,8 @@ internal static class WpfElementSource
                         node.PropertyAssignments.Any(property => property.Condition is not null)
                         ? null : WpfSemanticBinder.ResolveMemberReceiverType(node, type, nodeContext);
                     // The caller can supply a subclass as a page's code-behind root.
-                    result[name] = (receiver, receiver is not null && !ReferenceEquals(node, context.Document.RootObject));
+                    result[name] = new Entry(receiver, receiver is not null && !ReferenceEquals(node, context.Document.RootObject),
+                        node.NameDeclaration?.Name == name ? node.NameDeclaration : null);
                 }
 
                 return true;

@@ -25,7 +25,8 @@ internal static class HotReloadExpressionEmitter
         options.PreprocessorSymbolNames.Contains("DEBUG");
 
     internal static string Lift(XamlDocumentModel document, List<XAttribute> targets,
-        ImmutableArray<MarkupBinding>.Builder bindings)
+        ImmutableArray<MarkupBinding>.Builder bindings, ImmutableArray<ResolvedPropertyAssignment> assignments,
+        bool check)
     {
         var methods = new StringBuilder();
         var contract = new StringBuilder();
@@ -33,16 +34,43 @@ internal static class HotReloadExpressionEmitter
         for (var index = 0; index < bindings.Count; index++)
         {
             var target = targets[index];
+            // Report the compiler's actual decision. The CLI must never infer
+            // eligibility from a second parser, or print the expression body.
+            void Report(string decision)
+            {
+                if (!check) return;
+                var path = new string(document.TargetPath.Select(c => char.IsControl(c) || c is '\u2028' or '\u2029' ? '_' : c).ToArray());
+                contract.Append("// Typed XAML watch: ").Append(path).Append('(')
+                    .Append(assignments[index].Line.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(assignments[index].Column.ToString(CultureInfo.InvariantCulture)).Append("): ")
+                    .AppendLine(decision);
+            }
+
+            if (!target.Value.TrimStart().StartsWith("{=", StringComparison.Ordinal))
+            {
+                if (!parser.TryParseMarkupExtension(target.Value, out var markup) ||
+                    !markup.Name.EndsWith(":Expression", StringComparison.Ordinal)) continue;
+                if (markup.Arguments.Length != 1)
+                {
+                    Report("Rebuild required. Expression options cannot be reloaded.");
+                    continue;
+                }
+            }
             if (target.Name != "Text" || target.Parent is not { } owner ||
-                owner.Name != XName.Get("TextBlock", WpfXmlNamespaces.Presentation) ||
-                owner.Ancestors().Any(a => a.Name.LocalName is "DataTemplate" or "ControlTemplate" or
-                    "HierarchicalDataTemplate" or "ItemsPanelTemplate" or "ResourceDictionary" or "Style") ||
-                !target.Value.TrimStart().StartsWith("{=", StringComparison.Ordinal) &&
-                (!parser.TryParseMarkupExtension(target.Value, out var markup) ||
-                    !markup.Name.EndsWith(":Expression", StringComparison.Ordinal) || markup.Arguments.Length != 1))
+                owner.Name != XName.Get("TextBlock", WpfXmlNamespaces.Presentation))
+            {
+                Report("Rebuild required. Only TextBlock.Text supports expression reload.");
                 continue;
+            }
+            if (owner.Ancestors().Any(a => a.Name.LocalName is "DataTemplate" or "ControlTemplate" or
+                    "HierarchicalDataTemplate" or "ItemsPanelTemplate" or "ResourceDictionary" or "Style"))
+            {
+                Report("Rebuild required. Templates, resources and styles cannot be reloaded.");
+                continue;
+            }
 
             var binding = bindings[index];
+            var lifted = false;
             for (var i = 0; i < binding.Statements.Length; i++)
             {
                 var statement = binding.Statements[i];
@@ -57,11 +85,14 @@ internal static class HotReloadExpressionEmitter
                         .Add("__wxsgBinding.Bindings.Add(global::TypedXaml.Wpf.HotReload.ExpressionRefresh.Observe());")
                         .Add("#endif")
                 };
+                lifted = true;
                 break;
             }
+            Report(lifted ? "Eligible. Keep the same binding inputs in the same order."
+                : "Rebuild required. Use a single-line, one-way expression with direct model properties, literals and arithmetic.");
         }
 
-        if (methods.Length == 0) return string.Empty;
+        if (methods.Length == 0) return contract.ToString();
         var ns = string.Join(".", document.ClassNamespace.Split('.').Select(CodeGenUtilities.EscapeIdentifier));
         var output = new StringBuilder().AppendLine().Append(contract)
             .AppendLine("#if !TYPED_XAML_EXTERNAL_EXPRESSIONS");

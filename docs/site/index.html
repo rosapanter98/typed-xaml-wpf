@@ -56,9 +56,15 @@
     <main class="guide-main" id="examples" tabindex="-1">
       <section class="home-hero">
         <h1>Typed XAML for WPF</h1>
-        <p>Catch binding errors at build time and write less XAML. Compare stock WPF with compiled bindings, inline expressions and simpler layouts.</p>
+        <p>Check WPF bindings at build time. Start with one view and keep your existing controls, styles and ordinary <code>{Binding}</code> expressions.</p>
         <div class="hero-actions">
-          <code class="install-cmd">dotnet add package TypedXaml.Wpf</code>
+          <div class="install-cmd">
+            <code id="install">dotnet add package TypedXaml.Wpf</code>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="install" aria-label="Copy install command" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </div>
           <a class="hero-cta" href="getting-started.html">Get started</a>
         </div>
       </section>

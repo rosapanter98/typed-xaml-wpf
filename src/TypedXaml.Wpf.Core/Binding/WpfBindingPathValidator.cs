@@ -191,7 +191,7 @@ internal static partial class WpfBindingPathValidator
                 parent = parent.WithoutCompiledBindings();
             var scope = WpfSemanticBinder.ResolveObjectScope(node, parent,
                 inferNativeDataTemplate: resourceDictionary || nativeRowTypes, nativeItemsSourceType: itemTemplateSource,
-                nativeObjectType: genericType);
+                nativeObjectType: genericType, cancellationToken: cancellationToken);
             var current = scope.Context;
             if (findings is not null && node.DataType is null && current.DataType is not null &&
                 StyleMaySetDataContext(node, type, current, resources))

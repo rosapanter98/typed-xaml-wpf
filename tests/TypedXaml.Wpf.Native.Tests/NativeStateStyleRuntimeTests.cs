@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Threading;
 using System.Xml.Linq;
 using TypedXaml.Wpf.Core.Framework;
 using Xunit;
@@ -110,6 +111,83 @@ public sealed class NativeStateStyleRuntimeTests
             element.IsEnabled = false;
             Assert.Equal(Colors.Red, Background());
             Color Background() => ((SolidColorBrush)element.GetValue(Panel.BackgroundProperty)).Color;
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Await_observes_only_the_current_task_and_preserves_legacy_cancellation(bool separate)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Await Task="Load">
+                <wx:Loading><TextBlock Text="Loading" /></wx:Loading>
+                <wx:Error><TextBlock Text="Retry" /></wx:Error>
+            """ + (separate ? """<wx:Canceled><TextBlock Text="{wx:Bind Caption}" /></wx:Canceled>""" : "") + """
+                <wx:Loaded><TextBlock Text="Done" /></wx:Loaded>
+            </wx:Await>
+            """, dataType: "local:Request", extraSource: """
+            using System.Threading.Tasks;
+            namespace NativePrepareFixture;
+            public sealed class Request : Model
+            {
+                public string Caption => "Stopped";
+                public TaskCompletionSource<string> Pending { get; } = new();
+                public Task<string> Load => Pending.Task;
+            }
+            """);
+        Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
+        NativeDirectView.RunOnSta(() =>
+        {
+            var (assembly, view) = NativeDirectView.LoadLiveView(fixture);
+            var type = assembly.GetType("NativePrepareFixture.Request")!;
+            var host = Assert.IsType<ContentControl>(view.Content);
+            TaskCompletionSource<string> Start()
+            {
+                view.DataContext = Activator.CreateInstance(type);
+                Check("Loading");
+                return (TaskCompletionSource<string>)type.GetProperty("Pending")!.GetValue(view.DataContext)!;
+            }
+            void Check(string expected)
+            {
+                host.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
+                host.ApplyTemplate();
+                Assert.Equal(expected, Assert.IsType<TextBlock>(VisualTreeHelper.GetChild(host, 0)).Text);
+            }
+            var previous = Start();
+            var current = Start();
+            previous.SetCanceled();
+            Check("Loading");
+            current.SetCanceled();
+            Check(separate ? "Stopped" : "Retry");
+            Assert.Equal(TaskStatus.Canceled, host.Tag);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void An_explicit_canceled_branch_is_distinct_from_faults_and_can_return_to_loading(bool loading, bool error) => OnSta(() =>
+    {
+        var host = (ContentControl)Load("<wx:Await Task=\"Load\">" +
+            (loading ? "<wx:Loading><TextBlock Text=\"Loading\" /></wx:Loading>" : "") +
+            (error ? "<wx:Error><TextBlock Text=\"Retry\" /></wx:Error>" : "") +
+            "<wx:Canceled><TextBlock Text=\"Canceled\" /></wx:Canceled>" +
+            "<wx:Loaded><TextBlock Text=\"Done\" /></wx:Loaded></wx:Await>");
+        Check(TaskStatus.Running, loading ? "Loading" : null);
+        Check(TaskStatus.Canceled, "Canceled");
+        Check(TaskStatus.Running, loading ? "Loading" : null);
+        Check(TaskStatus.Faulted, error ? "Retry" : null);
+        Check(TaskStatus.Canceled, "Canceled");
+        void Check(TaskStatus status, string? expected)
+        {
+            host.Tag = status;
+            Assert.Equal(expected is null ? Visibility.Collapsed : Visibility.Visible, host.Visibility);
+            if (expected is null) return;
+            host.ApplyTemplate();
+            Assert.Equal(expected, ((TextBlock)VisualTreeHelper.GetChild(host, 0)).Text);
         }
     });
 

@@ -87,12 +87,20 @@
                             <ui:Field Bind="Equipment"/>
                             <ui:Field x:Name="Borrower" Bind="Borrower"/>
                             <ui:Field x:Name="Quantity" Bind="Quantity" Min="1" Max="99" Unit="pcs"/>
-                            <ui:Field Bind="Returned"/>
+                            <ui:Field x:Name="Returned" Bind="Returned"/>
                         </ui:ResponsiveWrapPanel>
                     </ui:Section>
                     <ui:ValidationSummary/>
                 </ui:Form>
-                <Grid Row="3" Columns="*,Auto" Spacing="16">
+                <Grid Row="3" Visibility="{Visible !Element.IsDirty, ElementName=LoanForm}">
+                    <DockPanel x:Name="RefreshNotice" Visibility="Collapsed">
+                        <Button x:Name="RetryRefresh" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                Content="Retry refresh" Variant="Primary"/>
+                        <TextBlock x:Name="RefreshMessage" VerticalAlignment="Center" TextWrapping="Wrap"
+                                   Margin="0,0,12,0" AutomationProperties.LiveSetting="Polite"/>
+                    </DockPanel>
+                </Grid>
+                <Grid Row="3" Columns="*,Auto" Spacing="16" Visibility="{Visible !Element.IsVisible, ElementName=RefreshNotice}">
                     <Grid VerticalAlignment="Center" HideBelow="440">
                         <TextBlock x:Name="Hint" Text="{Bind EditorHint}"
                                    Visibility="{Visible !Element.IsDirty, ElementName=LoanForm}"/>

@@ -841,6 +841,7 @@ jobs:
           if ($candidate -gt [version]'3.7.0') { $baselines += '3.7.0' }
           if ($candidate -gt [version]'3.8.0') { $baselines += '3.8.0' }
           if ($candidate -gt [version]'3.9.0') { $baselines += '3.9.0' }
+          if ($candidate -gt [version]'3.10.0') { $baselines += '3.10.0' }
           foreach ($baseline in $baselines) {
               $output = "$env:VERIFIED_ROOT-upgrade-$baseline"
               & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $env:VERIFIED_ROOT -Baseline $baseline -OutputRoot $output

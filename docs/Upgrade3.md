@@ -1,656 +1,453 @@
-# Upgrading to TypedXaml.Wpf 3.10
+# Upgrading to TypedXaml.Wpf 3.11
 
-WPF bindings remain the default. Keep your view models, `DataType` declarations
-and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
-The optional Controls package adds one assembly.
+**Upgrade the packages first, then try new features one at a time.**
+Your existing view models, explicit type declarations and ordinary WPF
+bindings still work. Direct bindings remain opt-in. If you're adopting
+Typed XAML in a stock app, [preview a migration](Migration.md) first.
 
-| Starting point | What to check |
+| Starting point | Check before upgrading |
 | --- | --- |
-| 1.x | Review [compact syntax and how to opt out](Upgrade2.md) before upgrading. |
-| 2.x | Review [six new two-way defaults and duration input](#4-control-defaults) if you use Controls. |
-| 3.0 preview | Rebuild libraries that expose [generated task commands](#validate-a-form-and-cancel-an-async-command) and their callers. Also check the RC1 changes below. |
-| 3.0 RC1 | Review [direct edits](#1-opt-in-direct-bindings), [component data contexts](#2-reactive-component-authoring) and [Controls](#4-control-defaults). |
-| 3.0.0 through 3.3.0 | Check grid alignment, formatted edits and [direct interpolation culture](#direct-formatting-in-35). |
-| 3.5.0 | Review the new [3.6 capabilities](#whats-new-in-36) and optional direct-binding coverage below. |
-| 3.6.0 | Check [the new grid, Controls, localization and editor features](#whats-new-in-37). |
-| 3.7.0 | Review [new defaults and opt-in features](#whats-new-in-38), especially generated Boolean columns and migration previews. |
-| 3.8.0 | Check [grid search, form handlers and profiling](#whats-new-in-39). |
-| 3.9.0 | Check [dependent notifications and binding types](#whats-new-in-310). For direct bindings, review [rendering and repeated updates](#rendering-and-repeated-updates). |
+| 3.10 | [Picker types and save results](#whats-new-in-311). Review the new build defaults if you customize MSBuild. |
+| 3.6–3.9 | [Changes since your version](#whats-new-in-310), especially diagnostics, worker notifications and model selection. |
+| 3.0–3.5 | Also check [grid alignment and clipboard text](#check-an-existing-grid), [formatting culture](#direct-formatting-in-35) and [expanded direct coverage](#direct-datagrid-cells-and-datatriggers-in-36). |
+| 2.x | Review [six two-way defaults and duration parsing](#4-control-defaults) in the optional Controls package. |
+| 1.x | Decide whether to [keep explicit syntax defaults](Upgrade2.md#upgrade-an-existing-project) before changing versions. |
+| 0.x or SourceGen | Check [retired settings and earlier releases](Migration.md#upgrading-project-settings) first. |
 
-Update the packages together. Worker text batching and the shared
-dispatcher queue remain opt-in.
+<a id="install-3100"></a>
 
-## Install 3.10.0
+## Install 3.11.0
 
-Update the package references your WPF project already uses. If you use a local
-build, add its package folder to your NuGet sources first.
+Run from the WPF project directory. Use the same version for the packages
+you already reference. For a local build, add the folder containing its
+packages to your NuGet sources first.
 
-```powershell
-dotnet add package TypedXaml.Wpf --version 3.10.0
-# Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.10.0
-```
+~~~powershell
+dotnet add package TypedXaml.Wpf --version 3.11.0
+~~~
 
-## What's new in 3.10
+If you already use the optional Controls package, also run
+`dotnet add package TypedXaml.Wpf.Controls --version 3.11.0`.
+Then run `dotnet build`.
 
-Rebuild with your existing settings first. [TX0247](Diagnostics.md#tx0247)
-warns when a computed value in the view can go stale after a Toolkit property
-changes. [TX0248](Diagnostics.md#tx0248) rejects incompatible values bound to
-custom dependency properties when the compiler can prove the mismatch.
-Check the selection and item types before adding a converter. For conversions
-registered dynamically at startup, use an explicit `Converter` or leave that
-property on ordinary `{Binding}`.
+If you use central package management, update the corresponding
+`PackageVersion` entries in `Directory.Packages.props`. Keep the
+[CLI and Visual Studio extension](Migration.md#install-the-cli-and-visual-studio-extension)
+in step with the compiler. For a local tool manifest that already includes
+the CLI, run `dotnet tool update TypedXaml.Wpf.Tool --local --version 3.11.0`.
 
-Edits in a project with `TX0210`, `TX0246` or `TX0247` can now reuse
-[unaffected prepared pages](NativePublication.md). The build rechecks the
-page with the warning. The compiler worker can reuse verified metadata
-references. On eligible SDK builds WPF also uses a reference assembly for
-its temporary markup pass. If a custom build inspects the temporary method
-bodies, set `TypedXamlMarkupReferenceAssembly` to `false`. The final application
-assembly still contains its implementation. Grids with multiple
-[summaries](GridEditing.md#summarize-the-filtered-rows) can also skip
-columns unrelated to an edit.
+### Upgrade and rollback
 
-For [generic child controls](WpfCompatibility.md#generic-controls), use
-`tx:TypeArguments="local:Supplier"` or infer a type with
-`tx:TypeArguments="Auto"` and a typed collection. Existing handwritten
-subclasses and WPF's `x:TypeArguments` on generic roots keep working.
+1. Rebuild with your current settings. Open a representative view. Try an
+   edit, a validation failure, Save and Cancel. If you use a selector,
+   switch records with a pending edit.
+2. Resolve new diagnostics before changing the binding engine. For a
+   previously failing view, [preview a repair](Migration.md#preview-and-verify-binding-repairs).
+3. To test direct updates, compare the same interaction with and without
+   [direct bindings](#1-opt-in-direct-bindings). The [verification CLI](BindingProfiler.md#verify-a-wpf-interaction)
+   can compare a repeatable scenario in both modes.
+4. To undo a version-only update, restore the previous package and tool
+   versions together and rebuild. If you adopted new APIs or syntax,
+   revert those uses first. For a return to unmodified WPF, see
+   [ejection](Migration.md#eject-a-native-project).
 
-Use the Debug profiler to [explain a disabled button](BindingProfiler.md#explain-a-control).
-In Visual Studio 2026 press **Ctrl+.** on the control's name to copy a Watch
-expression. You can also navigate to a Toolkit command's guard or handler.
-Before switching on direct bindings across an app,
-[compare one interaction](BindingProfiler.md#verify-a-wpf-interaction)
-in both modes with the new `verify` command.
+## What's new in 3.11
 
-Two optional Controls APIs change how data reaches a view.
-[PagedRows](LargeData.md#page-a-read-only-grid) fetches a window of rows
-from a provider. A compact column can use `Bind="Name"` for a row property
-or `Bind="Value.Name"` to make the wrapper explicit. Locate a selection by
-key with `LoadByKeyAsync`. [LatestSnapshot](LargeData.md#show-the-latest-reading)
-delivers the newest complete reading to the UI. Existing lists and
-property notifications keep their current behavior.
+### Check existing views
+
+- **Pickers.** `AutoCompleteBox` and `MultiSelectComboBox` can infer the item
+  type from a direct `ItemsSource="{Bind …}"` or a typed suggestion method.
+  Check literal `DisplayMemberPath` values and selection types. A mismatch
+  can produce [TX0248](Diagnostics.md#tx0248). Dynamic data can keep ordinary
+  WPF bindings. See [typed suggestions](InputControls.md#typed-suggestions).
+- **Builds.** An eligible local C# edit can keep the compiler process while
+  rechecking generators and the model. Eligible .NET 10 and 11 library
+  builds can [reuse compiled pages](NativeDevelopment.md#reuse-compiled-markup-in-a-retained-msbuild-host).
+  Set `TypedXamlReuseMarkup` to `false` to disable page reuse. Set
+  `TypedXamlReuseCompilerProcess` to `false` to request a fresh compiler.
+  [Build profiling](NativeDevelopment.md#see-why-a-build-regenerated-pages)
+  shows which work ran.
+
+### Adopt only what you need
+
+| Task | Change |
+| --- | --- |
+| Remove a duplicate model declaration | Try [`tx:Scope.DataType="Auto"`](DataType.md#infer-the-root-type-from-a-constructor) on the root if every constructor assigns the same notifying model. Keep explicit types for ambiguous assignments. |
+| Bind a named control | `{Bind #LoanForm.SubmitCommand}` addresses a control in the same [name scope](SimpleXaml.md#bind-to-a-named-element-or-ancestor). |
+| Show cancellation separately | Add `tx:Canceled` inside [`tx:Await`](ControlFlow.md). Otherwise a canceled task still uses the error branch. |
+| Show server errors beside fields | Return [field-specific rejections](Forms.md#handle-a-rejection-from-the-server). Existing save handlers still work. |
+| Handle a successful write followed by a failed reload | Offer a [refresh-only retry](Forms.md#retry-a-read-after-a-committed-write). Keep the committed identity for later edits. Only use this result when you know the write committed. |
+| Support multiple languages | [Translate built-in labels](Controls.md#translate-control-labels) and keep explicit captions where needed. |
+| Check saved expression edits | Run [`dotnet typed-xaml watch MyApp.csproj --check`](ExpressionHotReload.md) on a trusted .NET 10 WPF executable. It builds without launching the app. |
+| Decide where to skip inactive work | [Verify multiple scenarios](BindingProfiler.md#run-a-suite-and-keep-profiles), then try [active branches on one page](#skip-updates-from-inactive-branches). |
+
+To return to 3.10, restore explicit model types, expand `#Name.Path` to
+`{Bind Path, ElementName=Name}`, remove `tx:Canceled` and restore previous
+picker and save handlers. Remove new page metadata and update CLI invocations
+that use newer options.
+
+## Earlier 3.x changes that affect upgrades
+
+For full release details see the [changelog](../CHANGELOG.md). Check the
+sections newer than your installed version.
+
+### What's new in 3.10
+
+- [TX0247](Diagnostics.md#tx0247) warns about computed values that can go
+  stale after a Toolkit property changes. [TX0248](Diagnostics.md#tx0248)
+  rejects proven type mismatches on custom dependency properties. For a
+  runtime-only conversion, supply a converter or use ordinary `{Binding}`.
+- [Generic child controls](WpfCompatibility.md#generic-controls) can use
+  `tx:TypeArguments`. Existing concrete subclasses still work.
+- If custom tools inspect temporary method bodies, set
+  `TypedXamlMarkupReferenceAssembly` to `false`. The final application
+  assembly always includes the implementations.
+- The optional Controls package includes [paged rows and latest readings](LargeData.md).
+  Apps already using lists and property notifications can keep them.
+
+### What's new in 3.9
+
+The shared worker queue also covers eligible triggers. Check any dependency
+on dispatcher ordering. Grids still filter on search and apply header text
+on the next dispatcher turn by default. See [finding a row](GridEditing.md#find-a-row-without-hiding-the-others)
+to keep all rows visible. Use [typed form handlers](Forms.md#bind-typed-validation-and-save-handlers)
+to replace delegate casts.
+
+### What's new in 3.8
+
+Generated Boolean checkboxes center in tall rows. Explicit styles take
+precedence. [Guarded selection](Forms.md#protect-a-draft-when-switching-rows)
+can save before switching rows. Use stable keys when saving replaces a
+collection. A [CI baseline](Migration.md#fail-ci-only-for-new-broken-bindings-38)
+can limit failures to newly broken bindings.
+
+### What's new in 3.7
+
+[Grid searches](GridEditing.md#search-and-sort) can follow nested paths
+and lookup labels. A key-backed lookup still filters by its stored key.
+Localized labels accept [typed arguments](SimpleXaml.md#format-localized-labels).
+Keep the same placeholder indices across translations. In Visual Studio,
+[Type this view](Migration.md#type-this-view-in-visual-studio-37) previews
+a whole page.
+
+### What's new in 3.6
+
+[Direct cells and triggers](#direct-datagrid-cells-and-datatriggers-in-36)
+cover more display paths. [`tx:Match`](ControlFlow.md#match-on-a-runtime-type)
+narrows the model in each branch. [Theme groups](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup)
+compare explicit keys, implicit styles and implicit templates. For
+[localization](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc)
+use the designer property name. Enable `TypedXamlCheckTranslations` to
+warn about missing keys in existing satellite files.
+
+### Check an existing grid
+
+If you previously added padding to center single-line generated text,
+recheck display and edit mode in tall rows. Stock columns and custom
+editing templates retain their own alignment.
+
+`<Column Bind="Rate" Editable="True" Format="N2" />` displays two decimal
+places and edits the original number. Copying a formatted or lookup cell
+gives its display text. For an importer expecting a raw value, set
+`ClipboardContentBinding="{Binding Rate}"` or supply the key property
+instead. See [grid editing](GridEditing.md).
+
+<a id="1-opt-in-direct-bindings"></a>
+
+## Opt-in direct bindings
+
+To try direct display updates and see which properties still use WPF, add
+the following to the `.csproj`.
+
+~~~xml
+<PropertyGroup>
+  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+  <TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>
+</PropertyGroup>
+~~~
+
+Rebuild and inspect [TX0241](Diagnostics.md#tx0241) for each decision.
+Direct targets have no persistent WPF binding expression. Keep ordinary
+`{Binding}` where code uses `GetBindingExpression`, `UpdateSource` or
+`UpdateTarget`. To restore the default binding path, disable the opt-in
+and rebuild. See [the measured tradeoffs](BindingComparison.md).
+
+### Eligible bindings
+
+- Direct displays support eligible `OneWay` and `OneTime` paths, including
+  null-safe reads like `Order.Customer.Name`, inline expressions, `Visible`,
+  `tx:Not` and inline data templates. An eligible [named sibling text display](SimpleXaml.md#bind-to-a-named-element-or-ancestor)
+  can also update directly.
+- Clearing the model restores the dependency property default or applies
+  `FallbackValue`. Reattaching the same model preserves `OneTime` snapshots
+  and pending single-property lost-focus edits when the text hasn't changed.
+  Recycled rows discard old subscriptions and queued updates.
+- **Editing stays on WPF by default**, including for projects that enabled
+  direct bindings in the 3.0 release candidate. The experimental
+  `TypedXamlDirectTwoWayBindings` switch requires `TypedXamlDirectBindings`.
+  Eligible targets include `TextBox.Text`, toggle state, slider and scrollbar
+  values, selector properties, `DatePicker.SelectedDate` and `Expander.IsExpanded`.
+
+For direct text editing, `LostFocus`, `PropertyChanged` and `Debounce=200`
+are supported. A pending debounced edit normally goes to its original model
+on a model switch or close. Canceling a modal dialog discards it. Set
+`DialogResult = true` to accept. WPF discards pending debounced edits on close.
+
+A model echo of identical text preserves undo and redo. Reusing the same
+editor across identical rows can retain history. For a fresh edit session,
+use [editors created on demand](SimpleXaml.md#edit-compact-columns). When
+incoming text changes, a stock direct `TextBox` with Undo enabled briefly
+uses a WPF `OneTime` binding to clear history. A synchronous `TextChanged`
+handler can see it. A replacement binding installed by the handler survives.
+
+### When WPF handles the binding
+
+| Situation | Behavior or action |
+| --- | --- |
+| Explicit sources, custom converters, `RelativeSource`, `Popup.IsOpen`, style setters, unsupported trigger conditions or collection shaping | Expect WPF to handle the affected binding. Check TX0241 for the actual decision. |
+| `BindingGroup`, `ItemBindingGroup` or a grid row with pending text | WPF keeps eligible pending edits together for commit or cancel. Immediate property updates outside a group can still run directly. |
+| `Delay`, explicit source updates, a XAML change handler, interface or abstract edit paths | These can retain WPF editing. Use ordinary WPF bindings for runtime groups, shared editors outside their group and writes to non-notifying models. |
+| Selectors | If either the item source or the selection needs WPF, the pair can stay on WPF. Check searchable combo boxes and editable text. |
+| `INotifyDataErrorInfo` on the declared final owner or value, validation rules or exception validation | WPF handles validation. Use `ValidatesOnExceptions=True` for throwing setters. A display-only copy can use `ValidatesOnNotifyDataErrors=False` when you intentionally omit errors. |
+
+Direct writes trace rejected edits and allow retry. A failed getter uses
+`FallbackValue` or the property default. Cancellation and critical exceptions
+propagate. Direct paths can read nullable `Amount.HasValue` and `Amount.Value`.
+For a path shared with stock WPF, bind to `Amount` itself because WPF sees
+its boxed value.
+
+Keep WPF in control when runtime code redirects a child's `DataContext`,
+keeps a detached subtree alive, adds validation only on a subclass or
+depends on change-handler order. Review external styles that change a
+selector's behavior and unnamed content under a control with its own XAML.
+The compiler only knows the scopes and types visible at build time.
+
+<a id="select-by-nullable-value-in-32"></a>
+
+### Select by nullable value
+
+With both direct options enabled, a single-select `ListBox` can pair
+`int` items with an `int?` selection. Clearing it writes `null`. A
+non-editable `ComboBox` can also use a nullable key.
+
+~~~xml
+<ListBox ItemsSource="{tx:Bind LoanNumbers}"
+         SelectedItem="{tx:Bind LoanNumber, Mode=TwoWay}" />
+<ComboBox ItemsSource="{tx:Bind Suppliers}" DisplayMemberPath="Name"
+          SelectedValuePath="Id" SelectedValue="{tx:Bind SupplierId, Mode=TwoWay}" />
+~~~
+
+Use a single stable, read-only or init-only key on a sealed, non-notifying
+item. Its type must match the nullable property's underlying type. Ambiguous
+pairs stay on WPF. With a bound `SelectedIndex`, direct updates follow moves,
+insertions and removals. Bind both properties with `{Bind}`.
+
+A direct selector reads back the accepted key when the setter silently
+rejects or normalizes it. WPF can leave the clicked row selected. Keep both
+properties on WPF if the app relies on that behavior.
 
 ### Rendering and repeated updates
 
-The [direct binding option](#1-opt-in-direct-bindings) enables compiled
-display templates and formatted value reuse. The [read-only cell renderer](GridEditing.md#direct-display-cells)
-and shared dispatcher queue each require a separate opt-in. The
-[3.10 measurements](BindingComparison.md#templates-and-read-only-grids-in-310)
-show where those options helped and when to leave them off.
-
-The [match host](ControlFlow.md#match-on-a-runtime-type) can reuse simple
-display branches. Switching branches discards the old editor. Reloading
-the same view with its data context intact preserves the active editor.
+The direct display option includes eligible compiled templates and formatted
+value reuse. The [read-only cell renderer](GridEditing.md#direct-display-cells)
+and dispatcher queue are separate opt-ins. [Compare the measurements](BindingComparison.md#templates-and-read-only-grids-in-310)
+before choosing them. A `tx:Match` branch can reuse simple display trees.
+Switching branches discards editors. Keep draft values on the model.
 
 ### Compiled display templates
 
-For a typed `DataTemplate` with simple text bindings, the compiler can
-emit C# that constructs the visual tree. For example, this card shares its
-literal background brush and reuses its padding and corner radius.
+A simple typed `DataTemplate` can construct its visual tree in generated C#.
 
 ~~~xml
-<DataTemplate DataType="{x:Type local:Loan}">
+<DataTemplate DataType="{x:Type local:OrderEditor}">
     <Border Background="#FFF1F5F9" Padding="6,3" CornerRadius="3">
-        <StackPanel>
-            <TextBlock Text="{tx:Bind Equipment}" FontWeight="Bold" />
-            <TextBlock Text="{tx:Bind Supplier}" />
-        </StackPanel>
+        <TextBlock Text="{tx:Bind Name}" FontWeight="Bold" />
     </Border>
 </DataTemplate>
 ~~~
 
-The generated host supports a small set of WPF panels, borders, text and
-simple line icons. Literal brushes and eligible path geometries are frozen.
-Culture-sensitive labels use a `TextBlock` subclass that follows the regular
-implicit `TextBlock` style through a dynamic resource. WPF reports a local
-style value on those labels. A direct `OneTime` string keeps its snapshot
-across language changes until the data context changes.
-Template triggers, named elements and unsupported markup keep the existing
-template path. Use the `TX0241` report to find `compiled-template` decisions.
+Look for `compiled-template` in TX0241. Supported panels, borders, text
+and line icons can reuse literal values, frozen brushes and eligible frozen
+geometries. Culture-sensitive labels use a `TextBlock` subclass with a local
+dynamic reference to the implicit `TextBlock` style. A direct `OneTime`
+string retains its snapshot across language changes until the model changes.
+Names, template triggers or unsupported markup can keep WPF template
+construction while individual bindings still run directly.
 
-### Batch synchronous UI changes
+<a id="direct-datagrid-cells-and-datatriggers-in-36"></a>
 
-Enable the [shared queue](#coalesce-worker-updates-across-views-in-35-experimental)
-and direct bindings in the project that owns the view.
+### Direct DataGrid cells and DataTriggers
+
+An eligible compact path column follows changes to each notifying segment
+of `Customer.Name`. A missing customer shows an empty value. Read-only
+expression columns can use `Bind="{= Price * Quantity}" Format="N2"`.
+Editing and clipboard operations on path columns keep WPF bindings.
+Replacing a path column's `Binding` in code also restores WPF display.
+See [cell eligibility](GridEditing.md#direct-display-cells).
+
+Inside a typed `DataTemplate` or `HierarchicalDataTemplate`, direct
+conditions can mix paths and expressions. Use a child's inline
+`Style.Triggers` or a named target in `DataTemplate.Triggers`.
 
 ~~~xml
-<PropertyGroup>
-  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
-  <TypedXamlSharedDispatcherQueue>true</TypedXamlSharedDispatcherQueue>
-</PropertyGroup>
-~~~
-
-~~~csharp
-using (TypedXaml.Wpf.BindingBatch.Begin(Dispatcher))
-{
-    foreach (var quote in incomingQuotes)
-        model.Price = quote.Price;
-}
-~~~
-
-The source still raises every notification. Eligible displays read the latest
-value when the outermost scope closes. Many writes to the same price can
-therefore cost one read per listener. Changes to different records still
-require separate reads. Direct two-way bindings, lists feeding two-way
-selectors and data triggers keep their synchronous UI behavior.
-
-Use the owning UI dispatcher. Close the scope before awaiting, opening a
-dialog or pumping dispatcher work. If a getter fails, disposal can throw.
-The scope lives in the consuming assembly. The stock verification build
-and a project converted with `eject` keep the calls and omit coalescing.
-
-### Skip updates from inactive branches
-
-If a frequently changing property only matters some of the time, try this
-pair of settings and measure a representative interaction.
-
-```xml
-<PropertyGroup>
-  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
-  <TypedXamlActiveBranches>true</TypedXamlActiveBranches>
-</PropertyGroup>
-```
-
-```xml
-<TextBlock Text="{= IsLive ? LiveLabel : SavedLabel}" />
-```
-
-While `IsLive` is false, a notification for `LiveLabel` alone can skip the
-read. Switching `IsLive` back to true reads the latest value. The guard and
-properties used on both sides stay active. The same rule applies to the
-Boolean `&&` and `||` operators. Escape `&&` as `&amp;&amp;` in XML.
-Nested decisions can also skip an inactive value.
-
-```xml
-<TextBlock Text="{= IsLive ? (HasPrice ? PriceLabel : PendingLabel) : SavedLabel}" />
-<tx:If When="{= IsLive &amp;&amp; HasPrice}">
-    <Button Content="Refresh" />
-</tx:If>
-```
-
-When the view shows the saved value, changes to `HasPrice` alone do no
-work in either expression. While live and waiting for a price, changes
-to `PriceLabel` can still be skipped. A notification for an intermediate
-computed property can wake the expression when it affects the current
-value. Keep the normal notifications for other consumers of that property.
-
-This applies to eligible direct expressions. Direct `MultiDataTrigger`
-conditions on simple properties can also skip work when every use of a
-property depends on the same earlier test. Eligible `tx:If` and `tx:Load`
-conditions use the view's data context. A template, a redirected data
-context or an unresolved style can keep a condition on WPF. If application
-styles or code change an ancestor's `DataContext` at runtime, keep the
-optimization off for that view. The compiler can only inspect the scopes
-it can see at build time. Ordinary WPF bindings, nested trigger paths and
-expression Hot Reload retain their existing behavior.
-Use side-effect-free getters and raise notifications for each computed
-property that changes. Resolve [TX0247](Diagnostics.md#tx0247) before timing the change.
-
-Tracking a condition adds work when every update matters. Leave
-`TypedXamlActiveBranches` off (the default) for those views, or remove
-that setting to keep direct bindings without the optimization.
-
-## What's new in 3.9
-
-Existing grids still filter the view on search. Text headers still apply changes
-on the next dispatcher turn by default. To reduce repeated refreshes, opt into
-[`FilterHeaderDelay`](GridEditing.md#filter-from-the-column-headers).
-Use [`SearchMode="Find"`](GridEditing.md#find-a-row-without-hiding-the-others)
-to reveal a matching row while keeping the current selection and totals.
-[`FilterMin` and `FilterMax`](GridEditing.md#filter-a-range-of-numbers-or-dates)
-let you bind inclusive numeric or date limits without parsing formatted text.
-The optional Controls package can [fill a selection down](GridPaste.md)
-from the first row with the existing application transaction handler.
-
-For [guarded selection](Forms.md#protect-a-draft-when-switching-rows),
-the compiler can generate comparisons for common scalar keys. The form
-still checks the destination before and after saving.
-To remove delegate casts from a form, use [typed handlers](Forms.md#bind-typed-validation-and-save-handlers)
-on the view model. [Share a draft guard](Forms.md#share-one-draft-guard-across-commands)
-when a button and a shortcut both navigate away from a record.
-
-The Debug [binding profiler](BindingProfiler.md) now captures compiled
-trigger transitions and dispatcher waits. To compare runs, use
-`dotnet typed-xaml profile after.json --compare before.json`.
-Recapture both runs with version 3.9 for per-binding deltas. The CLI can
-still read older reports. In Visual Studio 2026, use F12 on an entry in
-the original version 2 JSON to open the matching XAML.
-
-Use `dotnet build -p:TypedXamlBuildProfile=true` to see how many pages the
-compiler reused and why it ran. A local build with supported SDK generators
-can reuse the compiler in the same MSBuild process. To keep a fresh process
-for each compilation, set `TypedXamlReuseCompilerProcess` to `false`.
-
-For a trusted .NET 10 WPF app, [watch saved expression edits](ExpressionHotReload.md)
-with `dotnet typed-xaml watch Loans.csproj`. This experiment supports a small
-set of one-way expressions. Rebuild for a change to the binding inputs.
-
-## What's new in 3.8
-
-Existing views can keep their markup. Generated Boolean checkboxes now
-center in tall rows, including while editing. Explicit WPF column styles
-remain in control. Replacing a row in place can update summaries without
-enumerating the whole view.
-
-- **Migration.** Update the CLI and extension with the compiler. Review
-  [constructor evidence or choose the model](Migration.md#choose-a-runtime-model-38).
-  Automatic conversion now covers more formatting and Boolean visibility
-  cases. Preview changes before applying them. To adopt a check in CI
-  with known failures, [record a baseline](Migration.md#fail-ci-only-for-new-broken-bindings-38).
-- **Forms.** Keep the current discard prompt or supply a
-  [save handler](Forms.md#protect-a-draft-when-switching-rows). Use a stable
-  selection key when saving replaces the rows. Enable individual field
-  reverts with `ChangeSummary.AllowRevert`.
-- **Conditional content.** Use [Boolean expressions](ControlFlow.md) in
-  `tx:If` and `tx:Load`. On an enum `tx:Switch`, set `Exhaustive="True"`
-  to find named values without cases.
-- **Grids.** Enable [filter headers](GridEditing.md#filter-from-the-column-headers)
-  or defer changes to bound filters. For [rectangular paste](GridPaste.md),
-  supply a single handler in the optional Controls package. The application
-  decides when all proposed changes are valid and commits them together.
-- **Diagnostics.** [Profile measured binding sites](BindingProfiler.md)
-  in a Debug build. The [expression Hot Reload experiment](ExpressionHotReload.md)
-  uses saved XAML and the repository watch driver. It has a narrower
-  scope than general WPF Hot Reload.
-
-To return to 3.7, remove the new grid and form options, revert expression
-guards to Boolean properties, remove `Exhaustive`, and stop any expression
-watch session. Remove profiler calls and update CI commands before reverting
-your package, tool and extension versions. Rebuild and verify your views.
-
-## What's new in 3.7
-
-Existing views need no new project switches. Build them first. Then try
-one change at a time using the [Checkout grid](../samples/EquipmentCheckout/Verification/Grid37Probe.xaml).
-
-- Search [nested paths and lookup labels](GridEditing.md#search-and-sort).
-  A key-backed lookup still filters by the stored key. Test a missing customer,
-  a renamed supplier and a pending edit. Numeric expression summaries use
-  unrounded values, including rows outside the viewport.
-- For a read-only grid with one selected row, [guard a draft](Forms.md#protect-a-draft-when-switching-rows)
-  with an explicit two-way selection binding and link changed fields to their
-  editors. [Scope palette gestures](Controls.md#navigation-and-commands) to
-  an ancestor. Remove duplicate host input bindings for those gestures.
-- Pass typed arguments to [localized labels](SimpleXaml.md#format-localized-labels).
-  When translation checking is enabled, keep the same placeholder indices
-  across cultures. Translators can reorder them.
-- Pair the 3.7 VSIX with the 3.7 compiler for
-  [Type this view…](Migration.md#type-this-view-in-visual-studio-37).
-  The preview describes changes to the current buffer. Check the runtime
-  type and the bindings kept in WPF before applying it.
-
-To roll back a version-only upgrade, restore the previous package references
-and rebuild. Before returning to 3.6, undo any 3.7-only syntax. In particular,
-remove the guard and restore your original selection update trigger together,
-restore host keyboard bindings and move calculated summaries to row properties.
-Keep any supported migration edits you have verified against the old compiler.
-
-## What's new in 3.6
-
-- **[Direct DataGrid cells](GridEditing.md#direct-display-cells)** follow eligible paths such as `Name`, `Customer.Name`, and read-only inline expressions such as `<Column Bind="{= Price * Quantity}" Format="N2" />` or `{= $'{First} {Last}'}`. The display cell tracks changes across operands and dotted hops.
-- **[Compiled trigger conditions](#direct-datagrid-cells-and-datatriggers-in-36)** support path and `{= ...}` expression conditions in `DataTrigger` and `MultiDataTrigger` in inline styles and on named children of a data template, including dotted hops.
-- **[`tx:Match`](ControlFlow.md#match-on-a-runtime-type)** selects a branch by CLR type. Each `tx:When` narrows the data context. The compiler checks whether the branch can run.
-- **[Theme parity](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup)** compares explicit keys, implicit control styles and implicit data templates across dictionaries in the same `tx:ThemeGroup` (`TX0242`).
-- **[Localization](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc)** checks `{Loc SaveButton}` against `tx:LocSource` (`TX0243`). Keep using the C# designer property name even when the underlying key contains spaces or punctuation. Enable `TypedXamlCheckTranslations` to warn about missing strings in existing satellite files (`TX0244`).
-- **Parameterized calls** can pass literals, enum members, named arguments and nested properties, for example `{Call Export('csv', true)}`.
-- **[Performance analysis](Migration.md#analyze-performance-and-allocations)** checks virtualization, template bindings and resources. Run `dotnet typed-xaml analyze MyApp.sln --perf --json`, or preview suggested `PERF001` and `PERF005` edits with `--perf --fix`. Review the preview before adding `--apply`. Measure the effect in your own application.
-
-Visual Studio offers completions for the new syntax, suggests corrections for
-localization keys (`TX0243`), inserts missing theme resources from a peer
-dictionary (`TX0242`), and navigates typed properties in grid paths and trigger
-conditions. Editor support follows the capabilities of the referenced compiler.
-
-### Check an existing grid
-
-Generated single-line column text is now vertically centered in display
-and edit mode. Check tall rows for any padding you added to compensate for
-the old alignment. Native WPF columns and custom editing templates keep
-their own alignment.
-
-Use `<Column Bind="Rate" Editable="True" Format="N2" />` to show two
-decimal places while editing the original number. Copying a formatted
-cell or a bound lookup gives the displayed text. If a spreadsheet or
-importer expects a raw number or a key, supply an explicit
-`ClipboardContentBinding="{Binding Rate}"` or `"{Binding SupplierId}"` on
-the corresponding column.
-
-Try [filters and summaries](GridEditing.md#summarize-the-filtered-rows)
-and [tracking unsaved changes](Forms.md#track-unsaved-input) after the
-version-only upgrade works. Before rolling back to 3.3.0, revert any
-XAML that uses the new options.
-
----
-
-## 1. Opt-in direct bindings
-
-If you enabled direct bindings in RC1, WPF now handles edits unless you
-also enable `TypedXamlDirectTwoWayBindings`. To try display bindings and
-see which properties use WPF, add this to your `.csproj`.
-
-```xml
-<PropertyGroup>
-  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
-  <!-- Experimental. Send edits to the model through generated setters. -->
-  <TypedXamlDirectTwoWayBindings>false</TypedXamlDirectTwoWayBindings>
-  <!-- Optional: emit TX0241 coverage per view and a reason for each binding -->
-  <TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>
-</PropertyGroup>
-```
-
-`TypedXamlDirectBindings` alone covers display bindings (`OneWay` and `OneTime`).
-WPF keeps handling edits. Set `TypedXamlDirectTwoWayBindings` to `true` to include
-the two-way controls listed below. It is experimental, and has no effect
-without `TypedXamlDirectBindings`.
-
-### Upgrade and rollback
-
-Start by changing only the package version. Match the Controls version if you
-use it. Keep direct bindings off and exercise an existing edit, validation
-error, save and cancel. Then enable direct bindings and the report above,
-rebuild and compare the same actions. Check the output for `TX0241`.
-
-A direct target keeps no persistent WPF binding expression for that property. Keep ordinary
-`{Binding}` on properties where application or control code calls
-`GetBindingExpression`, `UpdateSource` or `UpdateTarget`. WPF owns two-way
-edits on notifying paths inside a declared `BindingGroup` or `ItemBindingGroup`
-so that commit and cancel act on the same pending values. In inline DataGrid
-cell and row detail templates, pending text edits also use WPF so a row can
-commit before focus moves. Explicit `UpdateSourceTrigger=PropertyChanged`
-without a delay remains eligible for direct updates outside declared groups.
-Use ordinary WPF bindings for groups introduced only at runtime, editors
-defined in shared templates outside the group or writes to non-notifying models.
-
-To return to the default path, remove `TypedXamlDirectBindings` or set it to
-`false` and rebuild. To roll back a version-only upgrade, restore your previous
-package references and rebuild. Revert any use of 3.0-only component attributes
-or syntax before returning to 2.x. For example, replace `Editable="True"` on
-string and non-nullable Boolean columns with `IsReadOnly="False"`. Use WPF
-columns for [numeric and nullable edits](SimpleXaml.md#edit-compact-columns)
-when rolling back. Restore the previous CLI version if you updated it.
-
-### Eligible bindings
-
-- `OneWay` and `OneTime` `{Bind Path}` (single-hop and multi-hop `Order.Customer.Name`, null-safe)
-- `{= CSharpExpr}` inline expressions, `{Visible Flag}`, `{tx:Not Flag}` use generated C# when supported
-- With `TypedXamlDirectTwoWayBindings`, `TwoWay` on:
-  - `TextBox.Text` (`LostFocus`, `PropertyChanged`, and `Debounce=200`)
-  - `CheckBox` / `ToggleButton.IsChecked`
-  - `Slider` / `ScrollBar.Value`
-  - `ListBox` / `ComboBox` / `Selector` (`SelectedItem`, `SelectedIndex`, `SelectedValue`)
-  - `DatePicker.SelectedDate`
-  - `Expander.IsExpanded`
-- Inline `DataTemplate`s (`__TxDirectTemplate_*` with `BindingOperations.DisconnectedSource` recycling guards)
-- `StringFormat`, `FallbackValue`, and `TargetNullValue` (strings, booleans, numerics, enums)
-- Automatic `PresentationSource` detach and reattach. Clearing the data context restores the dependency property default or applies `FallbackValue`. Reattaching to the same model preserves `OneTime` snapshots and pending single-property `LostFocus` edits when the underlying text has not changed.
-
-An edit that waits for `Debounce` is written to its own model if the view closes or its data context changes first.
-
-In 3.3, a direct two-way `TextBox` uses a temporary WPF `OneTime` binding
-when incoming text changes and undo is enabled. Its source is the string
-already read by the generated code. This clears the previous edit history
-without changing `IsUndoEnabled` or `UndoLimit`. A synchronous `TextChanged`
-handler can see the temporary binding. Generated code removes it before
-returning unless the handler replaced it. Custom subclasses keep their own setter.
-
-A model echo of the same text preserves Undo and Redo. Like WPF, reusing an
-editor across two rows with **identical text** can also retain history.
-Use [editors created on demand](SimpleXaml.md#edit-compact-columns) when
-each row needs a fresh edit session.
-
-By default, each matching worker notification on a direct listener queues
-a separate callback at `DispatcherPriority.Normal`. A callback reads the
-current value when it runs. Two changes can therefore cause two reads of
-the same value. When a row is rebound, its old listener releases the model
-and view even if the dispatcher still has a callback queued for it.
-
-### Batch worker text updates in 3.2 (experimental)
-
-For dashboards where only the latest value matters, opt in per project.
-Leave this off if every read or its order relative to other dispatcher
-callbacks matters.
-
-```xml
-<PropertyGroup>
-  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
-  <TypedXamlBatchWorkerText>true</TypedXamlBatchWorkerText>
-</PropertyGroup>
-```
-
-```xml
-<TextBlock Text="{tx:Bind Borrower, Mode=OneWay}" />
-```
-
-While one refresh is queued, further worker notifications for the same
-property share that refresh. The UI thread reads the current value when the
-callback runs. This can skip intermediate getter calls even across unrelated
-dispatcher callbacks. It does not change what other model subscribers receive.
-
-Only direct listeners observing a single property for one-way
-`TextBlock.Text` displays qualify. Nested paths, expressions, editors and
-mixed listeners keep ordinary delivery. UI-thread notifications still run
-immediately. Wildcards and custom event arguments get their own deliveries.
-Remove `TypedXamlBatchWorkerText` or set it to `false` and rebuild to restore
-one callback per matching event.
-
-### Direct formatting in 3.5
-
-In 3.5, a direct display can handle composite `StringFormat`,
-interpolated strings and more Boolean-to-`Visibility` expressions. Run with
-`TypedXamlDirectBindingsReport` to check which expressions qualify.
-
-Check prices and dates if the UI thread's culture differs from the view's
-`Language`. A direct interpolation such as `{= $"{Price:N2}"}` follows the
-target's `Language`, including changes at runtime. A C# interpolation on the
-WPF expression path uses the thread culture. Pass an explicit culture to
-`string.Format` when the choice must be independent of the binding engine.
-Unformatted text bindings to `DateOnly`, `TimeOnly` and `DateTimeOffset`
-use WPF's converters to preserve their handling of midnight and minimum values.
-
-### Coalesce worker updates across views in 3.5 (experimental)
-
-For grids and item templates with high-frequency worker notifications across
-many realized rows, opt in per project to coalesce `Dispatcher.BeginInvoke`
-calls and per-listener property bursts on a shared per-dispatcher queue.
-Leave this off if every intermediate worker read or its order relative to
-other dispatcher callbacks matters.
-
-```xml
-<PropertyGroup>
-  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
-  <TypedXamlSharedDispatcherQueue>true</TypedXamlSharedDispatcherQueue>
-</PropertyGroup>
-```
-
-While a drain is queued on a dispatcher, worker notifications across views
-and templates share that drain and coalesce repeated updates per property
-on each listener. For view and template listeners, custom
-`PropertyChangedEventArgs` subclasses keep their own deliveries.
-UI-thread notifications still run synchronously outside an explicit
-[batch scope](#batch-synchronous-ui-changes).
-For a coalesced property the first pending notification supplies the logical
-execution context, and the getter reads the current value on the dispatcher.
-The dispatcher keeps its own culture and synchronization context. A producer
-that suppresses execution context flow uses the dispatcher's context.
-The shared queue takes precedence over `TypedXamlBatchWorkerText`. Turn off
-both options and rebuild to restore one dispatcher callback per matching
-event on those listeners.
-
-Direct grid cells already combine repeated worker updates into one pending
-read per cell. In 3.7 the shared queue also lets different cells share a
-dispatcher callback. Recycled cells discard stale work. The option remains
-off by default.
-
-Starting in 3.9, compiled data triggers can also share the dispatcher
-callback when this option is on. Recheck applications that rely on
-interleaving worker changes with other dispatched work.
-
-### Direct DataGrid cells and DataTriggers in 3.6
-
-Enable `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in a project
-with class-backed native views. The setting remains opt-in. Use
-`TypedXamlDirectBindingsReport` to see the route for each binding (`TX0241`).
-
-A compact `<Column Bind="Customer.Name" />` can update its display through
-generated property accessors. The cell follows `INotifyPropertyChanged` at
-each notifying level, drops old subscriptions on replacement and shows an
-empty value for a missing customer. Read-only expression columns such as
-`<Column Header="Total" Bind="{= Price * Quantity}" Format="N2" />` and
-`<Column Header="Name" Bind="{= $'{First} {Last}'}" />` (including dotted hops
-such as `Customer.Discount * Price`) also compile directly into the cell's
-`TextBlock`, update live on UI and worker threads, and copy formatted text
-using the grid's `Language`. Editing and the clipboard on path columns keep
-their WPF bindings. If your app replaces a path column's `Binding` in code,
-WPF also handles display for that column. See
-[eligibility and fallback](GridEditing.md#direct-display-cells).
-
-In a typed `DataTemplate` or `HierarchicalDataTemplate`, generated C# can
-evaluate a `DataTrigger` or a `MultiDataTrigger` with two or more conditions,
-using simple paths, `{= ...}` (or `{Bind = ...}`) expressions, or a mix of both.
-An ordinary WPF property trigger applies the setters, so clearing a local
-value or binding restores the active trigger immediately.
-Put the trigger in an inline `Style.Triggers` on the child, or use
-`DataTemplate.Triggers` with a named target in the template. Amounts over
-100 turn the label crimson. An overdue loan also gets a bold label if it
-hasn't been archived and the customer has a positive balance.
-
-```xml
-<DataTemplate DataType="{x:Type local:Loan}">
-    <TextBlock x:Name="Label" Text="{Bind Title}">
-        <TextBlock.Style>
-            <Style TargetType="TextBlock">
-                <Style.Triggers>
-                    <DataTrigger Binding="{= Amount > 100}" Value="True">
-                        <Setter Property="Foreground" Value="Crimson" />
-                    </DataTrigger>
-                </Style.Triggers>
-            </Style>
-        </TextBlock.Style>
-    </TextBlock>
+<DataTemplate DataType="{x:Type local:OrderEditor}">
+    <TextBlock x:Name="Label" Text="{Bind Name}" />
     <DataTemplate.Triggers>
         <MultiDataTrigger>
             <MultiDataTrigger.Conditions>
-                <Condition Binding="{Bind IsOverdue}" Value="True" />
-                <Condition Binding="{= !IsArchived &amp;&amp; Customer.Balance > 0}" Value="True" />
+                <Condition Binding="{Bind IsLive}" Value="True" />
+                <Condition Binding="{= Price > 100}" Value="True" />
             </MultiDataTrigger.Conditions>
             <Setter TargetName="Label" Property="FontWeight" Value="Bold" />
         </MultiDataTrigger>
     </DataTemplate.Triggers>
 </DataTemplate>
-```
+~~~
 
-Each condition reads a simple row property (`{Bind Name}` or `{tx:Bind Name}`)
-or an eligible compiled expression (`{= Amount > 100}`, `{= Status != RowState.Closed}`,
-`{= Customer?.Address?.Zip == '10001'}`, or `{Bind = ...}`) and compares it to
-a literal. Supported comparison types include `bool`, `string`, `int`, `long`,
-enums and nullable forms of the value types. Dotted hops track
-`INotifyPropertyChanged` along each intermediate object and detach replaced
-owners cleanly. Setters can assign literal values to `Foreground`,
+WPF still applies the setters. Eligible literals include `Foreground`,
 `Background`, `Opacity`, `Visibility`, `FontWeight`, `FontStyle`,
-`TextDecorations` and `IsEnabled`. Later matching setters win. A named
-template setter can override a literal on its target. An inline style trigger
-that competes with a local value stays on WPF, as do bindings on the affected
-property, actions, dynamic resources, and expressions that need collection
-`.Count` signals or `string.Format`. A misspelled typed path or invalid
-expression still produces a compile error (`TX0215` / `TX0201`).
+`TextDecorations` and `IsEnabled`. Later matching setters win. Named
+template setters can override a literal on the target. Inline style
+conflicts with local values, actions, dynamic resources, collection
+`Count` dependencies and `string.Format` can keep a condition on WPF.
 
-Raise `PropertyChanged` for each condition whose value changed. If `IsOverdue`
-is computed from `Due`, changing the date should also notify `IsOverdue`.
-A direct trigger reuses the last value of any condition that did not notify.
-When WPF disconnects a recycled item, the trigger drops queued updates
-from the previous row and evaluates the new row on reconnection.
-If you replace a child's inline style, its trigger stops listening.
-Reusing that style on another child makes it follow that child's
-`DataContext`. Named template triggers continue to follow the template item.
-See the [direct cell and trigger measurements](BindingComparison.md#direct-cells-and-triggers-in-36).
+Notify every condition that changes, including computed properties.
+The trigger can reuse results for inputs that didn't notify. A moved inline
+style follows its new child. Named template triggers follow the template
+item. [Verify trigger coverage](Migration.md#verify-which-template-triggers-compile-directly)
+before measuring the effect.
 
-### Select by nullable value in 3.2
+<a id="direct-formatting-in-35"></a>
 
-With both direct binding options enabled, the compiler can handle a
-single-select `ListBox` or non-editable `ComboBox` and its selection together.
-For example, `LoanNumbers` can contain `int` values and `LoanNumber` can be
-`int?`. Clearing the selection writes `null`.
+### Direct formatting
 
-```xml
-<ListBox ItemsSource="{tx:Bind LoanNumbers}"
-         SelectedItem="{tx:Bind LoanNumber, Mode=TwoWay}" />
-<ComboBox ItemsSource="{tx:Bind Suppliers}" DisplayMemberPath="Name"
-          SelectedValuePath="Id" SelectedValue="{tx:Bind SupplierId, Mode=TwoWay}" />
-```
+Use `StringFormat=N2` or a supported single placeholder such as
+`StringFormat='Total {0:N2}'`. Leading braces, repeated placeholders,
+alignment, custom converters and object-valued display paths can retain
+WPF conversion. Unformatted `DateOnly`, `TimeOnly` and `DateTimeOffset`
+text uses WPF converters for midnight and minimum values.
 
-For `SelectedValue`, use a stable, read-only or init-only key on a sealed,
-non-notifying item. The key must match the underlying type of the nullable
-property. Use one property for the key and one for the selection. The compiler
-keeps ambiguous pairs on WPF. TX0241 on `ItemsSource` includes the reason the
-selection fell back when available.
+Check prices and dates when the UI thread's culture differs from the
+view's `Language`. A direct interpolation such as `{= $"{Price:N2}"}`
+follows the target language and changes at runtime. A C# interpolation
+on the WPF expression path uses thread culture. Use `string.Format` with
+an explicit culture if the format must be independent of the engine.
 
-Direct edits read back the value accepted by the setter. If a setter silently
-rejects or normalizes a key, the direct selector restores the accepted selection.
-WPF can leave the clicked row selected. Use ordinary `{Binding}` for both
-properties if the application depends on that behavior or changes selection
-mode through external styles or code.
+### Skip updates from inactive branches
 
-### When WPF handles the binding
+In 3.11, try one page before enabling `TypedXamlActiveBranches` project-wide.
 
-Check [TX0241](Diagnostics.md#tx0241) for each binding decision. WPF handles
-`Popup.IsOpen`, an `ItemsSource` whose selection or editable text is bound
-by WPF, two-way edits with a XAML handler such as `TextChanged`, and
-two-way paths through interfaces or abstract classes.
+~~~xml
+<PropertyGroup>
+  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+</PropertyGroup>
+<ItemGroup>
+  <Page Update="Views\Orders.xaml" TypedXamlActiveBranches="true" />
+</ItemGroup>
+~~~
 
-Unnamed content inside a control that XAML defines, such as
-`<local:Card><TextBlock .../></local:Card>`, sits outside the view's name
-scope. Give the element an `x:Name` only if that control has no XAML of
-its own. WPF also handles nested data contexts that need their own
-binding source, implicit binding modes on custom controls, searchable
-ComboBox item sources, `Delay`, explicit source updates and default
-update triggers on derived controls. For a direct text editor with a
-pause before writing, use `Debounce=200`.
+An omitted page value follows the project, which defaults to off. Use
+`false` on a page to override a project-wide `true`. This optimization is
+inactive during expression Hot Reload.
 
-Eligible direct displays can format nullable values and a single
-placeholder such as `StringFormat='Total {0:N2}'`. For a bare number,
-use `StringFormat=N2`. The text refreshes when the inherited `Language`
-changes. WPF handles leading braces, repeated placeholders, alignment,
-custom converters and object-valued display paths. This preserves type
-converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A
-property with its own `NameChanged` event or a registered dependency
-property can use WPF notifications within a checked path.
+~~~xml
+<TextBlock Text="{= IsLive ? (HasPrice ? PriceLabel : PendingLabel) : SavedLabel}" />
+<tx:If When="{= IsLive &amp;&amp; HasPrice}">
+    <Button Content="Refresh" />
+</tx:If>
+~~~
 
-Direct two-way `SelectedIndex` follows moves, insertions and removals in the selector's item view. Bind both `ItemsSource` and `SelectedIndex` with `{Bind}` to use this path. If either needs WPF, both stay together so switching models preserves the incoming selection.
+With `IsLive` false, a `HasPrice` notification alone can skip both
+evaluations. Returning to live reads the latest values. Properties shared
+between branches, the active guard and dependencies needed to refresh
+computed values still count. Short-circuit Boolean operators follow the
+same rule. Escape `&&` as `&amp;&amp;` in XML.
 
-When the declared owner or value of the final property implements `INotifyDataErrorInfo`, WPF handles the binding and updates validation errors. For a setter that throws on invalid input, use `ValidatesOnExceptions=True` to display errors. Direct writes trace rejected edits and allow the next edit. A failed getter uses `FallbackValue` or the target property default. Cancellation and critical runtime exceptions propagate.
+Eligible `MultiDataTrigger` conditions can skip simple inputs guarded by
+the same earlier condition. Eligible `tx:If` and `tx:Load` guards use the
+view's model. External styles or code that switch a parent model can make
+this unsuitable for a page. A cast relying on a null check stays in the
+original direct expression with all notifications so C# retains its
+nullable proof.
 
-Direct paths can read C# nullable members such as `Amount.Value` and `Amount.HasValue`. WPF path lookup sees a boxed value instead. Bind to `Amount` itself when sharing a path with stock WPF.
+Use side-effect-free getters and resolve [TX0247](Diagnostics.md#tx0247).
+Tracking adds work when every input matters. [Measure inactive inputs](BindingProfiler.md#find-inactive-expression-and-trigger-inputs)
+before enabling the option across an app.
 
-For a display-only copy that should never show validation errors, you can explicitly disable notify-data validation on that binding. The editor still displays errors, and the preview can update directly.
+<a id="batch-worker-text-updates-in-32-experimental"></a>
 
-```xml
-<TextBox Text="{tx:Bind Draft.Name, Mode=TwoWay}" />
-<TextBlock Text="{tx:Bind Draft.Name, ValidatesOnNotifyDataErrors=False}" />
-```
+### Batch worker text updates
 
-The build decides from the XAML and declared types. Keep direct bindings off, or use `{Binding}` for the property, in these cases:
+By default, a direct view listener posts one normal-priority callback
+per matching worker notification. Each callback reads the latest value,
+so several can read the same value.
 
-- The model is declared as a class without `INotifyDataErrorInfo`, but a subclass used at runtime adds it. The editor does not show those errors.
-- Code sets the `DataContext` of a child element. A direct binding keeps using the view's model.
-- Code removes part of the view and keeps using it. A direct binding belongs to the view, not to the removed element.
-- A style in another file binds the selection of a list whose `ItemsSource` is direct.
-- A subclass registers its own change handler in its constructor and expects the model to be updated first.
+With direct bindings enabled, experimental `TypedXamlBatchWorkerText=true`
+shares a pending refresh for a single-property, one-way `TextBlock.Text`
+listener. Nested paths, expressions, mixed listeners, editors, custom event
+arguments and wildcard notifications keep ordinary delivery. UI-thread
+notifications still run immediately.
 
-Closing a view normally saves a pending debounced edit. Cancelling a modal dialog with Escape, Cancel or the close button discards the edit. Set `DialogResult = true` to accept the dialog. WPF discards pending debounced edits on close.
+<a id="coalesce-worker-updates-across-views-in-35-experimental"></a>
 
-Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDataErrors=True`, `ValidatesOnExceptions`, custom `Converter`, `RelativeSource`, `Style` setters/triggers, or `Items.Search`/`SortBy`/`Filter` automatically fall back to stock WPF bindings with zero changes to your XAML.
+### Coalesce worker updates across views
 
-In 3.1 a [named sibling text display](SimpleXaml.md#bind-to-a-named-element-or-ancestor)
-can use direct updates. WPF handles other `ElementName` paths.
+For frequent updates across many listeners, try the experimental shared queue.
 
----
+~~~xml
+<PropertyGroup>
+  <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
+  <TypedXamlSharedDispatcherQueue>true</TypedXamlSharedDispatcherQueue>
+</PropertyGroup>
+~~~
 
-## 2. Reactive component authoring
+Views, templates, direct cells and compiled triggers can share a dispatcher
+callback. Repeated worker changes can share one read per property and
+listener. Direct cells already merge repeated updates to the same cell.
+View and template listeners preserve separate deliveries for custom event
+arguments. The first pending notification supplies the logical execution
+context. The dispatcher keeps its culture and synchronization context.
+Suppressing context flow uses the dispatcher's context.
 
-Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.8.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
+The shared queue takes precedence over worker text batching. Disable
+both if intermediate reads or order relative to other callbacks matter.
+Other model subscribers still receive each notification.
 
-**`QuickFilterBar.xaml`**
-```xml
+### Batch synchronous UI changes
+
+With the shared queue and direct bindings enabled, group synchronous
+changes on the owning UI dispatcher.
+
+~~~csharp
+using (TypedXaml.Wpf.BindingBatch.Begin(Dispatcher))
+{
+    foreach (var price in prices)
+        model.Price = price;
+}
+~~~
+
+Eligible displays read the latest value when the outermost scope closes.
+Separate records still require separate reads. Direct two-way bindings,
+lists feeding two-way selectors and data triggers retain synchronous UI
+behavior. Outside an explicit scope, UI notifications still run immediately.
+
+Close the scope before awaiting, opening a dialog or pumping dispatcher
+work. A getter failure can make disposal throw. The stock verification build
+and [ejected projects](Migration.md#eject-a-native-project) keep the calls
+without coalescing.
+
+<a id="2-reactive-component-authoring"></a>
+
+## Reactive component authoring
+
+Existing view models and Toolkit commands can stay in place. For a new
+component that owns its own state, add the following files to a .NET 10
+WPF project with the core package and compact syntax enabled. The partial
+property requires C# 13 or newer.
+
+**QuickFilterBar.xaml**
+
+~~~xml
 <UserControl x:Class="MyApp.QuickFilterBar">
   <Grid Columns="*,Auto,Auto" Spacing="8">
     <TextBox Text="{Bind Query, Mode=TwoWay, Debounce=200}" Placeholder="Filter..." />
@@ -658,10 +455,11 @@ Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.8.0. Bind a li
     <Button Column="2" Content="Reset" Command="{Bind ResetCommand}" />
   </Grid>
 </UserControl>
-```
+~~~
 
-**`QuickFilterBar.xaml.cs`**
-```csharp
+**QuickFilterBar.xaml.cs**
+
+~~~csharp
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows.Controls;
@@ -675,47 +473,48 @@ public partial class QuickFilterBar : UserControl
     public QuickFilterBar() => InitializeComponent();
 
     [Prop] public partial ObservableCollection<string>? Source { get; set; }
-    [Observable] private string query = ""; // [State] is also supported as an alias
+    [Observable] private string query = "";
 
     public bool HasFilter => Query.Length > 0;
     public int MatchCount => Source?.Count(name => name.Contains(Query, System.StringComparison.OrdinalIgnoreCase)) ?? 0;
     public string Summary => HasFilter ? $"{MatchCount} of {Source?.Count ?? 0}" : $"{Source?.Count ?? 0} total";
 
-    // ResetCommand follows HasFilter as the query changes.
     [Command(CanExecute = nameof(HasFilter))]
     public void Reset() => Query = "";
 }
-```
+~~~
 
-- **`[Component]`** lets the compiler infer the root `DataType` from the view class.
-- **`[Observable]` and `[State]`** are interchangeable aliases on private fields and partial properties.
-- WPF components observe tracked collections weakly before first mount.
-  Mounted components use direct events. Removing a component from its presentation
-  source detaches it until reattachment. The generator emits a shared helper
-  only for projects with WPF components that track collection changes.
-- **`[Command]`** generates an `ICommand` with up to one caller-supplied parameter. Task commands can also receive progress and cancellation arguments. Changes to tracked dependencies raise `CanExecuteChanged`.
-- **Data context** — A `[Component]` window sets its own `DataContext`. A `UserControl` or `Page` sets it on its root content element so the parent can still bind `Source`. A local value or binding on that target takes precedence.
+Bind the parent's collection of names to `Source`. The generated
+`ResetCommand` follows `HasFilter` as the user types.
 
-If you used `[Component]` on another control in RC1, set the data context
-of its inner content yourself. Do the same if you override `OnInitialized`
-or a base class seals it. See [TX2508](Diagnostics.md#tx2508).
-
-If a test project sees a library's internals through `InternalsVisibleTo` and
-both projects generate component attributes, you may see `CS0436`. Check
-that both named types are generated copies of the same attribute before
-suppressing the warning locally.
+- `[Component]` lets the compiler use the view class for the root type.
+  A window sets its own `DataContext`. A `UserControl` or `Page` sets it on
+  the root content so the parent can still bind `Source`. A local value
+  or binding on that target wins.
+- For other controls, an overridden `OnInitialized` or a sealed base
+  implementation, set the inner content's context yourself. See
+  [TX2508](Diagnostics.md#tx2508).
+- `[Observable]` and `[State]` work on private fields and partial properties.
+  Initialize non-nullable reference properties yourself. A declaration alone
+  doesn't supply a runtime value.
+- Components use weak collection observation before mounting, direct events
+  while attached and detach until reconnected. If friend assemblies generate
+  duplicate attributes and report CS0436, verify they are copies of the same
+  attribute before suppressing the warning locally.
 
 ### Validate a form and cancel an async command
 
 The [Checkout return form](../samples/EquipmentCheckout/Verification/ReactiveReturnProbe.xaml.cs)
-uses a reactive view model and an existing Toolkit `CheckoutDraft` in the same
-view. For a smaller version, put this model in your WPF project.
+combines a reactive model with an existing Toolkit draft. For a smaller
+example, put this model in your WPF project.
 
-```csharp
+~~~csharp
 using System.ComponentModel.DataAnnotations;
 using System.Threading;
 using System.Threading.Tasks;
 using TypedXaml.Wpf;
+
+namespace MyApp;
 
 public sealed partial class ReturnRequest
 {
@@ -728,69 +527,49 @@ public sealed partial class ReturnRequest
     private Task SendAsync(CancellationToken token) =>
         Task.Delay(1500, token); // Replace with the receipt service.
 }
-```
+~~~
 
-Set the view's DataContext to a `ReturnRequest` instance and declare its type
-with `tx:Scope.DataType`. These controls use the standard `urn:typed-xaml` prefix.
+Declare the root type with `tx:Scope.DataType="local:ReturnRequest"`.
+Map `local` to `clr-namespace:MyApp` and `tx` to `urn:typed-xaml`.
+Set the runtime `DataContext` to a `ReturnRequest` instance.
 
-```xml
+~~~xml
 <StackPanel>
     <TextBox Text="{tx:Bind Email, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
     <Button Content="Send" Command="{tx:Bind SendCommand}" tx:Button.ShowBusy="True" />
     <Button Content="Cancel" Command="{tx:Bind SendCancelCommand}" />
 </StackPanel>
-```
+~~~
 
-**State and validation.** Partial properties require C# 13 or newer. A private
-field such as `[State, Required] private string? email;` also works. Implement
-`partial void OnEmailChanged(string? oldValue, string? newValue)` for both
-values. The single-value hook and the corresponding `Changing` hooks remain
-available. DataAnnotations opt the model into `INotifyDataErrorInfo`. The
-first error query checks initial values. An existing `INotifyDataErrorInfo`
-implementation retains control. Use one validation owner per class hierarchy.
-A non-nullable partial property such as `public partial string Name { get; set; }`
-still starts as `null`. Assign it in the constructor, or use a field with an initializer.
+**State and errors.** Data annotations enable `INotifyDataErrorInfo`.
+The first error query checks initial values. An existing implementation
+retains ownership. Use one validation owner per class hierarchy. An
+unchanged message list doesn't raise another `ErrorsChanged` event.
 
-**Editing a form.** Independent rules such as `[Required]`, `[EmailAddress]`
-and numeric `[Range]` can run just for the edited scalar value. This applies
-to generated field wrappers and partial properties on sealed models. The
-generator reuses a validation context per eligible member. Cross-field rules
-such as `[Compare(nameof(Email))]`, custom validators and members with
-`[Display]` on the public property still run on every state edit with fresh
-contexts. An unchanged message list raises no new `ErrorsChanged` event.
+Independent scalar rules such as `Required`, `EmailAddress` and numeric
+`Range` can validate just the edited member on a sealed model. Cross-field
+rules, custom validators and public properties with `Display` still run
+on each state edit. Call `ValidateAllProperties()` to recheck after a
+culture switch. Write through generated properties for WPF notifications.
+A field such as `[State, Required] private string? email;` also works.
+Implement `partial void OnEmailChanged(string? oldValue, string? newValue)`
+to access both values. Single-value and `Changing` hooks remain available.
 
-Write through the generated properties to update WPF. Call
-`ValidateAllProperties()` to check the entire form again, for example after
-changing the UI culture or loading backing fields directly. A validation
-pass alone does not raise property notifications for direct field writes.
+**Computed values and guards.** A getter reading `Draft.Borrower` can
+follow notifications and draft replacement. Start with state or `[Prop]`
+and observable intermediate objects. Inherited state requires an overridable
+`OnPropertyChanged`. The generator follows calls to instance methods in
+the same class. Declare hidden dependencies with `[DependsOn("Draft.Borrower")]`
+on a computed property or guard. [TX2509](Diagnostics.md#tx2509) identifies
+untrackable input. Use `RefreshSaveCommand()` to recheck a `SaveCommand`
+guard manually. Each `CanExecuteChanged` listener uses its own captured
+context or dispatcher, or the raising thread if it has neither.
 
-**Dependencies.** A getter such as `public string Title => Draft.Borrower;`
-tracks a notifying borrower property and follows replacement of the draft.
-The same applies to command guards. Start with a state property or `[Prop]`
-and use public properties on observable intermediate objects. State in a base
-class counts if the derived class can override the base's `OnPropertyChanged`.
-Generated base classes allow it. The generator follows calls to instance methods
-of the same class. Other hidden dependencies can be declared on the getter's property or guard
-method with `[DependsOn(nameof(Email))]` or `[DependsOn("Draft.Borrower")]`.
-`TX2509` points out plain fields and automatic properties that cannot be tracked.
-For anything else, call the generated `RefreshSaveCommand()` to check the guard
-of `SaveCommand` again. Each `CanExecuteChanged` listener captures its own
-synchronization context or WPF dispatcher when subscribing. A worker thread
-can change the guard and each button receives the update on its own UI thread.
-A listener without either context runs on the thread raising the event.
+**Collection changes.** A LINQ query tracks collection membership. To
+observe a member on each notifying item, declare the item path. For example,
+an observable `Line` has a writable `Selected` property.
 
-Use declared properties when a different generator supplies the nested
-model. Collection membership changes and edits to individual items are
-separate events. A LINQ query over a collection does not subscribe to every item.
-When a listener replaces a collection during an event, a pending notification
-from the old collection is ignored. Shared collections can outlive the view
-model observing them. Custom collection wrappers should raise
-`CollectionChanged` with the wrapper itself as sender.
-
-**Item changes and batches.** Declare the row property that affects your
-summary. Use `Batch = true` if the user can change many rows at once.
-
-```csharp
+~~~csharp
 [State(Batch = true)]
 private ObservableCollection<Line> lines = new();
 
@@ -802,135 +581,84 @@ public void SelectAll()
     using (DeferLinesNotifications())
         foreach (var line in Lines) line.Selected = true;
 }
-```
+~~~
 
-`Lines[].Selected` watches one readable property on each notifying row.
-You can also put it on a command guard method. The generator follows rows
-added, removed or replaced in the collection. Duplicate references share
-one listener. Without the item path, only membership changes trigger the
-collection dependency.
-
-`Batch` works independently on a notifying collection declared with `[State]`,
-`[Observable]` or `[Prop]` and used by a computed property or command guard.
-The outermost scope refreshes each affected dependent and command once.
-You can still read current values inside the scope. Individual row events
-and the collection's own events continue immediately, including those seen
-by WPF controls. Replacing the collection refreshes immediately and clears
-pending changes from the old collection.
-
-**Async commands.** A trailing `CancellationToken` is supplied by the generated
-command. A payload can precede it. `Cancelable = true` also generates a cancel
-command. `IsRunning` stays true until all active operations finish. When
-`AllowConcurrentExecutions = true`, cancellation requests stop all currently
-cancellable executions and `ExecutionTask` represents the latest execution.
-The operation must observe its token. If a cancellation callback throws,
-`Cancel()` still signals the other operations in its snapshot before reporting
-the callback failures as an `AggregateException`.
-
-Direct callers can await `SendCommand.ExecuteAsync()` and catch exceptions.
-A cancelled execution preserves the token from the underlying task. An
-invalid null task faults that execution and allows retry. For button execution,
-faults normally propagate to the UI context. So does a cancellation that the
-command did not request, such as an HTTP timeout. Catch it in the method if it
-is expected. With
-`FlowExceptionsToTaskScheduler = true`, observe faults through `ExecutionTask`.
-
-**Upgrading task commands from preview.2.** Rebuild consumers of libraries
-that export generated task commands. Their properties now return an
-owner-specific command type implementing `ICommand`. If your class previously
-satisfied an interface such as `ISave` through the generated property,
-forward that interface member explicitly.
-
-```csharp
-ICommand ISave.SaveCommand => SaveCommand;
-```
-
-A trailing `CancellationToken` now comes from the command, even when
-`Cancelable` is omitted. If you previously supplied the token through
-`CommandParameter`, that value no longer controls cancellation. Call
-`SaveCommand.Cancel()` or pass your own request object containing the
-token. Remove the injected token from any `CanExecute` guard. A guard
-may take the request object or no parameters.
-
-**Command progress.** Opt in on a task command and bind to its `Progress`.
-Report values in the same units as the progress bar.
-
-```csharp
-[Command(Progress = true, Cancelable = true)]
-private async Task UploadAsync(IProgress<double> progress, CancellationToken token)
-{
-    var files = Files.ToArray();
-    for (int i = 0; i < files.Length; i++)
-    {
-        await UploadFileAsync(files[i], token);
-        progress.Report(100d * (i + 1) / files.Length);
-    }
-}
-```
-
-```xml
-<ProgressBar Maximum="100" Value="{tx:Bind UploadCommand.Progress}" />
-```
-
-An optional command parameter comes first, followed by `IProgress<double>`
-and an optional cancellation token. Start on the UI thread so worker reports
-can use its synchronization context. Queued updates may coalesce. The last
-delivered value stays visible until the next run resets it to zero. Reports
-after cancellation or completion are ignored. Use a single execution per
-progress command. With `Progress` omitted, an existing `IProgress<double>`
-argument remains an ordinary command parameter.
+Duplicate item references share a listener. The outermost scope refreshes
+each affected dependent and command once. WPF still receives individual
+row and collection events. Replacing the collection refreshes immediately
+and discards pending work from the old one. Custom wrappers should raise
+`CollectionChanged` with themselves as sender. `Batch` works for notifying
+collections declared with `[State]`, `[Observable]` or `[Prop]`.
 
 ### Prevent double submissions
 
-Return `Task` from asynchronous commands. The generated command disables itself while the task is pending, unless you set `AllowConcurrentExecutions = true`.
+Return `Task` from asynchronous commands. A generated command disables
+itself until completion unless `AllowConcurrentExecutions = true`.
+An `async void` command has no observable completion and can run twice.
 
-```csharp
-[Command]
-private async Task SaveAsync() => await repository.SaveAsync();
-```
+- A command accepts at most one caller-supplied parameter. A trailing
+  `CancellationToken` comes from the command. `Cancelable = true` adds
+  a cancel command. The operation must observe the token.
+- With concurrent execution, `IsRunning` stays true until all operations
+  finish. `ExecutionTask` represents the latest. `Cancel()` signals all
+  currently cancellable executions before reporting any cancellation
+  callback failures as an `AggregateException`.
+- Direct callers can await `SendCommand.ExecuteAsync()`. For button
+  execution, faults and unexpected cancellation normally propagate to
+  the UI context. Catch expected timeouts in the method. With
+  `FlowExceptionsToTaskScheduler = true`, observe `ExecutionTask`.
+- For progress, use `[Command(Progress = true, Cancelable = true)]` on a
+  task method accepting an optional payload, `IProgress<double>` and an
+  optional trailing token, in that order. Bind to `UploadCommand.Progress`
+  for `UploadAsync`. Start on the UI thread, use the progress bar's units
+  and keep a single execution. Queued reports may coalesce. The next run
+  resets progress. Late reports are ignored. Without `Progress = true`,
+  an `IProgress<double>` argument stays an ordinary parameter.
 
-This generates `SaveCommand`. The compiler still accepts `async void` for compatibility. With that signature the command cannot observe completion, so a second click can start another save while the first is pending. Change the return type to `Task` to enable the guard.
+If a library still exposes task commands generated by a 3.0 preview,
+rebuild its consumers. Generated task commands use an owner-specific
+`ICommand` implementation. An interface can forward it explicitly with
+`ICommand ISave.SaveCommand => SaveCommand;`. Remove injected tokens from
+guards and command parameters. Use `SaveCommand.Cancel()` or wrap an
+application-owned token in a request. The [3.0.0 guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/v3.0.0/docs/Upgrade3.md)
+covers preview-specific transitions.
 
----
+<a id="3-ai-assistant-rules-cli"></a>
 
-## 3. AI Assistant Rules CLI
+## AI assistant rules CLI
 
-Install the CLI separately. A local tool manifest pins its version for
-the repository.
+With the [CLI installed](Migration.md#install-the-cli-and-visual-studio-extension),
+review the suggested rules without writing a file.
 
-```powershell
-dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.10.0
-```
+~~~powershell
+dotnet typed-xaml ai-rules --stdout
+~~~
 
-If the manifest already lists the tool, use `dotnet tool update` in place of
-`dotnet tool install`. After cloning a repository with a tool manifest, run
-`dotnet tool restore`.
+For file output, pass `--format agents`, `copilot`, `cursor` or `llms`.
+The defaults are `AGENTS.md`, `.github/copilot-instructions.md`,
+`.cursor/rules/typed-xaml.mdc` and `llms.txt` respectively. Output creates
+a new file. If you already maintain instructions, use `--output new-rules.md`
+and merge the parts you want.
 
-Run `dotnet typed-xaml ai-rules --stdout` to review the rules. File output creates a new file. If you already maintain instructions, use `--output new-rules.md` and merge the sections you want.
+<a id="4-control-defaults"></a>
 
-```powershell
-dotnet typed-xaml ai-rules --format copilot   # .github/copilot-instructions.md
-dotnet typed-xaml ai-rules --format agents    # AGENTS.md
-dotnet typed-xaml ai-rules --format cursor    # .cursor/rules/typed-xaml.mdc
-dotnet typed-xaml ai-rules --format llms      # llms.txt
-dotnet typed-xaml ai-rules --stdout           # print to terminal
-```
+## Control defaults
 
----
+These changes apply when upgrading `TypedXaml.Wpf.Controls` from 2.x,
+even with direct bindings off.
 
-## 4. Control defaults
-
-These apply to `TypedXaml.Wpf.Controls` even with direct bindings off.
-
-| Property | 2.x | 3.0 |
-|---|---|---|
-| `Rating.Value`, `Pagination.Page`, `FilePathBox.Path`, `Drawer.IsOpen`, `StepBar.StepIndex`, `FileDropZone.SelectedFiles` | Binds one-way unless you set `Mode` | Binds two-way by default |
+| Property or input | 2.x | 3.x |
+| --- | --- | --- |
+| `Rating.Value`, `Pagination.Page`, `FilePathBox.Path`, `Drawer.IsOpen`, `StepBar.StepIndex`, `FileDropZone.SelectedFiles` | One-way unless overridden | Two-way unless overridden |
 | `TimeSpanBox` text without a colon | `90` means 90 days | Rejected as invalid input |
 
-Bindings that already set `Mode=TwoWay` do not change. Add `Mode=OneWay` if the
-source property has no public setter, because WPF rejects a two-way binding to it.
-Also add it if the model should ignore what the user does in the control.
+Set `Mode=OneWay` for read-only model properties or when the model should
+ignore user changes. Existing explicit `Mode=TwoWay` bindings keep working.
 
 Enter `01:30:00` for 90 minutes or `90.00:00:00` for 90 days. Clearing a
-nullable [duration editor](Specialized.md#date-duration-and-identifiers) sets it to null.
+[nullable duration editor](Specialized.md#date-duration-and-identifiers)
+sets it to null.
+
+Before rolling back to 2.x, restore any pre-3.x component code and markup.
+For a string or non-nullable Boolean compact column, replace `Editable="True"`
+with `IsReadOnly="False"`. Use stock WPF columns for numeric and nullable edits.

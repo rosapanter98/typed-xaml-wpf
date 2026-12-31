@@ -3,11 +3,11 @@ using System.Windows.Markup;
 
 namespace TypedXaml.Wpf.DesignTime;
 
-/// <summary>Describes an asynchronous validation or save method on the form's view model.</summary>
+/// <summary>Describes a validation, save or suggestion method on the view model.</summary>
 [MarkupExtensionReturnType(typeof(Delegate))]
 public sealed class HandlerExtension : MarkupExtension
 {
-    /// <summary>Names the method to compile for this form.</summary>
+    /// <summary>Names the method to compile for this control.</summary>
     public HandlerExtension(string method) => Method = method;
 
     /// <summary>Gets the method name written in XAML.</summary>

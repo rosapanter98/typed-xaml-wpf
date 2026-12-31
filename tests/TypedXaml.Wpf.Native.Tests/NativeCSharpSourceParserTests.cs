@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -13,6 +14,27 @@ namespace TypedXaml.Wpf.Native.Tests;
 
 public sealed class NativeCSharpSourceParserTests
 {
+    [Fact]
+    public void Analyzer_configuration_reuse_requires_the_same_verified_text_paths_and_order()
+    {
+        var worker = new NativeCSharpSourceParser.WorkerCache();
+        var project = System.IO.Path.GetFullPath("Views/.editorconfig");
+        var nested = System.IO.Path.GetFullPath("Views/Admin/.editorconfig");
+        var page = System.IO.Path.GetFullPath("Views/View.xaml");
+        const string body = "[*.xaml]\nbuild_metadata.AdditionalFiles.TypedXaml = ";
+        var original = ImmutableArray.Create((project, body + "first"), (nested, body + "nested"));
+        var first = NativeCSharpSourceParser.ParseConfigs(original, worker);
+        Assert.Equal("first", first.GetOptionsForSourcePath(page).AnalyzerOptions["build_metadata.additionalfiles.typedxaml"]);
+        Assert.Same(first, NativeCSharpSourceParser.ParseConfigs(original.ToArray().ToImmutableArray(), worker));
+        var reordered = NativeCSharpSourceParser.ParseConfigs(original.Reverse().ToImmutableArray(), worker);
+        Assert.NotSame(first, reordered);
+        var changed = NativeCSharpSourceParser.ParseConfigs(original.SetItem(0, (project, body + "other")), worker);
+        Assert.Equal("other", changed.GetOptionsForSourcePath(page).AnalyzerOptions["build_metadata.additionalfiles.typedxaml"]);
+        var moved = NativeCSharpSourceParser.ParseConfigs(original.SetItem(0,
+            (System.IO.Path.GetFullPath("Other/.editorconfig"), body + "other")), worker);
+        Assert.Empty(moved.GetOptionsForSourcePath(page).AnalyzerOptions);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

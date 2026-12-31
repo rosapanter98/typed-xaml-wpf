@@ -4,11 +4,40 @@
              xmlns:local="clr-namespace:VerifyProbe"
              xmlns:tx="urn:typed-xaml"
              x:DataType="local:Loan">
+    <UserControl.Resources>
+        <DataTemplate x:Key="Unused" DataType="{x:Type local:Borrower}">
+            <TextBlock Text="{tx:Bind Name}" />
+        </DataTemplate>
+    </UserControl.Resources>
     <StackPanel>
         <TextBlock x:Name="Caption" Text="{tx:Bind Equipment}" />
         <TextBlock x:Name="Contact" Text="{tx:Bind Borrower.Name}" />
         <TextBox x:Name="Editor" Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <TextBlock x:Name="Problem" Text="{tx:Error Equipment}" />
         <Button x:Name="Save" Command="{tx:Call Save(), When='CanSave'}" Content="Save" />
+        <TextBlock x:Name="Optional" Text="{tx:Bind Borrower.OptionalLabel}" />
+        <TextBlock x:Name="Mode" Text="{= IsLive ? LiveLabel : SavedLabel}" />
+        <local:LiveStatus x:Name="Status" />
+        <ContentPresenter x:Name="Badge" Content="{Binding}">
+            <ContentPresenter.ContentTemplate>
+                <DataTemplate DataType="{x:Type local:Loan}">
+                    <TextBlock Text="Live">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{tx:Bind IsLive}" Value="True" />
+                                            <Condition Binding="{tx:Bind LiveLabel}" Value="private-changed" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="FontWeight" Value="Bold" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </DataTemplate>
+            </ContentPresenter.ContentTemplate>
+        </ContentPresenter>
     </StackPanel>
 </UserControl>

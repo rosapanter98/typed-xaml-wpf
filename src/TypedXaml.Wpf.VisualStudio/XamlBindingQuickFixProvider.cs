@@ -134,6 +134,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var editor36 = SupportsEditor36(project);
         var editor37 = SupportsEditor37(project);
         var editor310 = SupportsEditor310(project);
+        var editor311 = SupportsEditor311(project);
         // The VSIX's own compiler understands the inferred item scope. Keep its fixes
         // out of older consumers while preserving unrelated bindings on the same page.
         if (!editor310 && text.IndexOf(":TypeArguments", StringComparison.Ordinal) >= 0 &&
@@ -141,7 +142,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                 compilation, generatorOptions).GlobalXmlnsPrefixes)?.IsGenericControlAttribute(selection) == true)
             return null;
         if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions, editor36, editor37,
-                SupportsEditor39(project), editor310) is { } import)
+                SupportsEditor39(project), editor310, editor311) is { } import)
             return import;
         if (XamlTemplatePartEditor.Find(project, input, compilation, generatorOptions, selection, token)?.Fix(text) is { } part)
             return part;
@@ -162,7 +163,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, implicitExtensions, token);
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
             namespaceOnly: dictionary, implicitExtensions: implicitExtensions, implicitProperties: implicitProperties, token,
-            supportsEditor310: editor310);
+            supportsEditor310: editor310, supportsEditor311: editor311);
         if (editor36)
         {
             fix ??= WpfBindingMigrationService.FindLocalizationKeyFix(input, compilation, selection, generatorOptions,
@@ -196,6 +197,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     internal static bool SupportsEditor310(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
             "_TypedXamlSupportsEditor310");
+
+    internal static bool SupportsEditor311(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "_TypedXamlSupportsEditor311");
 
     internal static bool SupportsSelectionShorthand(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,

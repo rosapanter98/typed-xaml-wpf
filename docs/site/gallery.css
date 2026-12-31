@@ -25,11 +25,11 @@
   --code-typed-border: #8fd3c8;
   --code-line: #d8e0ea;
   --code-ink: #1e293b;
-  --code-muted: #64748b;
+  --code-muted: #475569;
   --hl-tag: #0550ae;
   --hl-attr: #0f766e;
   --hl-value: #116329;
-  --hl-comment: #6e7781;
+  --hl-comment: #596572;
   --hl-keyword: #cf222e;
   --hl-type: #953800;
   --hl-number: #0550ae;
@@ -234,13 +234,18 @@ h1 {
 }
 
 .install-cmd {
-  padding: .52rem .9rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+  padding: .32rem .4rem .32rem .9rem;
   background: var(--code-bg);
   border: 1px solid var(--code-line);
   border-radius: .45rem;
-  color: var(--teal);
+  color: var(--code-ink);
   font-size: .9rem;
 }
+.install-cmd code { overflow-wrap: anywhere; }
 
 .hero-cta {
   display: inline-flex;
@@ -407,4 +412,7 @@ details[open] > summary { margin-block-end: .55rem; }
 @media (max-width: 48rem) {
   h1 { font-size: 2rem; }
   .comparison { grid-template-columns: minmax(0, 1fr); }
+  .example { scroll-margin-block-start: 6.5rem; }
+  .top-nav { gap: .15rem .75rem; }
+  .top-links { gap: .2rem .7rem; }
 }

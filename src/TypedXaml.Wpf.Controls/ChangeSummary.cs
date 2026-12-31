@@ -13,6 +13,18 @@ public sealed partial class Form
     internal event Action? ChangesUpdated;
     internal void NotifyChanges() => ChangesUpdated?.Invoke();
 
+    private IEnumerable<Field> SummaryFields()
+    {
+        // A custom template can contain pending input that has no source
+        // binding. Plain CLR setters can also run without notifying us.
+        if (untracked.Count != 0 || dirty.Count * 2 >= fields.Count) return Fields;
+        if (dirty.Count == 1 && dirty.First().Aliases is { Count: 1 } alias) return alias;
+        var candidates = new List<Field>(dirty.Count);
+        foreach (var snapshot in dirty) candidates.AddRange(snapshot.Aliases);
+        candidates.Sort((left, right) => left.FormOrder.CompareTo(right.FormOrder));
+        return candidates;
+    }
+
     // Keep one link per property in form order. When two fields share a changed
     // property, the link must lead to the one with text still awaiting correction.
     internal IEnumerable<(FrameworkElement Editor, string Label)> ChangedEditors()
@@ -30,12 +42,13 @@ public sealed partial class Form
                 continue;
             }
             var label = field?.MessageCaption ?? AutomationProperties.GetName(editor);
-            (standalone ??= []).Add((editor, string.IsNullOrWhiteSpace(label) ? "Pending input" : label));
+            (standalone ??= []).Add((editor, string.IsNullOrWhiteSpace(label)
+                ? ControlText.Get(editor, "PendingInput", "Pending input") : label));
         }
 
         var changes = new List<(FrameworkElement, string)>();
         var seen = new Dictionary<Snapshot, (int Index, bool Pending)>();
-        foreach (var field in Fields)
+        foreach (var field in SummaryFields())
         {
             if (field.Editor is not { } editor || fields[field] is not { } snapshot) continue;
             var repeated = seen.TryGetValue(snapshot, out var previous);
@@ -66,7 +79,7 @@ public sealed partial class Form
 
     internal void RevertChange(FrameworkElement editor)
     {
-        if (IsSaving || !IsEnabled || !ChangedEditors().Any(change => change.Editor == editor)) return;
+        if (Busy || !IsEnabled || !ChangedEditors().Any(change => change.Editor == editor)) return;
         var field = Fields.FirstOrDefault(candidate => candidate.Editor == editor) ?? Enclosing(editor);
         if (field == null || fields.GetValueOrDefault(field) is not { } snapshot)
         {
@@ -103,7 +116,7 @@ public sealed partial class Form
         }
         if (!restored && ReferenceEquals(draft, Edit) && fields.GetValueOrDefault(field) == snapshot)
         {
-            validatorErrors = [new FormError($"Could not restore {field.MessageCaption}.", field.Bind)];
+            validatorErrors = [new FormError(ControlText.Get(field, "RestoreFailed", "Could not restore {0}.", field.MessageCaption), field.Bind)];
             RefreshErrors();
         }
     }
@@ -124,7 +137,6 @@ public sealed partial class ChangeSummary : HeaderedItemsControl
     {
         internal FrameworkElement Editor => editor;
         public string Label => label;
-        public string RevertLabel => "Revert " + label;
         public override string ToString() => Label;
     }
 
@@ -137,7 +149,7 @@ public sealed partial class ChangeSummary : HeaderedItemsControl
         Unloaded += (_, _) => Attach(null);
         AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(Navigate));
         CommandBindings.Add(new CommandBinding(RevertCommand, Revert, (sender, args) =>
-            args.CanExecute = AllowRevert && attached is { IsSaving: false, IsEnabled: true } &&
+            args.CanExecute = AllowRevert && attached is { Busy: false, IsEnabled: true } &&
                               args.Parameter is Entry entry && Items.Contains(entry)));
     }
 
@@ -155,7 +167,7 @@ public sealed partial class ChangeSummary : HeaderedItemsControl
             if (!string.IsNullOrEmpty(AutomationProperties.GetName(summary)) ||
                 AutomationProperties.GetLabeledBy(summary) != null) return base.GetNameCore();
             return string.Join(", ", summary.Items.OfType<Entry>().Select(item => item.Label)
-                .Prepend(summary.Header as string ?? "Unsaved changes"));
+                .Prepend(summary.Header as string ?? ControlText.Get(summary, "UnsavedChanges", "Unsaved changes")));
         }
     }
 

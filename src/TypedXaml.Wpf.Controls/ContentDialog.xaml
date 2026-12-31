@@ -3,6 +3,8 @@
                     xmlns:sys="clr-namespace:System;assembly=mscorlib"
                     xmlns:local="clr-namespace:TypedXaml.Wpf.Controls">
     <Style TargetType="{x:Type local:ContentDialog}">
+        <Setter Property="PrimaryText" Value="{local:ControlString OK}"/>
+        <Setter Property="CloseText" Value="{local:ControlString Cancel}"/>
         <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>

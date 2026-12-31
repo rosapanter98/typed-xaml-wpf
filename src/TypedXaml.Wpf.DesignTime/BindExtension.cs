@@ -19,7 +19,7 @@ public sealed class BindExtension : MarkupExtension
     /// <param name="path">The property path or function call on the binding source.</param>
     public BindExtension(string path) => Path = path;
 
-    /// <summary>Gets or sets the property path or function call on the declared source type.</summary>
+    /// <summary>Gets or sets a property path, a #Name.Path reference to a named element, or a function call.</summary>
     [ConstructorArgument("path")]
     public string Path { get; set; } = string.Empty;
 

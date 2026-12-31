@@ -57,7 +57,7 @@ public sealed partial class Form
     {
         IsLoaded: true, IsEnabled: true, IsReadOnly: true, SelectionMode: DataGridSelectionMode.Single,
         SelectionUnit: DataGridSelectionUnit.FullRow, IsSynchronizedWithCurrentItem: false
-    } && form.IsEnabled && !form.IsSaving && GetGuardSelection(grid) == form;
+    } && form.IsEnabled && !form.Busy && GetGuardSelection(grid) == form;
 
     private FormSelectionChoice AskToSwitch()
     {
@@ -65,8 +65,11 @@ public sealed partial class Form
         if (Window.GetWindow(this) is not { IsVisible: true } owner) return FormSelectionChoice.KeepEditing;
         var dialog = new ContentDialog
         {
-            Title = "Unsaved changes", Body = "Save this record before switching?",
-            PrimaryText = "Save", SecondaryText = "Discard", CloseText = "Keep editing"
+            Title = ControlText.Get(this, "UnsavedChanges", "Unsaved changes"),
+            Body = ControlText.Get(this, "SaveBeforeSwitch", "Save this record before switching?"),
+            PrimaryText = ControlText.Get(this, "Save", "Save"),
+            SecondaryText = ControlText.Get(this, "Discard", "Discard"),
+            CloseText = ControlText.Get(this, "KeepEditing", "Keep editing")
         };
         if (dialog.ShowDialog(owner)) return FormSelectionChoice.Save;
         return dialog.SecondaryChosen ? FormSelectionChoice.Discard : FormSelectionChoice.KeepEditing;
@@ -107,7 +110,7 @@ public sealed partial class Form
         try
         {
             // Check availability both before asking and after the modal prompt pumps the dispatcher.
-            if (form.switching || form.IsSaving) return;
+            if (form.switching || form.Busy) return;
             form.CheckPendingTemplates();
             if (!form.IsDirty)
             {
@@ -240,12 +243,12 @@ public sealed partial class Form
             if (!Current() || !ReferenceEquals(grid.SelectedItem, original) || revision != editRevision) return;
             if (pages == null && (key == null || !ReferenceEquals(ResolveLocalRow(grid, key, members), row)))
             {
-                ReportSaveError("The destination row needs a unique, non-empty selection key.");
+                ReportSaveError(ControlText.Get(this, "UniqueSelectionKey", "The destination row needs a unique, non-empty selection key."));
                 return;
             }
             if (key == null || pathKey == null || pages != null && !pages.HasKey(row, key))
             {
-                ReportSaveError("The destination row must be loaded and have a valid selection key.");
+                ReportSaveError(ControlText.Get(this, "ValidSelectionKey", "The destination row must be loaded and have a valid selection key."));
                 return;
             }
             bool BeforeSave() => Current() && ReferenceEquals(grid.SelectedItem, original) &&

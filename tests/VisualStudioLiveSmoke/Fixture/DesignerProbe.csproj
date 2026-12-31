@@ -13,6 +13,9 @@
   <ItemGroup Condition="Exists('CommandProbe.cs')">
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" ExcludeAssets="analyzers" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('Editor311.cs')">
+    <PackageReference Include="TypedXaml.Wpf.Controls" Version="__TYPED_XAML_PACKAGE_VERSION__" PrivateAssets="all" />
+  </ItemGroup>
   <ItemGroup Condition="Exists('Designer/DesignerViews.cs')">
     <!-- Keep the private Designer rendering when Windows has no active display. -->
     <RuntimeHostConfigurationOption Include="Switch.System.Windows.Media.ShouldRenderEvenWhenNoDisplayDevicesAreAvailable" Value="true" />

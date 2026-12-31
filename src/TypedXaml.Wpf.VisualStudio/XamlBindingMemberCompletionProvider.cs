@@ -71,6 +71,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var inlineState = attributeName && IsInlineStateAttribute(text, caret);
             var editor36 = XamlBindingQuickFixProvider.SupportsEditor36(project);
             var editor310 = XamlBindingQuickFixProvider.SupportsEditor310(project);
+            var editor311 = XamlBindingQuickFixProvider.SupportsEditor311(project);
             var typedSyntax = editor36 && attributeName && WpfTypedXamlSyntaxCompletion.MayBeSyntaxCompletion(text, caret);
             if (attributeName && !implicitProperties && !IsStyleTag(text, caret) && !inlineState &&
                 !typedSyntax && TagAt(text, caret) != "Column") return (null, false);
@@ -133,7 +134,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 s.Input.SourceItemGroup is "Page" or "ApplicationDefinition"
                 ? WpfTypedXamlSyntaxCompletion.TryComplete(s.Input, s.Compilation, s.Options, s.Dictionary, caret, token,
                     XamlBindingQuickFixProvider.SupportsEditor38(project), XamlFormProperties.SupportsGrid39(project),
-                    XamlBindingQuickFixProvider.SupportsEditor39(project), editor310)
+                    XamlBindingQuickFixProvider.SupportsEditor39(project), editor310, editor311)
                 : null;
             var isSyntax = syntaxCompletion is not null;
             var current = syntaxCompletion ?? (attributeName || caret < 0 ? null :
@@ -149,6 +150,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 supportsGrid39: XamlFormProperties.SupportsGrid39(project),
                 supportsEditor39: XamlBindingQuickFixProvider.SupportsEditor39(project),
                 supportsEditor310: editor310,
+                supportsEditor311: editor311,
                 supportsEditor38: XamlBindingQuickFixProvider.SupportsEditor38(project),
                 supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project));
             if (typedSyntax && editor310 && current is not null)
@@ -277,8 +279,11 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         }
         if (kind == "Handler")
         {
-            if (attribute is null || TagName(attribute, 0, attribute.Length) != "Form" ||
-                AttributeName(attribute) is not ("Validator" or "SaveHandler")) return false;
+            if (attribute is null) return false;
+            var owner = TagName(attribute, 0, attribute.Length);
+            var property = AttributeName(attribute);
+            if (!(owner == "Form" && property is "Validator" or "SaveHandler" ||
+                  owner is "AutoCompleteBox" or "MultiSelectComboBox" && property == "SuggestAsync")) return false;
             return !typedCharacter || System.Net.WebUtility.HtmlDecode(head.Substring(end)).Trim() is "" or "'" or "\"";
         }
         if (kind is "Expression" or "Visible" or "Not" or "Error" or "Async" or "TemplateBind" or "=")
@@ -291,6 +296,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var tail = head.TrimEnd();
             return !typedCharacter || tail.Length == end || tail[tail.Length - 1] is '.' or '(' or ',';
         }
+        if (kind == "Bind" && typedCharacter && head.EndsWith("#", StringComparison.Ordinal))
+            return head.Substring(end).TrimStart() is "#" or "Path=#";
         return (!typedCharacter || head.EndsWith(".", StringComparison.Ordinal)) &&
             kind is "Bind" or "Format";
     }
@@ -505,7 +512,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith("Bind", StringComparison.Ordinal) && name.Length > 4 &&
                 char.IsWhiteSpace(name[name.Length - 5]) && TagName(name, 0, name.Length) is "Column" or "Field" ||
-                TagName(name, 0, name.Length) == "Column" && AttributeName(attribute) is "DisplayMemberPath" or "SelectedValuePath")
+                TagName(name, 0, name.Length) == "Column" && AttributeName(attribute) is "DisplayMemberPath" or "SelectedValuePath" ||
+                TagName(name, 0, name.Length) is "AutoCompleteBox" or "MultiSelectComboBox" && AttributeName(attribute) == "DisplayMemberPath")
                 return !typedCharacter || start == tag.Length - 1 || tag.EndsWith(".", StringComparison.Ordinal);
             if (CollectionProperty(attribute) is "SearchMembers" or "SortBy" or "GroupBy" or "Filter")
                 return !typedCharacter || start == tag.Length - 1 || tag.TrimEnd().EndsWith(",", StringComparison.Ordinal);
@@ -608,7 +616,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var position = view.Caret.Position.BufferPosition;
                 if (position.Position == 0) return hr;
                 var character = position.Snapshot[position.Position - 1];
-                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ' or '_' or ':' or ';') &&
+                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ' or '_' or ':' or ';' or '#') &&
                     !(continuing && (char.IsLetterOrDigit(character) || character == '@')))
                     return hr;
             }

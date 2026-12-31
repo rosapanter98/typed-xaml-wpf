@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 
@@ -31,6 +31,16 @@ public sealed partial class Pagination : Control
     private int CoercePage(int value) => settling ? value : Math.Clamp(value, 1, Math.Max(1, TotalPages));
 
     public Pagination() => Synchronize(raiseEvent: false);
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property == LanguageProperty || e.Property == ControlText.SourceProperty)
+            UpdateSummary(Page, TotalPages);
+    }
+
+    private void UpdateSummary(int current, int total) =>
+        PageSummary = ControlText.Get(this, "PageSummary", "Page {0} of {1}", current, total);
 
     partial void OnPageChanged(int value) => Synchronize(raiseEvent: true);
     partial void OnTotalPagesChanged(int value) => Synchronize(raiseEvent: false);
@@ -93,7 +103,7 @@ public sealed partial class Pagination : Control
 
             CanGoPrevious = current > 1;
             CanGoNext = current < total;
-            PageSummary = string.Create(CultureInfo.InvariantCulture, $"Page {current} of {total}");
+            UpdateSummary(current, total);
         }
         finally
         {

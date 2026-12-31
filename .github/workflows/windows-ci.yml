@@ -229,18 +229,6 @@ jobs:
           & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot $output
           & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot "$output-toolkit" -SdkVersion 11.0.100 -Toolkit
 
-      - name: Test the optional WPF controls with the verified package
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-controls-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $output
-          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if ($result.Passed -ne $true) { throw "Controls verification failed. See $output." }
-          if ([version]($result.PackageVersion.Split('-')[0]) -ge [version]'3.10.0') {
-              & ./eng/Measure-PagedGrid.ps1 -VerificationRoot $verified -ControlsRoot $output -OutputRoot "$output-paging" -RowCount 100000 -Jumps 5 -Repetitions 1
-          }
-
       - name: Build the examples gallery with the verified package
         shell: pwsh
         run: |
@@ -517,6 +505,48 @@ jobs:
               }
           }
 
+  native-controls:
+    name: Controls and paged grids
+    needs: native-package
+    runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.controls-artifact.outputs.artifact-id }}
+      sha256: ${{ steps.controls.outputs.sha256 }}
+    steps:
+      - *tooling-checkout
+      - *tooling-sdks
+      - *tooling-download
+      - *tooling-package
+
+      - name: Test the optional WPF controls with the verified package
+        id: controls
+        shell: pwsh
+        env:
+          PACKAGE_HASH: ${{ needs.native-package.outputs.sha256 }}
+        run: |
+          $verified = $env:VERIFIED_ROOT
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-controls-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true -or $result.CoreSHA256 -cne $env:PACKAGE_HASH -or
+              (Get-FileHash -LiteralPath $result.PackagePath).Hash -cne $result.PackageSHA256) {
+              throw "Controls verification failed. See $output."
+          }
+          "sha256=$($result.PackageSHA256)" >> $env:GITHUB_OUTPUT
+          if ([version]($result.PackageVersion.Split('-')[0]) -ge [version]'3.10.0') {
+              & ./eng/Measure-PagedGrid.ps1 -VerificationRoot $verified -ControlsRoot $output -OutputRoot "$output-paging" -RowCount 100000 -Jumps 5 -Repetitions 1
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: controls-artifact
+        if: github.event_name == 'workflow_dispatch' && (inputs.live-editor == 'both' || inputs.live-editor == '2026')
+        with:
+          name: typed-xaml-live-controls-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/typed-xaml-controls-${{ github.run_attempt }}/result.json
+            ${{ runner.temp }}/typed-xaml-controls-${{ github.run_attempt }}/feed/TypedXaml.Wpf.Controls.*.nupkg
+          if-no-files-found: error
+
   native-vsix:
     name: Visual Studio Quick Action
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full-matrix || inputs.live-editor != 'skip'))
@@ -567,6 +597,7 @@ jobs:
     needs:
       - native-package
       - native-vsix
+      - native-controls
     # Both IDEs consume the same archives in one run. Separate dispatches on
     # the same ref would cancel one another and rebuild the package twice.
     strategy:
@@ -578,6 +609,8 @@ jobs:
       artifact-id: ${{ needs.native-vsix.outputs.live-editor-artifact-id }}
       package-sha256: ${{ needs.native-package.outputs.sha256 }}
       vsix-sha256: ${{ needs.native-vsix.outputs.vsix-sha256 }}
+      controls-artifact-id: ${{ needs.native-controls.outputs.artifact-id }}
+      controls-sha256: ${{ needs.native-controls.outputs.sha256 }}
       visual-studio: ${{ matrix.editor }}
       require-visual-studio-floor: ${{ inputs.live-editor == '2022-17.8' }}
       verify-release-actions: ${{ matrix.editor == '2026' }}

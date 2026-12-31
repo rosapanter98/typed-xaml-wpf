@@ -24,7 +24,13 @@ public abstract class NativeBuildEngineProxy
     }
 
     protected BuildErrorEventArgs MapError(BuildErrorEventArgs error) => mapper.MapError(error);
-    protected BuildWarningEventArgs MapWarning(BuildWarningEventArgs warning) => mapper.MapWarning(warning);
+    internal bool HasWarnings { get; private set; }
+
+    protected BuildWarningEventArgs MapWarning(BuildWarningEventArgs warning)
+    {
+        HasWarnings = true;
+        return mapper.MapWarning(warning);
+    }
 }
 
 internal sealed class NativeBuildEngineProxyFactory

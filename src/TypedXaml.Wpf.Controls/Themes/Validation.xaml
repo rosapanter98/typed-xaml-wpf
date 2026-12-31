@@ -12,7 +12,7 @@
             </DataTemplate>
         </Style.Resources>
         <Setter Property="Target" Value="{Binding RelativeSource={RelativeSource AncestorType={x:Type local:Form}}}"/>
-        <Setter Property="Header" Value="Unsaved changes"/>
+        <Setter Property="Header" Value="{local:ControlString UnsavedChanges}"/>
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
@@ -42,7 +42,7 @@
                             <DockPanel Margin="0,2,10,2">
                                 <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ChangeLink}"/>
                                 <Button Style="{DynamicResource {local:ThemeKey Button}}" Padding="7,2" MinHeight="0"
-                                        Content="Revert" AutomationProperties.Name="{Binding RevertLabel}"
+                                        Content="{local:ControlString Revert}" AutomationProperties.Name="{local:ControlString RevertValue, Path=Label}"
                                         Command="{x:Static local:ChangeSummary.RevertCommand}" CommandParameter="{Binding}"/>
                             </DockPanel>
                         </DataTemplate>
@@ -58,7 +58,7 @@
         <Setter Property="ItemsSource" Value="{Binding Errors, RelativeSource={RelativeSource AncestorType={x:Type local:Form}}}"/>
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="IsTabStop" Value="False"/>
-        <Setter Property="AutomationProperties.Name" Value="Validation errors"/>
+        <Setter Property="AutomationProperties.Name" Value="{local:ControlString ValidationErrors}"/>
         <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
         <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Error}}"/>
         <Setter Property="Template">
@@ -76,7 +76,7 @@
                                 HorizontalContentAlignment="Left" Padding="4,2" MinHeight="0"
                                 AutomationProperties.Name="{Binding Message}" Background="Transparent" BorderThickness="0"
                                 Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type local:ValidationSummary}}}">
-                            <TextBlock Text="{Binding Message}" TextWrapping="Wrap" TextDecorations="Underline"/>
+                            <TextBlock Text="{Binding LinkText}" TextWrapping="Wrap" TextDecorations="Underline"/>
                         </Button>
                         <TextBlock x:Name="Message" Text="{Binding Message}" Visibility="Collapsed" TextWrapping="Wrap"/>
                     </Grid>

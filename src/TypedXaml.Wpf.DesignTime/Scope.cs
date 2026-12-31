@@ -32,7 +32,7 @@ public static class Scope
 
     /// <summary>Stores the source type hint without changing the object's data context.</summary>
     /// <param name="target">The XAML object that declares the type.</param>
-    /// <param name="value">The authored type token.</param>
+    /// <param name="value">The authored type token, or Auto on a view root with an unambiguous constructor assignment.</param>
     public static void SetDataType(object target, string? value)
         => AttachablePropertyServices.SetProperty(target, DataTypeMember, value);
 

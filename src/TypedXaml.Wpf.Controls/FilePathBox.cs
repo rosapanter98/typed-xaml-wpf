@@ -45,13 +45,16 @@ public sealed partial class FilePathBox : Control
     private string? ShowPickerDialog()
     {
         var initialDir = TryGetInitialDirectory(Path);
+        string DialogFilter() => Filter != null &&
+            DependencyPropertyHelper.GetValueSource(this, FilterProperty).BaseValueSource != BaseValueSource.Default
+                ? Filter : ControlText.FileFilter(this, "AllFiles", "All files", "*.*");
         switch (Mode)
         {
             case FilePathMode.Folder:
             {
                 var dialog = new OpenFolderDialog
                 {
-                    Title = DialogTitle ?? "Select folder",
+                    Title = DialogTitle ?? ControlText.Get(this, "SelectFolder", "Select folder"),
                     InitialDirectory = initialDir ?? string.Empty
                 };
                 return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FolderName : null;
@@ -63,8 +66,8 @@ public sealed partial class FilePathBox : Control
                     : string.Empty;
                 var dialog = new SaveFileDialog
                 {
-                    Title = DialogTitle ?? "Save file",
-                    Filter = Filter ?? "All files (*.*)|*.*",
+                    Title = DialogTitle ?? ControlText.Get(this, "SaveFile", "Save file"),
+                    Filter = DialogFilter(),
                     InitialDirectory = initialDir ?? string.Empty,
                     FileName = fileName
                 };
@@ -74,8 +77,8 @@ public sealed partial class FilePathBox : Control
             {
                 var dialog = new OpenFileDialog
                 {
-                    Title = DialogTitle ?? "Open file",
-                    Filter = Filter ?? "All files (*.*)|*.*",
+                    Title = DialogTitle ?? ControlText.Get(this, "OpenFile", "Open file"),
+                    Filter = DialogFilter(),
                     InitialDirectory = initialDir ?? string.Empty
                 };
                 return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;

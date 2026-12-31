@@ -10,6 +10,7 @@ param(
     [switch]$AutomaticSdkCompilerReuse,
     [switch]$SharedCSharp,
     [switch]$AgainstStock,
+    [switch]$EditCSharp,
     [switch]$CheckBindingReports,
     [switch]$WithPageWarning,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
@@ -26,6 +27,9 @@ if ($AutomaticCompilerReuse -or $AutomaticSdkCompilerReuse) {
     $CompilerReuse = $true
 }
 if ($SharedCSharp -and !$CompilerReuse) { throw 'SharedCSharp requires a compiler reuse benchmark.' }
+if ($EditCSharp -and (!$CompilerReuse -or $WithPageWarning -or $CheckBindingReports)) {
+    throw 'EditCSharp requires a compiler reuse benchmark without XAML warning or report probes.'
+}
 if ($AgainstStock -and (!$AutomaticCompilerReuse -or $WithPageWarning -or $CheckBindingReports -or $Repetitions % 4)) {
     throw 'AgainstStock requires AutomaticCompilerReuse, a multiple of four repetitions and no warning or report probe.'
 }
@@ -47,6 +51,14 @@ if ($receipt.Passed -ne $true -or $receipt.Published -ne $false -or
 $packageId = Get-WxsgVerifiedPackageId $receipt
 $packageVersion = [string]$receipt.PackageVersion
 if ($packageVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
+if ($EditCSharp -and [version]($packageVersion.Split('-')[0]) -lt [version]'3.9.0') {
+    throw 'EditCSharp needs build profiles from TypedXaml.Wpf 3.9 or newer.'
+}
+$standalone = $EditCSharp -and ($AutomaticCompilerReuse -or $AutomaticSdkCompilerReuse) -and
+    [version]($packageVersion.Split('-')[0]) -lt [version]'3.11.0'
+if ($standalone -and !$AgainstStock) {
+    throw 'Before 3.11, automatic C# edits use fresh processes. Compare with -AgainstStock instead.'
+}
 $archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne $receipt.PackageSHA256) { throw 'The verified package archive hash changed.' }
@@ -204,6 +216,8 @@ $common = @("-p:ArtifactsPath=$artifacts", '-p:UseArtifactsOutput=true', "-p:Res
     '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false')
 if ($WithPageWarning) { $common += @('-p:BenchPageWarning=true', '-p:TypedXamlBuildProfile=true') }
 if ($AgainstStock) { $common += '-p:BenchAgainstStock=true' }
+if ($standalone) { $common += '-p:BenchStandalone=true' }
+if ($EditCSharp) { $common += '-p:TypedXamlBuildProfile=true' }
 if ($AutomaticCompilerReuse) {
     # This synthetic project needs no generated members. Keep both legs peer-free.
     $common += @('-p:BenchAutomatic=true', '-p:TypedXamlSkipGenerators=*')
@@ -276,24 +290,32 @@ function Measure-Build($Fixture, [int]$Count, [int]$Iteration, [string]$State) {
     ) @{ Views = $Count; Iteration = $Iteration; Mode = $Fixture.Mode; State = $State }
 }
 function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
-    $page = 'View{0:D4}.xaml' -f $ChangedView
+    $page = if ($EditCSharp) { 'Unrelated.cs' } else { 'View{0:D4}.xaml' -f $ChangedView }
+    function Write-BenchmarkEdit($Project, [string]$Tag) {
+        if ($EditCSharp) {
+            $value = switch ($Tag) { 'left' { 1 } 'right' { 2 } default { 0 } }
+            Write-UnrelatedMethod $Project $value
+        } else {
+            Write-View $Project $ChangedView $Tag
+        }
+    }
     if ($AgainstStock) {
         $stock = $fixtures[0]
         foreach ($tag in 'left', 'right') {
-            Write-View $stock $ChangedView $tag
+            Write-BenchmarkEdit $stock $tag
             Copy-Item -LiteralPath (Join-Path $stock.Directory $page) -Destination (Join-Path $source "stock-$tag.txt") -Force
         }
-        Write-View $stock $ChangedView 'initial'
+        Write-BenchmarkEdit $stock 'initial'
         Invoke-DotNet "$Count-stock-initial" (@('build', $stock.Project, '-c', 'Release', '--no-restore',
             '--disable-build-servers', '-v:quiet') + $common) $null
     }
     foreach ($tag in 'left', 'right') {
-        Write-View $Fixture $ChangedView $tag
+        Write-BenchmarkEdit $Fixture $tag
         Copy-Item -LiteralPath (Join-Path $Fixture.Directory $page) -Destination (Join-Path $source "$tag.txt") -Force
     }
     # Compare incremental assemblies only. WPF's initial build starts without
     # generated files and can order compiler inputs differently.
-    Write-View $Fixture $ChangedView 'initial'
+    Write-BenchmarkEdit $Fixture 'initial'
     Invoke-DotNet "$Count-initial" (@('build', $Fixture.Project, '-c', 'Release', '--no-restore',
         '--disable-build-servers', '-v:quiet') + $common) $null
     if ($AutomaticSdkCompilerReuse) {
@@ -308,6 +330,13 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
         '-v:minimal', '-p:Configuration=Release', "-p:UseSharedCompilation=$($SharedCSharp.IsPresent)",
         "-p:BenchView=$page", "-p:BenchPairs=$Repetitions") + $common) $null
     $log = Join-Path $logs "$name.log"
+    if ($EditCSharp) {
+        $expected = if ($AgainstStock) { $Repetitions + 2 } else { 2 * ($Repetitions + 1) }
+        $profiles = @(Select-String -LiteralPath $log -SimpleMatch " 0 reused, $Count regenerated |")
+        if ($profiles.Count -ne $expected) {
+            throw "A C# edit must check all $Count views on every build. See $log."
+        }
+    }
     if ($WithPageWarning) {
         $regenerated = if ([version]($packageVersion.Split('-')[0]) -ge [version]'3.10.0') { 2 } else { $Count }
         $expected = "$Count pages, $($Count - $regenerated) reused, $regenerated regenerated"
@@ -319,7 +348,7 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
     $hashes = @{}
     $workerId = $null
     foreach ($line in Get-Content -LiteralPath $log) {
-        if ($line -notmatch 'Sample (\d+) (left|right) (true|false|stock) (\d+) (\d+) (\d+|-) ([A-F0-9]{64}) (\d+) (\d+) (\d+)') { continue }
+        if ($line -notmatch 'Sample (\d+) (left|right) (true|false|stock) (\d+) (\d+) (\d+|-) ([A-F0-9]{64}) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)') { continue }
         $pair = [int]$Matches[1]
         $mode = if ($Matches[3] -eq 'stock') { 'Stock' } elseif ($Matches[3] -eq 'true') { 'Reused' } else { 'Fresh' }
         $tag = if ($mode -eq 'Stock') { 'stock-' + $Matches[2] } else { $Matches[2] }
@@ -332,10 +361,13 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
         }
         if ($pair -gt 0) {
             $measurements.Add([pscustomobject]@{
-                Views = $Count; Iteration = $pair; Mode = $mode; State = 'EditOneXaml'
+                Views = $Count; Iteration = $pair; Mode = $mode; State = if ($EditCSharp) { 'EditUnrelatedCSharp' } else { 'EditOneXaml' }
                 PrepareMilliseconds = [long]$Matches[4] / 10000.0
                 MarkupMilliseconds = [long]$Matches[9] / 10000.0
                 CscMilliseconds = [long]$Matches[10] / 10000.0
+                TemporaryCscMilliseconds = [long]$Matches[11] / 10000.0
+                FinalCscMilliseconds = [long]$Matches[12] / 10000.0
+                ReusedMarkupPages = [int]$Matches[13]
                 ElapsedMilliseconds = [long]$Matches[5] / 10000.0
                 WorkerPid = $Matches[6]; Log = $log
                 WorkerPrivateBytes = if ($mode -eq 'Reused' -and [long]$Matches[8] -gt 0) { [long]$Matches[8] } else { $null }
@@ -361,7 +393,7 @@ $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUG
     'NUGET_SCRATCH','DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE',
     'DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_NOLOGO')
 $reuseSettings = @('TypedXamlReuseCompilerProcess', 'TypedXamlNativeReuseCompilerProcess',
-    'TypedXamlSkipGenerators', 'TypedXamlNativeSkipPeerAssemblies', '_TypedXamlAutomaticWorker', 'BenchContinuous')
+    'TypedXamlSkipGenerators', 'TypedXamlNativeSkipPeerAssemblies', '_TypedXamlAutomaticWorker', 'BenchContinuous', 'BenchStandalone')
 if ($AutomaticCompilerReuse -or $AutomaticSdkCompilerReuse) { $environmentNames += $reuseSettings }
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
@@ -530,14 +562,16 @@ public partial class $name : System.Windows.Controls.UserControl
         $result.CompilerReuse = if ($AutomaticSdkCompilerReuse) { 'AutomaticSdk' }
             elseif ($AutomaticCompilerReuse) { 'AutomaticPeerFree' } else { 'Explicit' }
         $result.SharedCSharp = $SharedCSharp.IsPresent
+        $result.Edit = if ($EditCSharp) { 'EditUnrelatedCSharp' } else { 'EditOneXaml' }
         $result.TimerScope = "Alternating same-node MSBuild builds. First pair excluded. Shared C# compilation requested: $($SharedCSharp.IsPresent)."
         $comparison = 'Fresh'
         if ($AgainstStock) {
             $comparison = 'Stock'
             $result.TimerScope = "Same-node stock WPF and automatic compiler reuse. Two warmup pairs excluded. Shared C# compilation requested: $($SharedCSharp.IsPresent)."
         }
+        $candidateMode = if ($standalone) { 'Fresh' } else { 'Reused' }
         $result.Summary = @(foreach ($count in $viewCounts) {
-            foreach ($mode in $comparison,'Reused') {
+            foreach ($mode in $comparison,$candidateMode) {
                 $rows = @($measurements | Where-Object { $_.Views -eq $count -and $_.Mode -eq $mode })
                 if ($rows.Count -ne $Repetitions) { throw "Incomplete $mode timings for $count views." }
                 [pscustomobject]@{
@@ -545,6 +579,8 @@ public partial class $name : System.Windows.Controls.UserControl
                     PrepareMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.PrepareMilliseconds), 2)
                     MarkupMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.MarkupMilliseconds), 2)
                     CscMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.CscMilliseconds), 2)
+                    TemporaryCscMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.TemporaryCscMilliseconds), 2)
+                    FinalCscMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.FinalCscMilliseconds), 2)
                     BuildMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.ElapsedMilliseconds), 2)
                 }
             }

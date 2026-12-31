@@ -14,38 +14,52 @@
                         <Popup x:Name="PART_DropDown" Placement="Bottom" PlacementTarget="{Binding ElementName=PART_Input}"
                                StaysOpen="False" VerticalOffset="3"
                                IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-                            <ListBox x:Name="PART_Results" MaxHeight="248" Width="{Binding ActualWidth, ElementName=PART_Input}"
-                                     Style="{DynamicResource {local:ThemeKey ListBox}}" Focusable="False"
-                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                                <ListBox.ItemContainerStyle>
-                                    <Style TargetType="ListBoxItem">
-                                        <Setter Property="Background" Value="Transparent"/>
-                                        <Setter Property="Padding" Value="10,6"/>
-                                        <Setter Property="Focusable" Value="False"/>
-                                        <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="ListBoxItem">
-                                                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                                                        <ContentPresenter/>
-                                                    </Border>
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                        <Style.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter Property="Background" Value="{DynamicResource {local:ThemeKey Hover}}"/>
-                                            </Trigger>
-                                            <Trigger Property="IsSelected" Value="True">
-                                                <Setter Property="Background" Value="{DynamicResource {local:ThemeKey Selected}}"/>
-                                                <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey SelectionText}}"/>
-                                            </Trigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </ListBox.ItemContainerStyle>
-                            </ListBox>
+                            <Border Width="{Binding ActualWidth, ElementName=PART_Input}"
+                                    Background="{DynamicResource {local:ThemeKey Surface}}"
+                                    BorderBrush="{DynamicResource {local:ThemeKey Border}}" BorderThickness="1">
+                                <Grid>
+                                    <TextBlock x:Name="PART_Status" Padding="10,8" Visibility="Collapsed"
+                                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                                               Foreground="{DynamicResource {local:ThemeKey Text}}"/>
+                                    <ListBox x:Name="PART_Results" MaxHeight="248" BorderThickness="0"
+                                             Style="{DynamicResource {local:ThemeKey ListBox}}" Focusable="False"
+                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                        <ListBox.ItemContainerStyle>
+                                            <Style TargetType="ListBoxItem">
+                                                <Setter Property="Background" Value="Transparent"/>
+                                                <Setter Property="Padding" Value="10,6"/>
+                                                <Setter Property="Focusable" Value="False"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="ListBoxItem">
+                                                            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                                                <ContentPresenter/>
+                                                            </Border>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                                <Style.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource {local:ThemeKey Hover}}"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource {local:ThemeKey Selected}}"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey SelectionText}}"/>
+                                                    </Trigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ListBox.ItemContainerStyle>
+                                    </ListBox>
+                                </Grid>
+                            </Border>
                         </Popup>
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger SourceName="PART_Status" Property="Visibility" Value="Visible">
+                            <Setter TargetName="PART_Results" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

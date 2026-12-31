@@ -341,6 +341,18 @@ public sealed class NativeControlProfileTests
         assembly.GetType("TypedXaml.Wpf.Diagnostics.BindingProfiler", true)!
             .GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!.CreateDelegate<T>();
 
+    internal static JsonElement Capture(Assembly assembly)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            Method<Action<string>>(assembly, "Save")(path);
+            using var report = JsonDocument.Parse(File.ReadAllText(path));
+            return report.RootElement.Clone();
+        }
+        finally { File.Delete(path); }
+    }
+
     internal static void Run(Action<Assembly> test, string xaml = "<TextBlock Text='{wx:Bind Name}'/>",
         string source = "", string dataType = "local:Model") =>
         Run((assembly, _) => test(assembly), xaml, source, dataType);

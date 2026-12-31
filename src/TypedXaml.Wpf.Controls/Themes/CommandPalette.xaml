@@ -36,12 +36,12 @@
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
                                 CornerRadius="{DynamicResource {ui:ThemeKey CardRadius}}">
                             <DockPanel>
-                                <TextBlock DockPanel.Dock="Top" Text="Search commands" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <TextBlock DockPanel.Dock="Top" Text="{ui:ControlString SearchCommands}" FontWeight="SemiBold" Margin="0,0,0,6"/>
                                 <TextBox x:Name="PART_Search" DockPanel.Dock="Top" Margin="0,0,0,8"
-                                         Style="{DynamicResource {ui:ThemeKey TextBox}}" AutomationProperties.Name="Search commands"
-                                         AutomationProperties.HelpText="Use the arrow keys to select, Enter to run and Escape to close."/>
+                                         Style="{DynamicResource {ui:ThemeKey TextBox}}" AutomationProperties.Name="{ui:ControlString SearchCommands}"
+                                         AutomationProperties.HelpText="{ui:ControlString CommandHelp}"/>
                                 <Grid>
-                                    <TextBlock x:Name="Empty" Text="No matching commands" Visibility="Collapsed"
+                                    <TextBlock x:Name="Empty" Text="{ui:ControlString NoMatchingCommands}" Visibility="Collapsed"
                                                TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                                     <ScrollViewer Focusable="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                                         <ItemsPresenter/>

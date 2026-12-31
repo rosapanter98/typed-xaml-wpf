@@ -118,8 +118,8 @@ internal static class XamlProfileNavigation
         }
         if (!inside || reader.TokenType != JsonTokenType.EndObject || reader.Read() ||
             !fields.IsSupersetOf(new[] { "schemaVersion", "timestampFrequency", "truncated", "bindings" })) return default;
-        if (version != 2)
-            return (null, "This profile has no supported source identity. Capture a version 2 profile with Typed XAML 3.9.");
+        if (version is not (2 or 3))
+            return (null, "This profile has no supported source identity. Capture a version 2 or 3 profile with Typed XAML.");
         return fields.Contains("dispatcher") && selected is not null
             ? (selected, null) : (null, "This profile entry has an invalid source location or identity.");
     }
@@ -174,8 +174,8 @@ internal static class XamlProfileNavigation
         IReadOnlyCollection<AdditionalText> pages, IReadOnlyDictionary<string, SourceText?> open, CancellationToken token)
     {
         if (pages.Count == 0) return (null, site.Control
-            ? "This capture's XAML file is not in a loaded Typed XAML 3.10 project."
-            : "This profile's XAML file is not in a loaded Typed XAML 3.9 project.");
+            ? "For control captures, the matching XAML file must belong to a loaded project using Typed XAML 3.10 or later."
+            : "For binding profiles, the matching XAML file must belong to a loaded project using Typed XAML 3.9 or later.");
         XamlBindingNavigation.Target? match = null;
         foreach (var group in pages.GroupBy(page => Path.GetFullPath(page.Path), StringComparer.OrdinalIgnoreCase))
         {

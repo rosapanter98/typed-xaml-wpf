@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 
 namespace EquipmentCheckout.Views;
@@ -35,6 +36,15 @@ public partial class LoanWorkspace : UserControl
     private void Attach(CheckoutViewModel model)
     {
         DataContext = model;
+#if CHECKOUT_CONTROLS_311
+        // The same workspace also builds against 3.9 and 3.10, which lack the retry API.
+        RetryRefresh.Command = LoanForm.RetryRefreshCommand;
+        RefreshMessage.SetBinding(TextBlock.TextProperty, new Binding(nameof(LoanForm.RefreshMessage)) { Source = LoanForm });
+        RefreshNotice.SetBinding(VisibilityProperty, new Binding(nameof(LoanForm.IsRefreshPending))
+        {
+            Source = LoanForm, Converter = new BooleanToVisibilityConverter()
+        });
+#endif
 #if CHECKOUT_CONTROLS_27 && !CHECKOUT_CONTROLS_37
         InputBindings.Add(new KeyBinding(model.CopyLoanIdCommand, Key.C, ModifierKeys.Control | ModifierKeys.Shift));
 #endif

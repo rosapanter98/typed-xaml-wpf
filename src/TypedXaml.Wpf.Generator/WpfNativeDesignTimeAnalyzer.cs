@@ -99,6 +99,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         new WpfAnalyzerConfigOptions(provider.GlobalOptions)
             .TryGetValue("build_property.AvaloniaSourceGenGlobalXmlnsPrefixes", out var projectAliases);
         var files = new ConditionalWeakTable<AdditionalText, FileSnapshot>();
+        Dictionary<string, bool>? pageBranches = null;
         var documents = new Dictionary<string, XamlDocumentModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in WpfNativeDesignTimeSupport.GetInputs(analyzerOptions.AdditionalFiles, provider,
                      cancellationToken, (file, diagnostic) => files.GetValue(file, _ => new FileSnapshot(null, diagnostic)),
@@ -107,7 +108,12 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!input.ContextOnly)
+            {
                 files.GetValue(input.File, _ => new FileSnapshot(input, null));
+                if (provider.GetOptions(input.File).TryGetValue("build_metadata.AdditionalFiles.TypedXamlActiveBranches", out var setting) &&
+                    bool.TryParse(setting, out var enabled))
+                    (pageBranches ??= new(StringComparer.OrdinalIgnoreCase))[input.Input.FilePath] = enabled;
+            }
             try
             {
                 if (parser.Parse(input.Input).Document is { } document)
@@ -126,7 +132,8 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
             preferStockBindings: false, sharedSupportOwner: null, constantFingerprints, implicitProperties,
             implicitExtensions: implicitExtensions)
         {
-            DirectBindings = WpfNativeBindingCompiler.UseActiveBranches(compilation) &&
+            PageBranchSettings = pageBranches,
+            DirectBindings = (WpfNativeBindingCompiler.UseActiveBranches(compilation) || pageBranches?.ContainsValue(true) == true) &&
                 WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlDirectBindings"),
             DirectTwoWayBindings = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlDirectTwoWayBindings")
         };

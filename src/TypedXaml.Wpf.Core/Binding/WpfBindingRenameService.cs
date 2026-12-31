@@ -163,7 +163,8 @@ public static class WpfBindingRenameService
             .Where(reference => SymbolEqualityComparer.Default.Equals(reference.Property, property.OriginalDefinition))
             .Select(reference => new WpfBindingMigrationEdit(reference.Span.Start,
                 input.Text.Substring(reference.Span.Start, reference.Span.Length),
-                reference.IsEscaped ? escapedName : replacement))
+                // DisplayMemberPath uses a CLR name even when C# requires an escaped identifier.
+                reference.IsLiteral ? newName : reference.IsEscaped ? escapedName : replacement))
             .ToImmutableArray();
     }
 }

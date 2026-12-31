@@ -19,7 +19,7 @@ namespace TypedXaml.Wpf.Core.Native;
 internal static class WpfNativeFormHandlers
 {
     internal const string BindingKind = "FormHandler";
-    internal const string Usage = "Use {tx:Handler MethodName} directly on Form.Validator or Form.SaveHandler.";
+    internal const string Usage = "Use {tx:Handler MethodName} directly on Form.Validator, Form.SaveHandler, AutoCompleteBox.SuggestAsync or MultiSelectComboBox.SuggestAsync.";
     private static readonly MarkupExpressionParser Parser = new();
 
     internal static bool UsesHandler(XamlPropertyAssignment assignment, BindingContext context) =>
@@ -27,7 +27,7 @@ internal static class WpfNativeFormHandlers
         WpfMarkupExtensionSemantics.IsMarkupAttribute(assignment.Value) && IsHandler(assignment.Value, context);
 
     internal static bool TryCapture(XamlObjectNode node, XamlPropertyAssignment assignment, BindingContext context,
-        bool form, ref List<XamlPropertyAssignment>? handlers)
+        bool supportedTarget, ref List<XamlPropertyAssignment>? handlers)
     {
         // A leading space is a literal in WPF. Keep the expression parser
         // from treating an unqualified literal as a method or property.
@@ -39,9 +39,9 @@ internal static class WpfNativeFormHandlers
         var direct = IsHandler(assignment.Value, context);
         if (!direct && !ContainsNestedHandler(assignment.Value, context)) return false;
         if (context.NativePathQuery is { SupportsEditor39: false }) return true;
-        if (!direct || !form || !context.CompiledBindingsAllowed ||
+        if (!direct || !supportedTarget || !context.CompiledBindingsAllowed ||
             node is not { Condition: null, FactoryMethod: null } || !node.ConstructorArguments.IsDefaultOrEmpty ||
-            assignment is not { PropertyName: "Validator" or "SaveHandler", XmlNamespace: "", IsAttached: false, Condition: null })
+            assignment is not { XmlNamespace: "", IsAttached: false, Condition: null })
         {
             Report(assignment, context, Usage);
             return true;
@@ -72,7 +72,7 @@ internal static class WpfNativeFormHandlers
     }
 
     internal static ResolvedPropertyAssignment? Bind(XamlPropertyAssignment assignment, INamedTypeSymbol form,
-        BindingContext context, INamedTypeSymbol? draft)
+        BindingContext context, INamedTypeSymbol? draft, WpfNativeSuggestions? suggestions = null)
     {
         if (!Parser.TryParseMarkupExtension(assignment.Value.Trim(), out var markup) ||
             markup.Arguments.Length != 1 || markup.Arguments[0].IsNamed)
@@ -93,6 +93,8 @@ internal static class WpfNativeFormHandlers
             return Fail("tx:Handler requires a method name without parentheses, arguments or a receiver.");
         if (context.DataType is not { IsReferenceType: true } model || WpfBindingPathValidator.IsRuntimeShaped(model))
             return Fail("tx:Handler requires a typed outer DataContext. Declare the view model with x:DataType.");
+        if (suggestions is not null)
+            return suggestions.BindProvider(context, assignment, model, raw, token, name, Fail);
         if (draft is not { IsReferenceType: true } || WpfBindingPathValidator.IsRuntimeShaped(draft))
             return Fail("tx:Handler requires Edit=\"{tx:Bind Draft}\" with a statically known draft type on the same Form.");
 

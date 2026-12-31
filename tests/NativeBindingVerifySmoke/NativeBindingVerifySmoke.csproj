@@ -7,8 +7,16 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <DefineConstants Condition="'$(WxsgPackageVersion)' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(WxsgPackageVersion)', '3.11.0'))">$(DefineConstants);VERIFY_PROBE_CAUSE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)" Version="[$(WxsgPackageVersion)]" />
+    <ProjectReference Include="$(VERIFY_PROBE_REFERENCE)" Condition="'$(VERIFY_PROBE_REFERENCE)' != ''" />
+    <Page Update="LoanView.xaml" TypedXamlActiveBranches="false" />
+    <Page Update="LiveStatus.xaml" TypedXamlActiveBranches="true" />
   </ItemGroup>
+  <Target Name="RecordVerificationBuild" AfterTargets="Build"
+          Condition="'$(VERIFY_PROBE_BUILDS)' != '' and '$(MSBuildProjectName)' == 'NativeBindingVerifySmoke'">
+    <WriteLinesToFile File="$(VERIFY_PROBE_BUILDS)" Lines="$(_TypedXamlVerificationMode)" />
+  </Target>
 </Project>

@@ -299,7 +299,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         string? UnresolvedTypeArgument) ResolveObjectScope(
         XamlObjectNode node, BindingContext context, bool inferNativeDataTemplate = false,
         INamedTypeSymbol? nativeItemsSourceType = null, INamedTypeSymbol? nativeObjectType = null,
-        bool nativeDesignTime = false)
+        bool nativeDesignTime = false, System.Threading.CancellationToken cancellationToken = default)
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
         string? unresolvedTypeArgument = null;
@@ -316,9 +316,11 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         var inheritedContext = context;
         if (!string.IsNullOrWhiteSpace(node.DataType))
         {
-            var dataType = TypeResolver.ResolveTypeToken(node.DataType!, context) as INamedTypeSymbol;
+            var dataType = WpfViewModelSource.ResolveDeclaredType(node, context, cancellationToken);
             if (dataType is null)
-                context.Diagnostics.Add(new DiagnosticInfo("TX0200", "Cannot resolve x:DataType '" + node.DataType + "'.",
+                context.Diagnostics.Add(new DiagnosticInfo("TX0200", node.DataType == "Auto"
+                    ? "Cannot infer the root DataContext. Set tx:Scope.DataType to the model type or assign the same notifying model directly in every constructor."
+                    : "Cannot resolve x:DataType '" + node.DataType + "'.",
                     context.Document.FilePath, node.Line, node.Column, true));
             context = context.WithDataType(dataType, dataType is null
                 ? MissingDataTypeReason.InvalidDeclaration : MissingDataTypeReason.None);

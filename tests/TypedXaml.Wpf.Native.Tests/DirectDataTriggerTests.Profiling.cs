@@ -18,6 +18,37 @@ public sealed partial class DirectDataTriggerTests
     private const string ProfileSymbol = "TYPEDXAML_WPF_BINDING_PROFILER";
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Trigger_signals_distinguish_possible_skips_from_actual_skips(bool active)
+    {
+        var fixture = DirectBindingTests.PrepareQueuedTargets(PrepareDirect(BranchTemplate), true,
+            "DEBUG", ProfileSymbol, active ? ActiveSymbol : "DEFAULT_BRANCHES");
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            dynamic model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.LoanListVm", true)!)!;
+            dynamic row = model.Loans[0];
+            var template = ((ItemsControl)view.FindName("List")).ItemTemplate;
+            var presenter = new ContentPresenter { Content = row, ContentTemplate = template };
+            presenter.ApplyTemplate();
+            view.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            int reads = row.OverdueReads;
+            row.NotifyOverdue(true);
+            Assert.Equal(active ? reads : reads + 1, (int)row.OverdueReads);
+            var rules = ReadRules(assembly);
+            Assert.False(rules[0].TryGetProperty("branchSignals", out _));
+            Assert.Equal(active, rules[1].GetProperty("activeBranches").GetBoolean());
+            Assert.Equal(1, rules[1].GetProperty("branchSignals").GetInt32());
+            Assert.Equal(1, rules[1].GetProperty("skippedSignals").GetInt32());
+            Assert.Equal(active ? 0 : 1, Counts(rules[1]).Notifications);
+            row.Status = model.Loans[2].Status;
+            var badge = (TextBlock)template.FindName("Badge", presenter);
+            Assert.Equal(Colors.Red, ((SolidColorBrush)badge.Foreground).Color);
+        });
+    }
+
+    [Theory]
     [InlineData("DEBUG")]
     [InlineData(ProfileSymbol)]
     public void Trigger_profiling_requires_both_debug_and_opt_in(string symbol)

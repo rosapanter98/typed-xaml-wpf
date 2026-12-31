@@ -252,6 +252,12 @@ internal static class LoanWorkspaceSmoke
             !ReferenceEquals(model.Selection, current) || await repository.FindAsync(current.Id, default) != competing)
             throw new InvalidOperationException("A change after validation must preserve both the saved loan and the local draft.");
         HeadlessWindow.Pump();
+#if CHECKOUT_CONTROLS_311
+        if (form.Errors.Single() is not { MemberName: nameof(CheckoutDraft.Borrower), LinkText: "Review Borrower" } conflict ||
+            view.Borrower.ErrorMessage != conflict.Message || form.IsRefreshPending)
+            throw new InvalidOperationException("A rejected write must identify the conflicting field and keep the draft.");
+        AppSmoke.Capture(view, Path.Combine(output, "workspace-write-conflict.png"), 1080, 540);
+#endif
         if (!view.Reload.IsVisible || !view.Reload.ConfirmWhen || !view.Reload.IsEnabled)
             throw new InvalidOperationException("A conflict during the write must offer the same guarded reload.");
         await model.ReloadLoanCommand.ExecuteAsync(null);
@@ -342,6 +348,9 @@ internal static class LoanWorkspaceSmoke
         await RetryInterruptedInsert(path);
         Console.WriteLine("PASS  Save before switching and retry after an interrupted insert.");
 #endif
+#if CHECKOUT_CONTROLS_311
+        await RetryRefreshOnly(view, model, observer, repository, output);
+#endif
         Console.WriteLine("Controls workspace smoke passed.");
     }
 
@@ -408,7 +417,12 @@ internal static class LoanWorkspaceSmoke
         observer.OnSaved = () => { draft.Borrower = "Revised"; cancel.Cancel(); };
         var interrupted = await model.SaveLoanAsync(draft, cancel.Token);
         var inserted = (await repository.ListAsync()).Single(row => row.Equipment == "Spare lens");
-        if (interrupted.Succeeded || !ReferenceEquals(draft, model.Draft) || model.Selection != null ||
+#if CHECKOUT_CONTROLS_311
+        if (!interrupted.Succeeded || !interrupted.IsRefreshPending ||
+#else
+        if (interrupted.Succeeded ||
+#endif
+            !ReferenceEquals(draft, model.Draft) || model.Selection != null ||
             inserted.Borrower != "Morgan" || draft.Borrower != "Revised")
             throw new InvalidOperationException("A late cancellation replaced newer input.");
         if ((await model.ValidateLoanAsync(draft, default)).Any())
@@ -429,10 +443,90 @@ internal static class LoanWorkspaceSmoke
             throw new InvalidOperationException("Retry must update the committed row exactly once.");
     }
 
+#if CHECKOUT_CONTROLS_311
+    private static async Task RetryRefreshOnly(LoanWorkspace view, CheckoutViewModel model, WriteObserver observer,
+        CheckoutRepository repository, string output)
+    {
+        model.NewCheckoutCommand.Execute(null);
+        var form = view.LoanForm;
+        var draft = model.Draft;
+        draft.Equipment = "Inspection camera";
+        draft.Borrower = "Haley ";
+        HeadlessWindow.Pump();
+        double Center(FrameworkElement editor) => editor.TranslatePoint(new Point(0, editor.ActualHeight / 2), view).Y;
+        if (view.Returned.Editor is not CheckBox box || Math.Abs(Center(box) - Center(view.Borrower.Editor!)) > 1)
+            throw new InvalidOperationException("The generated checkbox must align with its neighboring editor.");
+        var top = form.TranslatePoint(new Point(), view).Y;
+        var count = (await repository.ListAsync()).Count;
+        int writes = observer.Writes;
+        observer.OnSaved = () => observer.Reads.FailNext = true;
+        if (await form.TrySaveAsync())
+            throw new InvalidOperationException("A failed refresh must not authorize navigation.");
+        HeadlessWindow.Pump();
+        AppSmoke.Capture(view, Path.Combine(output, "workspace-refresh.png"), 1080, 540);
+        if (!form.IsRefreshPending || !view.RefreshNotice.IsVisible || !view.RetryRefresh.IsEnabled ||
+            view.RetryRefresh.Command != form.RetryRefreshCommand || string.IsNullOrWhiteSpace(view.RefreshMessage.Text) ||
+            form.HasErrors || form.IsDirty || model.IsDirty || view.Save.IsVisible || await form.TrySaveAsync() ||
+            draft.PendingRefresh is not { Borrower: "Haley" } committed || !ReferenceEquals(draft, model.Draft))
+            throw new InvalidOperationException("An insert with a failed read must offer refresh instead of another write.");
+        if (Math.Abs(form.TranslatePoint(new Point(), view).Y - top) > 1)
+            throw new InvalidOperationException("A retry that fits the footer must not move the editor.");
+        view.RefreshNotice.MaxWidth = 300;
+        HeadlessWindow.Pump();
+        var messageEnd = view.RefreshMessage.TranslatePoint(new Point(view.RefreshMessage.ActualWidth, 0), view.RefreshNotice).X;
+        if (view.RefreshMessage.ActualHeight <= view.RetryRefresh.ActualHeight ||
+            messageEnd >= view.RetryRefresh.TranslatePoint(new Point(), view.RefreshNotice).X)
+            throw new InvalidOperationException("A narrow footer must wrap the notice and keep the retry action clear.");
+        view.RefreshNotice.ClearValue(FrameworkElement.MaxWidthProperty);
+        draft.Borrower = "Different borrower";
+        HeadlessWindow.Pump();
+        if (view.RefreshNotice.IsVisible || !view.Save.IsVisible || !form.IsDirty || await form.TryRefreshAsync())
+            throw new InvalidOperationException("A newer edit must show ordinary actions without the saved notice.");
+        form.Cancel();
+        HeadlessWindow.Pump();
+        observer.Reads.FailNext = true;
+        if (await form.TryRefreshAsync() || !form.IsRefreshPending || !view.RetryRefresh.IsEnabled ||
+            !ReferenceEquals(model.Draft, draft) || observer.Writes != writes + 1)
+            throw new InvalidOperationException("Even a second failed read must remain retryable without another insert.");
+        view.RetryRefresh.Command.Execute(null);
+        for (int i = 0; i < 200 && form.IsRefreshing; i++) await Task.Delay(25);
+        HeadlessWindow.Pump();
+        var rows = await repository.ListAsync();
+        if (form.IsRefreshPending || view.RefreshNotice.IsVisible || form.IsDirty || form.HasErrors ||
+            model.Selection != committed || model.Draft == draft || observer.Writes != writes + 1 ||
+            rows.Count != count + 1 || rows.Single(x => x.Id == committed.Id) != committed || await form.TryRefreshAsync())
+            throw new InvalidOperationException("Retry must select the committed checkout without another insert or update.");
+        Console.WriteLine("PASS  A committed checkout survived two failed reads. Refresh selected it with exactly one SQLite write.");
+    }
+
+    private sealed class ReadObserver : DbCommandInterceptor
+    {
+        public bool FailNext { get; set; }
+        public override ValueTask<InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, CommandEventData eventData,
+            InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (FailNext)
+            {
+                FailNext = false;
+                throw new InvalidOperationException("The list is temporarily unavailable.");
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+#endif
+
     private sealed class WriteObserver : SaveChangesInterceptor
     {
+#if CHECKOUT_CONTROLS_311
+        public ReadObserver Reads { get; } = new();
+        public int Writes { get; private set; }
+        internal CheckoutRepository Open(string path) => new(new DbContextOptionsBuilder<CheckoutDb>()
+            .UseSqlite(new SqliteConnectionStringBuilder { DataSource = path }.ToString()).AddInterceptors(this, Reads).Options);
+#else
         internal CheckoutRepository Open(string path) => new(new DbContextOptionsBuilder<CheckoutDb>()
             .UseSqlite(new SqliteConnectionStringBuilder { DataSource = path }.ToString()).AddInterceptors(this).Options);
+#endif
 
         public Func<Task>? BeforeSave { get; set; }
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
@@ -448,6 +542,9 @@ internal static class LoanWorkspaceSmoke
         public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result,
             CancellationToken cancellationToken = default)
         {
+#if CHECKOUT_CONTROLS_311
+            Writes++;
+#endif
             OnSaved?.Invoke();
             OnSaved = null;
             return ValueTask.FromResult(result);

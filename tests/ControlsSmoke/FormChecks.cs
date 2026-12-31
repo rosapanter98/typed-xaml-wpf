@@ -9,7 +9,7 @@ using TypedXaml.Wpf.Controls;
 
 namespace ControlsSmoke;
 
-internal static class FormChecks
+internal static partial class FormChecks
 {
     internal static async Task Run()
     {
@@ -99,6 +99,8 @@ internal static class FormChecks
             form.Cancel();
             Check(!form.IsDirty && replacement.Borrower == "Sofia", "Generated fields participate in cancellation");
             await CheckChanges(window);
+            await CheckRefresh(window);
+            await CheckSparseChanges(window);
         }
         finally { window.Close(); }
     }

@@ -16,13 +16,20 @@ param(
     [switch]$IncludeEditor38,
     [switch]$IncludeOrdinaryBindingQuickAction,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
-    [switch]$RequireVisualStudioFloor
+    [switch]$RequireVisualStudioFloor,
+    [string]$ControlsVerificationRoot
 )
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The live Visual Studio smoke requires Windows.' }
 if ($IncludeEditor38) {
     if ($VisualStudio -ne '2026') { throw 'IncludeEditor38 exercises the Visual Studio 2026 fixture.' }
+    $IncludeNavigation = $true
+}
+$checkEditor311 = $PSBoundParameters.ContainsKey('ControlsVerificationRoot')
+if ($checkEditor311) {
+    if ($VisualStudio -ne '2026') { throw 'The live picker and inferred-type checks require Visual Studio 2026.' }
+    $IncludeMemberCompletion = $true
     $IncludeNavigation = $true
 }
 if ($IncludeCompact -or $IncludeBindingReports) { $IncludeMemberCompletion = $true }
@@ -51,11 +58,25 @@ $ideOutput = Join-Path $OutputRoot 'ide'
 $artifacts = Read-TypedXamlLiveArtifacts $PackageVerificationRoot $VsixVerificationRoot
 $package = $artifacts.PackageReceipt
 $vsix = $artifacts.VsixReceipt
-if ($IncludeEditor38 -and ([version]$package.PackageVersion -lt [version]'3.8' -or [version]$vsix.VsixVersion -lt [version]'3.8')) {
+if ($IncludeEditor38 -and ([version]($package.PackageVersion.Split('-')[0]) -lt [version]'3.8' -or [version]$vsix.VsixVersion -lt [version]'3.8')) {
     throw 'IncludeEditor38 requires the 3.8 or newer package and extension.'
 }
 $packageArchive = $artifacts.PackageArchive
 $vsixArchive = $artifacts.VsixArchive
+if ($checkEditor311) {
+    if ([version]($package.PackageVersion.Split('-')[0]) -lt [version]'3.11.0' -or
+        [version]$vsix.VsixVersion -lt [version]'3.11') {
+        throw 'The live picker and inferred-type checks require 3.11 or newer packages and extension.'
+    }
+    $controlsRoot = (Resolve-Path -LiteralPath $ControlsVerificationRoot).ProviderPath
+    $controls = Get-Content -LiteralPath (Join-Path $controlsRoot 'result.json') -Raw | ConvertFrom-Json
+    $controlsArchive = Resolve-ReceiptArchive $controlsRoot $controls.PackagePath
+    if ($controls.Passed -ne $true -or $controls.PackageId -cne 'TypedXaml.Wpf.Controls' -or
+        $controls.PackageVersion -cne $package.PackageVersion -or $controls.CoreSHA256 -cne $package.PackageSHA256 -or
+        (Get-FileHash -LiteralPath $controlsArchive).Hash -cne $controls.PackageSHA256) {
+        throw 'Use a matching Test-Controls result built against the verified core package.'
+    }
+}
 
 $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
 $range = if ($RequireVisualStudioFloor) { '[17.8,17.9)' }
@@ -291,6 +312,10 @@ Get-ChildItem -LiteralPath $sample -File | Copy-Item -Destination $fixture
 if ($IncludeEditor38) {
     Copy-Item -LiteralPath (Join-Path $source 'Editor38/SwitchModel.cs') -Destination $fixture
 }
+if ($checkEditor311) {
+    Copy-Item -LiteralPath (Join-Path $source 'Editor311/Editor311.cs') -Destination $fixture
+    Copy-Item -LiteralPath $controlsArchive -Destination (Join-Path $feed "TypedXaml.Wpf.Controls.$($package.PackageVersion).nupkg")
+}
 if ($IncludeDesigner) {
     Copy-Item -LiteralPath (Join-Path $sample 'Designer') -Recurse -Destination $fixture
 }
@@ -369,7 +394,7 @@ $escapedFeed = [Security.SecurityElement]::Escape($feed)
   </packageSources>
   <packageSourceMapping>
     <clear />
-    <packageSource key="verified"><package pattern="TypedXaml.Wpf" /></packageSource>
+    <packageSource key="verified"><package pattern="TypedXaml.Wpf" /><package pattern="TypedXaml.Wpf.Controls" /></packageSource>
     <packageSource key="nuget.org"><package pattern="CommunityToolkit.Mvvm" /></packageSource>
   </packageSourceMapping>
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
@@ -405,6 +430,7 @@ $environment = @{
     TYPED_XAML_LIVE_GRID39 = $(if ($checkGrid39) { '1' } else { '0' })
     TYPED_XAML_LIVE_PROFILE39 = $(if ($checkProfile39) { '1' } else { '0' })
     TYPED_XAML_LIVE_CONTROL310 = $(if ($checkControl310) { '1' } else { '0' })
+    TYPED_XAML_LIVE_EDITOR311 = $(if ($checkEditor311) { '1' } else { '0' })
     TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
     TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
@@ -467,6 +493,12 @@ try {
     } finally { Pop-Location }
     $cache = Join-Path $packages "typedxaml.wpf/$($package.PackageVersion)/typedxaml.wpf.$($package.PackageVersion).nupkg"
     if ((Get-FileHash -LiteralPath $cache).Hash -cne $package.PackageSHA256) { throw 'The fixture did not restore the verified WPF package.' }
+    if ($checkEditor311) {
+        $controlsCache = Join-Path $packages "typedxaml.wpf.controls/$($package.PackageVersion)/typedxaml.wpf.controls.$($package.PackageVersion).nupkg"
+        if ((Get-FileHash -LiteralPath $controlsCache).Hash -cne $controls.PackageSHA256) {
+            throw 'The fixture did not restore the verified Controls package.'
+        }
+    }
 
     $deployment = Deploy-Vsix $vsixArchive 'TypedXaml.Wpf.VisualStudio' $vsix.VsixSHA256 $vsix.VsixVersion
     $env:TYPED_XAML_RELEASE_ASSEMBLY_SHA = $deployment.PayloadHash
@@ -599,6 +631,25 @@ try {
         $result | Add-Member -NotePropertyName ModelPickerPassed -NotePropertyValue $pickerPassed
         if (!$enumPassed) { $qualificationFailures.Add("The missing enum cases action did not pass. See $navigationReport.") }
         if (!$pickerPassed) { $qualificationFailures.Add("The runtime model picker did not pass. See $navigationReport.") }
+    }
+    if ($checkEditor311) {
+        $required = @(
+            'Completion.Auto311=True; TabCommitted=ProbeTitle;'
+            'Completion.NamedElement311=True; TabCommitted=LoanEditor;'
+            'Completion.NamedProperty311=True; TabCommitted=DisplayCaption;'
+            'Completion.SuggestionHandler311=True; TabCommitted=FindBorrowersAsync;'
+            'Completion.SuggestionPath311=True; TabCommitted=CompanyName;'
+            'Navigation.Editor311=True; Auto=ProbeTitle; Name=LoanEditor; Member=DisplayCaption; Handler=FindBorrowersAsync; Display=CompanyName; DiskIntact=True'
+        )
+        $missing = @($required | Where-Object {
+            !(Select-String -LiteralPath $navigationReport -SimpleMatch $_ -CaseSensitive -Quiet)
+        })
+        $editor311Passed = $memberPassed -and $navigationPassed -and !$missing.Count
+        $result | Add-Member -NotePropertyName ControlsSHA256 -NotePropertyValue $controls.PackageSHA256
+        $result | Add-Member -NotePropertyName Editor311Passed -NotePropertyValue $editor311Passed
+        if ($missing.Count) {
+            $qualificationFailures.Add("Missing 3.11 editor evidence in $navigationReport. Expected: $($missing -join ' / ')")
+        }
     }
     if ($IncludeOrdinaryBindingQuickAction) {
         $ordinaryReport = Join-Path $ideOutput 'diagnostics.log'

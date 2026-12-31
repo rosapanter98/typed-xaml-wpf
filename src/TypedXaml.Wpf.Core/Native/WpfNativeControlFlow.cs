@@ -7,6 +7,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using TypedXaml.Wpf.Build.Tasks;
 using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Framework;
 
@@ -22,7 +23,7 @@ internal sealed partial class WpfNativeControlFlow
     private readonly List<(XElement Host, XElement EmptyContainer, XElement EmptyTemplate)> emptyCollections = new();
     private readonly List<(XElement Host, XElement Template, XElement? ElseTemplate)> conditionals = new();
     private readonly List<(XElement Host, List<XElement> Templates)> switches = new();
-    private readonly List<(XElement Host, XAttribute SourceAttr, XElement? LoadingContainer, XElement? LoadingTemplate, XElement? ErrorContainer, XElement? ErrorTemplate)> awaits = new();
+    private readonly List<(XElement Host, XAttribute SourceAttr, XElement? LoadingTemplate, XElement? ErrorTemplate, XElement? CanceledTemplate)> awaits = new();
     private readonly HashSet<(int, int)> inheritedTemplates = new();
 
     internal sealed record SyntheticLocation(int Line, int Column);
@@ -101,16 +102,17 @@ internal sealed partial class WpfNativeControlFlow
             {
                 if (!TryExtractAwaitTaskPath(element, source.Value, out var taskPath))
                     return Fail("tx:Await Task requires a Task<T> property path or {tx:Bind TaskProperty} without other options.");
+                const string allowedBranches = "tx:Await accepts only tx:Loaded and optional tx:Loading / tx:Error / tx:Canceled children.";
                 if (!node.PropertyElements.IsEmpty || element.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
-                    return Fail("tx:Await accepts only tx:Loaded and optional tx:Loading / tx:Error children.");
+                    return Fail(allowedBranches);
                 if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                     (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
                      WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName, implicitProperties) ||
                      HostPropertyName(a) is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate" or "ContentTemplateSelector" or "ContentStringFormat" or "Tag")))
                     return Fail("Remove conflicting host properties or use an explicit WPF control.");
 
-                XElement? loadingContainer = null, errorContainer = null, loadedContainer = null;
-                XamlObjectNode? loadingNode = null, errorNode = null, loadedNode = null;
+                XElement? loadingContainer = null, errorContainer = null, canceledContainer = null, loadedContainer = null;
+                XamlObjectNode? loadingNode = null, errorNode = null, canceledNode = null, loadedNode = null;
                 foreach (var child in element.Elements())
                 {
                     var childPos = WpfBindingMigrationEdits.Position(child);
@@ -136,10 +138,12 @@ internal sealed partial class WpfNativeControlFlow
                         if (errorContainer is not null) return Fail("Specify at most one tx:Error branch.");
                         errorContainer = child; errorNode = childNode;
                     }
-                    else
+                    else if (child.Name == Tx + "Canceled")
                     {
-                        return Fail("tx:Await accepts only tx:Loaded and optional tx:Loading / tx:Error children.");
+                        if (canceledContainer is not null) return Fail("Specify at most one tx:Canceled branch.");
+                        canceledContainer = child; canceledNode = childNode;
                     }
+                    else return Fail(allowedBranches);
                 }
                 if (loadedContainer is null || loadedNode is null)
                     return Fail("tx:Await requires a tx:Loaded branch.");
@@ -159,23 +163,15 @@ internal sealed partial class WpfNativeControlFlow
                 loadedContainer.Remove();
                 var loadedDataTemplate = new XElement(Wpf + "DataTemplate", loadedVisual);
 
-                XElement? loadingTemplate = null;
-                if (loadingContainer is not null)
+                static XElement? WrapBranch(XElement? container)
                 {
-                    var v = loadingContainer.Elements().Single();
-                    PreserveNamespaces(loadingContainer, v);
-                    v.Remove();
-                    loadingTemplate = new XElement(Wpf + "ControlTemplate", v);
-                    loadingContainer.Add(loadingTemplate);
-                }
-                XElement? errorTemplate = null;
-                if (errorContainer is not null)
-                {
-                    var v = errorContainer.Elements().Single();
-                    PreserveNamespaces(errorContainer, v);
-                    v.Remove();
-                    errorTemplate = new XElement(Wpf + "ControlTemplate", v);
-                    errorContainer.Add(errorTemplate);
+                    if (container is null) return null;
+                    var visual = container.Elements().Single();
+                    PreserveNamespaces(container, visual);
+                    visual.Remove();
+                    var template = new XElement(Wpf + "ControlTemplate", visual);
+                    container.Add(template);
+                    return template;
                 }
 
                 element.Name = Wpf + "ContentControl";
@@ -185,7 +181,7 @@ internal sealed partial class WpfNativeControlFlow
                 NativeXamlSourceMap.CopyOrigin(element, tagAttr);
                 element.Add(tagAttr);
                 element.Add(new XElement(Wpf + "ContentControl.ContentTemplate", loadedDataTemplate));
-                awaits.Add((element, source, loadingContainer, loadingTemplate, errorContainer, errorTemplate));
+                awaits.Add((element, source, WrapBranch(loadingContainer), WrapBranch(errorContainer), WrapBranch(canceledContainer)));
 
                 var propElementsList = ImmutableArray.CreateBuilder<XamlPropertyElement>();
                 propElementsList.Add(new XamlPropertyElement("ContentControl.ContentTemplate", WpfXmlNamespaces.Presentation,
@@ -196,6 +192,8 @@ internal sealed partial class WpfNativeControlFlow
                     outerTemplates.Add(Synthetic("ControlTemplate") with { ChildObjects = ImmutableArray.Create(loadingNode.ChildObjects[0]) });
                 if (errorNode is not null)
                     outerTemplates.Add(Synthetic("ControlTemplate") with { ChildObjects = ImmutableArray.Create(errorNode.ChildObjects[0]) });
+                if (canceledNode is not null)
+                    outerTemplates.Add(Synthetic("ControlTemplate") with { ChildObjects = ImmutableArray.Create(canceledNode.ChildObjects[0]) });
                 if (outerTemplates.Count > 0)
                 {
                     inheritedTemplates.Add((line, column));
@@ -531,7 +529,7 @@ internal sealed partial class WpfNativeControlFlow
                 new XElement(Wpf + "Style.Triggers", trigger));
             host.AddFirst(new XElement(Wpf + "ItemsControl.Style", style));
         }
-        foreach (var (host, sourceAttr, loadingContainer, loadingTemplate, errorContainer, errorTemplate) in awaits)
+        foreach (var (host, sourceAttr, loadingTemplate, errorTemplate, canceledTemplate) in awaits)
         {
             var contentAttr = new XAttribute("Content", sourceAttr.Value);
             NativeXamlSourceMap.CopyOrigin(sourceAttr, contentAttr);
@@ -543,12 +541,20 @@ internal sealed partial class WpfNativeControlFlow
             var targetType = wpfPrefix + "ContentControl";
             if (host.Attribute("Focusable") is null) host.SetAttributeValue("Focusable", "False");
 
+            void DetachBranch(XElement? branch)
+            {
+                if (branch is null) return;
+                branch.SetAttributeValue("TargetType", targetType);
+                branch.Parent!.Remove();
+                branch.Remove();
+            }
+            DetachBranch(loadingTemplate);
+            DetachBranch(errorTemplate);
+            DetachBranch(canceledTemplate);
+
             var baseTemplateSetter = new XElement(Wpf + "Setter", new XAttribute("Property", "Template"));
             if (loadingTemplate is not null)
             {
-                loadingTemplate.SetAttributeValue("TargetType", targetType);
-                loadingTemplate.Remove();
-                loadingContainer!.Remove();
                 baseTemplateSetter.Add(new XElement(Wpf + "Setter.Value", loadingTemplate));
             }
             else
@@ -572,34 +578,30 @@ internal sealed partial class WpfNativeControlFlow
                         new XElement(Wpf + "ContentPresenter")))));
             triggers.Add(loadedTrigger);
 
-            if (errorTemplate is not null)
+            AddTerminalTrigger("Faulted", errorTemplate);
+            AddTerminalTrigger("Canceled", canceledTemplate ?? errorTemplate);
+
+            void AddTerminalTrigger(string status, XElement? branch)
             {
-                errorTemplate.SetAttributeValue("TargetType", targetType);
-                errorTemplate.Remove();
-                errorContainer!.Remove();
-            }
-            // A cancelled task never completes, so it must leave the loading view too.
-            foreach (var status in new[] { "Faulted", "Canceled" })
-            {
-                if (errorTemplate is null && loadingTemplate is null) break;
+                if (branch is null && loadingTemplate is null) return;
                 var failed = new XElement(Wpf + "DataTrigger",
                     new XAttribute("Binding", "{" + wpfPrefix + "Binding Tag, RelativeSource={" + wpfPrefix + "RelativeSource Self}}"),
                     new XAttribute("Value", status));
-                if (errorTemplate is null || loadingTemplate is null)
+                if (branch is null || loadingTemplate is null)
                     failed.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Visibility"),
-                        new XAttribute("Value", errorTemplate is null ? "Collapsed" : "Visible")));
-                if (errorTemplate is not null)
+                        new XAttribute("Value", branch is null ? "Collapsed" : "Visible")));
+                if (branch is not null && canceledTemplate is null)
                     failed.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
                         new XAttribute("Value", "{" + wpfPrefix + "StaticResource " + ErrorTemplateKey + "}")));
-                else if (loadingTemplate is not null)
+                else
                     failed.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
-                        new XElement(Wpf + "Setter.Value", new XElement(XNamespace.Get(WpfXmlNamespaces.Xaml) + "Null"))));
+                        new XElement(Wpf + "Setter.Value", branch ?? new XElement(XNamespace.Get(WpfXmlNamespaces.Xaml) + "Null"))));
                 triggers.Add(failed);
             }
 
             style.Add(triggers);
             host.AddFirst(new XElement(Wpf + "ContentControl.Style", style));
-            if (errorTemplate is not null)
+            if (errorTemplate is not null && canceledTemplate is null)
             {
                 // Both triggers share one template. Later passes still edit its original elements.
                 errorTemplate.SetAttributeValue(XNamespace.Get(WpfXmlNamespaces.Xaml) + "Key", ErrorTemplateKey);
@@ -656,7 +658,8 @@ internal sealed partial class WpfNativeControlFlow
             if (space <= 0) return false;
             var head = inner.Substring(0, space);
             var colon = head.IndexOf(':');
-            if (colon >= 0)
+            if (colon == 0) return false;
+            if (colon > 0)
             {
                 var prefix = head.Substring(0, colon);
                 var ns = element.GetNamespaceOfPrefix(prefix);
@@ -664,13 +667,17 @@ internal sealed partial class WpfNativeControlFlow
             }
             var ext = colon >= 0 ? head.Substring(colon + 1) : head;
             if (ext is not ("Bind" or "Async")) return false;
-            var body = inner.Substring(space).Trim();
+            // A property path and optional Mode=OneWay are the only legal arguments.
+            // Neither can contain a comma, even when quoted. Keep empty fields so
+            // malformed markup cannot silently become a different binding.
+            var arguments = inner.Substring(space).Split(',');
+            if (arguments.Length > 2) return false;
             string? candidate = null;
-            foreach (var segment in SplitMarkupArguments(body))
+            foreach (var segment in arguments)
             {
                 var part = segment.Trim();
-                if (part.Length == 0) continue;
-                var eq = IndexOfTopLevelEquals(part);
+                if (part.Length == 0) return false;
+                var eq = part.IndexOf('=');
                 if (eq < 0)
                 {
                     if (candidate is not null) return false;
@@ -681,15 +688,12 @@ internal sealed partial class WpfNativeControlFlow
                     var key = part.Substring(0, eq).Trim();
                     var option = part.Substring(eq + 1).Trim();
                     if (key == "Path" && candidate is null) candidate = option;
-                    // The generated binding is one-way already. It cannot carry any other option.
-                    else if (key != "Mode" || option != "OneWay") return false;
+                    else if (key != "Mode" || XamlQuotedValueSemantics.UnquoteWrapped(option) != "OneWay") return false;
                 }
             }
             if (candidate is null) return false;
-            candidate = candidate.Trim('\'', '"');
-            if (candidate.Length == 0 || candidate.IndexOfAny([',', '=', '{', '}']) >= 0) return false;
-            path = candidate;
-            return true;
+            path = XamlQuotedValueSemantics.UnquoteWrapped(candidate);
+            return WpfCompiledBinding.TryParsePath(path, out _);
         }
         if (text.IndexOfAny([',', '=', '{', '}', ' ', '\t', '\r', '\n']) >= 0) return false;
         path = text;
@@ -704,53 +708,5 @@ internal sealed partial class WpfNativeControlFlow
             var candidate = basePrefix + i;
             if (element.GetNamespaceOfPrefix(candidate) is null) return candidate;
         }
-    }
-
-    private static IEnumerable<string> SplitMarkupArguments(string body)
-    {
-        var depth = 0;
-        char quote = '\0';
-        var start = 0;
-        for (var i = 0; i < body.Length; i++)
-        {
-            var ch = body[i];
-            if (quote != '\0')
-            {
-                if (ch == '\\') { i++; continue; }
-                if (ch == quote) quote = '\0';
-            }
-            else if (ch is '\'' or '"')
-            {
-                quote = ch;
-            }
-            else if (ch == '{') depth++;
-            else if (ch == '}' && depth > 0) depth--;
-            else if (ch == ',' && depth == 0)
-            {
-                yield return body.Substring(start, i - start);
-                start = i + 1;
-            }
-        }
-        yield return body.Substring(start);
-    }
-
-    private static int IndexOfTopLevelEquals(string segment)
-    {
-        var depth = 0;
-        char quote = '\0';
-        for (var i = 0; i < segment.Length; i++)
-        {
-            var ch = segment[i];
-            if (quote != '\0')
-            {
-                if (ch == '\\') { i++; continue; }
-                if (ch == quote) quote = '\0';
-            }
-            else if (ch is '\'' or '"') quote = ch;
-            else if (ch == '{') depth++;
-            else if (ch == '}' && depth > 0) depth--;
-            else if (ch == '=' && depth == 0) return i;
-        }
-        return -1;
     }
 }

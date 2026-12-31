@@ -61,12 +61,12 @@ internal sealed class CheckoutRepository(DbContextOptions<CheckoutDb> options)
         await db.SaveChangesAsync().ConfigureAwait(false);
     }
 
-    internal async Task<List<Checkout>> ListAsync()
+    internal async Task<List<Checkout>> ListAsync(CancellationToken token = default)
     {
         await using var db = Connect();
         return await db.Checkouts.AsNoTracking().OrderBy(row => row.Id)
             .Select(row => new Checkout(row.Id, row.Equipment, row.Borrower, row.Quantity, row.Returned))
-            .ToListAsync().ConfigureAwait(false);
+            .ToListAsync(token).ConfigureAwait(false);
     }
 
 #if CHECKOUT_FORMS_26

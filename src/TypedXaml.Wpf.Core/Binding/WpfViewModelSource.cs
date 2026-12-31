@@ -10,11 +10,29 @@ using XamlToCSharpGenerator.Core.Models;
 
 namespace TypedXaml.Wpf.Core.Binding;
 
-/// <summary>A proposed root contract. The IDE always asks before adding it to the view.</summary>
+/// <summary>The model contract proposed by migration or requested by an explicit Auto scope.</summary>
 internal sealed record WpfViewModelSource(INamedTypeSymbol Type, string Evidence)
 {
     private static readonly SymbolDisplayFormat MetadataName = new(
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
+
+    // The parser and compiler worker can reuse the same XAML after the C# changes.
+    // Resolve Auto against the current compilation, after XAML base types have been added.
+    internal static INamedTypeSymbol? ResolveDeclaredType(XamlObjectNode node, BindingContext context,
+        CancellationToken token = default)
+    {
+        var declared = TypeResolver.ResolveTypeToken(node.DataType!, context) as INamedTypeSymbol;
+        if (declared is not null || node.DataType != "Auto" || context.NativePathQuery?.SupportsEditor311 == false ||
+            !ReferenceEquals(node, context.Document.RootObject) || context.Document.ClassFullName is not { Length: > 0 } viewName ||
+            node.PropertyAssignments.Any(a => OverridesContext(a.PropertyName, a.XmlNamespace)) ||
+            node.PropertyElements.Any(p => OverridesContext(p.PropertyName, p.XmlNamespace)))
+            return declared;
+
+        return FromConstructor(context.Compilation, viewName, token, out _)?.Type;
+
+        static bool OverridesContext(string name, string ns) =>
+            ns != WpfXmlNamespaces.BlendDesign && (name == "DataContext" || name.EndsWith(".DataContext", StringComparison.Ordinal));
+    }
 
     // Unlike read-only binding analysis, a cast or a DataContextChanged handler
     // cannot establish the contract we are about to write to the document.
@@ -42,6 +60,13 @@ internal sealed record WpfViewModelSource(INamedTypeSymbol Type, string Evidence
                     model.GetSymbolInfo(identifier, token).Symbol is IFieldSymbol field &&
                     SymbolEqualityComparer.Default.Equals(field.ContainingType, framework))
                 {
+                    if (identifier.FirstAncestorOrSelf<InvocationExpressionSyntax>() is { } call &&
+                        model.GetOperation(call, token) is IInvocationOperation operation &&
+                        UnrelatedReceiver(operation.Instance) &&
+                        (SymbolEqualityComparer.Default.Equals(operation.TargetMethod.ContainingType, framework) ||
+                         SymbolEqualityComparer.Default.Equals(operation.TargetMethod.ContainingType,
+                             compilation.GetTypeByMetadataName("System.Windows.DependencyObject"))))
+                        continue;
                     uncertain = true;
                     return null;
                 }
@@ -49,8 +74,14 @@ internal sealed record WpfViewModelSource(INamedTypeSymbol Type, string Evidence
                     !assignment.Left.DescendantNodesAndSelf().Any(n => n is IdentifierNameSyntax { Identifier.ValueText: "DataContext" }))
                     continue;
                 var target = (model.GetOperation(assignment, token) as IAssignmentOperation)?.Target;
-                if (target is IPropertyReferenceOperation other && !SymbolEqualityComparer.Default.Equals(other.Property, property))
-                    continue;
+                if (target is IPropertyReferenceOperation other)
+                {
+                    if (!SymbolEqualityComparer.Default.Equals(other.Property, property) || UnrelatedReceiver(other.Instance))
+                        continue;
+                    if (other.Instance is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ImplicitReceiver } &&
+                        assignment.Parent is InitializerExpressionSyntax { Parent: BaseObjectCreationExpressionSyntax })
+                        continue;
+                }
 
                 uncertain = true;
                 if (target is not IPropertyReferenceOperation
@@ -87,6 +118,13 @@ internal sealed record WpfViewModelSource(INamedTypeSymbol Type, string Evidence
         if (result is null || view.InstanceConstructors.Any(ctor => !constructors.Contains(ctor))) return null;
         uncertain = false;
         return result;
+
+        // A sibling control cannot be this view. Keep possible aliases (such as
+        // FrameworkElement, this view or a derived view) in the competing-write check.
+        bool UnrelatedReceiver(IOperation? operation) =>
+            operation?.Type is INamedTypeSymbol { TypeKind: TypeKind.Class } receiver &&
+            !TypeMemberFinder.IsSameOrDerivedFrom(view, receiver) &&
+            !TypeMemberFinder.IsSameOrDerivedFrom(receiver, view);
     }
 
     internal static WpfViewModelSource? Selected(Compilation compilation, string metadataName, CancellationToken token) =>

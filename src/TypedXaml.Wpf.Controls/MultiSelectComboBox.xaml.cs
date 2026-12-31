@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -16,11 +17,23 @@ public sealed partial class MultiSelectComboBox : Control
     [DependencyProperty(Changed = nameof(SelectionSourceChanged))]
     public partial IList? SelectedItems { get; set; }
 
-    [DependencyProperty]
+    [DependencyProperty(Changed = nameof(SourceChanged))]
     public partial IEnumerable? ItemsSource { get; set; }
 
     [DependencyProperty("")]
     public partial string DisplayMemberPath { get; set; }
+
+    [DependencyProperty, EditorBrowsable(EditorBrowsableState.Never)]
+    public partial SuggestionDisplay? CompiledDisplayMember { get; set; }
+
+    [DependencyProperty] public partial bool IsSearchable { get; set; }
+    [DependencyProperty("", TwoWay = true)] public partial string SearchText { get; set; }
+    [DependencyProperty(200, Validate = nameof(ValidDelay))] public partial int Delay { get; set; }
+    [DependencyProperty] public partial Func<string, CancellationToken, Task<IEnumerable>>? SuggestAsync { get; set; }
+    [DependencyProperty] public partial SuggestionState SearchState { get; private set; }
+
+    public event EventHandler<Exception>? SuggestionFailed;
+    public IReadOnlyList<object> Suggestions { get; private set; } = [];
 
     [DependencyProperty, VisualState("Open", "Closed", Duration = 100)]
     public partial bool IsDropDownOpen { get; set; }
@@ -39,18 +52,37 @@ public sealed partial class MultiSelectComboBox : Control
     [Part, PartEvent(nameof(Popup.Opened), nameof(Opened))]
     private partial Popup? DropDown { get; }
 
+    [Part, PartEvent(nameof(TextBox.PreviewKeyDown), nameof(SearchKey))]
+    private partial TextBox? Search { get; }
+    [Part] private partial TextBlock? Status { get; }
+
     private readonly List<Button> _chipButtons = [];
+    private readonly SuggestionSearch search;
     private bool _syncing;
+    private bool _syncAgain;
+    private bool _detaching;
     private bool CanEdit => SelectedItems is { IsReadOnly: false, IsFixedSize: false };
+    private bool SearchEnabled => IsSearchable || SuggestAsync != null;
+    private static bool ValidDelay(int value) => value >= 0;
 
     public MultiSelectComboBox()
     {
+        search = new(Publish);
         SetCurrentValue(SelectedItemsProperty, new ObservableCollection<object>());
-        Unloaded += (_, _) => SetCurrentValue(IsDropDownOpenProperty, false);
+        Unloaded += (_, _) => DetachSearch();
+    }
+
+    private void DetachSearch()
+    {
+        if (_detaching) return;
+        _detaching = true;
+        try { SetCurrentValue(IsDropDownOpenProperty, false); }
+        finally { _detaching = false; }
     }
 
     partial void OnPartsDetaching()
     {
+        DetachSearch();
         if (Options != null) CollectionChangedEventManager.RemoveHandler(Options.Items, ItemsChanged);
         if (Chips == null) return;
         Chips.RemoveHandler(ButtonBase.ClickEvent, new RoutedEventHandler(RemoveChip));
@@ -65,6 +97,7 @@ public sealed partial class MultiSelectComboBox : Control
             CollectionChangedEventManager.AddHandler(Options.Items, ItemsChanged);
         }
         Chips?.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(RemoveChip));
+        SuggestionSearch.ShowStatus(Status, SearchState);
         Synchronize();
     }
 
@@ -74,11 +107,56 @@ public sealed partial class MultiSelectComboBox : Control
             CollectionChangedEventManager.RemoveHandler(oldList, SelectedItemsChanged);
         if (current is INotifyCollectionChanged newList)
             CollectionChangedEventManager.AddHandler(newList, SelectedItemsChanged);
+        if (!CanEdit) SetCurrentValue(IsDropDownOpenProperty, false);
         Synchronize();
     }
 
-    partial void OnItemsSourceChanged(IEnumerable? value) => Synchronize();
-    partial void OnDisplayMemberPathChanged(string value) => Synchronize();
+    private void SourceChanged(IEnumerable? previous, IEnumerable? current)
+    {
+        if (previous is INotifyCollectionChanged oldSource)
+            CollectionChangedEventManager.RemoveHandler(oldSource, SourceItemsChanged);
+        if (current is INotifyCollectionChanged newSource)
+            CollectionChangedEventManager.AddHandler(newSource, SourceItemsChanged);
+        if (SuggestAsync == null) Refresh();
+    }
+
+    private void SourceItemsChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    {
+        if (IsDropDownOpen && IsSearchable && SuggestAsync == null) Refresh();
+    }
+
+    partial void OnDisplayMemberPathChanged(string value) => Refresh();
+    partial void OnIsSearchableChanged(bool value) => Refresh();
+    partial void OnSearchTextChanged(string value)
+    {
+        if (IsDropDownOpen && SearchEnabled) Refresh();
+    }
+    partial void OnSuggestAsyncChanged(Func<string, CancellationToken, Task<IEnumerable>>? value) => Refresh();
+    partial void OnIsDropDownOpenChanged(bool value)
+    {
+        // A provider's cancellation callback can try to reopen the list.
+        if (value && _detaching) SetCurrentValue(IsDropDownOpenProperty, false);
+        else if (SearchEnabled) Refresh();
+    }
+
+    private void Refresh()
+    {
+        if (SearchEnabled && IsDropDownOpen && CanEdit)
+            search.Start(SearchText ?? "", ItemsSource, DisplayMemberPath, CompiledDisplayMember, SuggestAsync, Delay);
+        else if (search.Cancel()) Publish(SuggestionState.Idle, [], null);
+    }
+
+    private void Publish(SuggestionState state, IReadOnlyList<object> items, Exception? error)
+    {
+        var revision = search.Revision;
+        Suggestions = items;
+        SearchState = state;
+        if (revision != search.Revision) return;
+        Synchronize();
+        if (revision != search.Revision) return;
+        SuggestionSearch.ShowStatus(Status, state);
+        if (error != null) SuggestionFailed?.Invoke(this, error);
+    }
 
     private void SelectedItemsChanged(object? sender, NotifyCollectionChangedEventArgs args) => Synchronize();
 
@@ -88,6 +166,7 @@ public sealed partial class MultiSelectComboBox : Control
         _syncing = true;
         try { ProjectSelection(); }
         finally { _syncing = false; }
+        if (_syncAgain) Synchronize();
     }
 
     // A ListBox can only select visible rows. The bound list owns the entire
@@ -105,19 +184,30 @@ public sealed partial class MultiSelectComboBox : Control
 
     private void Synchronize()
     {
-        if (_syncing) return;
+        if (_syncing)
+        {
+            // Setting ItemsSource can run a binding that changes the filter.
+            // Project the latest rows once this ListBox update has finished.
+            _syncAgain = true;
+            return;
+        }
         _syncing = true;
         try
         {
-            Arrow?.SetCurrentValue(IsEnabledProperty, CanEdit);
-            if (Options != null)
+            do
             {
-                Options.SetCurrentValue(ItemsControl.ItemsSourceProperty, ItemsSource);
-                Options.SetCurrentValue(ItemsControl.DisplayMemberPathProperty, DisplayMemberPath ?? "");
-                Options.SetCurrentValue(IsEnabledProperty, CanEdit);
-                ProjectSelection();
+                _syncAgain = false;
+                Arrow?.SetCurrentValue(IsEnabledProperty, CanEdit);
+                if (Options != null)
+                {
+                    Options.SetCurrentValue(ItemsControl.ItemsSourceProperty, SearchEnabled ? Suggestions : ItemsSource);
+                    Options.SetCurrentValue(ItemsControl.DisplayMemberPathProperty, DisplayMemberPath ?? "");
+                    Options.SetCurrentValue(IsEnabledProperty, CanEdit);
+                    ProjectSelection();
+                }
+                if (Chips != null) SynchronizeChips(Chips);
             }
-            if (Chips != null) SynchronizeChips(Chips);
+            while (_syncAgain);
         }
         finally { _syncing = false; }
     }
@@ -128,7 +218,7 @@ public sealed partial class MultiSelectComboBox : Control
         var items = new List<(object Item, string Text)>(SelectedItems?.Count ?? 0);
         if (SelectedItems != null)
             foreach (var item in SelectedItems)
-                if (item != null) items.Add((item, ItemText.Get(item, DisplayMemberPath)));
+                if (item != null) items.Add((item, ItemText.Get(item, DisplayMemberPath, CompiledDisplayMember)));
 
         // Keep both sides of an insertion or removal. Equal items can have different remove targets.
         int first = 0, oldEnd = _chipButtons.Count, newEnd = items.Count;
@@ -148,10 +238,11 @@ public sealed partial class MultiSelectComboBox : Control
             {
                 Content = new TextBlock { Text = text + "  ×", TextTrimming = TextTrimming.CharacterEllipsis },
                 Margin = new Thickness(2), Padding = new Thickness(6, 2, 6, 2),
-                ToolTip = "Remove " + text, IsEnabled = canEdit, Tag = item
+                IsEnabled = canEdit, Tag = item
             };
             remove.SetResourceReference(StyleProperty, Theme.Key("Button"));
-            AutomationProperties.SetName(remove, "Remove " + text);
+            ControlText.Bind(remove, ToolTipProperty, "RemoveValue", "Remove {0}", text);
+            ControlText.Bind(remove, AutomationProperties.NameProperty, "RemoveValue", "Remove {0}", text);
             _chipButtons.Insert(i, remove);
             panel.Children.Insert(position++, remove);
             if (Chips != panel) return;
@@ -235,13 +326,36 @@ public sealed partial class MultiSelectComboBox : Control
         Dispatcher.InvokeAsync(() =>
         {
             if (!IsDropDownOpen || Arrow?.IsKeyboardFocused != true || Options == null) return;
-            if (Options.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem first) first.Focus();
-            else Options.Focus();
+            if (SearchEnabled && Search != null) Search.Focus();
+            else FocusOptions();
         }, DispatcherPriority.Loaded);
+    }
+
+    private void FocusOptions()
+    {
+        if (Options?.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem first) first.Focus();
+        else Options?.Focus();
+    }
+
+    private void SearchKey(object sender, KeyEventArgs args)
+    {
+        if (args.Key == Key.Down && Options?.Items.Count > 0)
+        {
+            FocusOptions();
+            args.Handled = true;
+        }
+        else if (args.Key is Key.Escape or Key.Tab)
+            OptionsKey(sender, args);
     }
 
     private void OptionsKey(object sender, KeyEventArgs args)
     {
+        if (args.Key == Key.Up && SearchEnabled && Search is { IsVisible: true } &&
+            Options?.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem { IsKeyboardFocusWithin: true })
+        {
+            args.Handled = Search.Focus();
+            return;
+        }
         if (args.Key is not (Key.Escape or Key.Enter or Key.Tab)) return;
         SetCurrentValue(IsDropDownOpenProperty, false);
         Arrow?.Focus();

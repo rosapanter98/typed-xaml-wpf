@@ -4,6 +4,9 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using EquipmentCheckout.Data;
 using Microsoft.EntityFrameworkCore;
+#if CHECKOUT_CONTROLS_38
+using TypedXaml.Wpf.Controls;
+#endif
 
 namespace EquipmentCheckout;
 
@@ -113,12 +116,22 @@ public sealed partial class CheckoutViewModel : ObservableObject
     public CheckoutDraft Draft => draft;
     public bool HasSelection => Selection is not null;
     public string EditorTitle => HasSelection ? "Edit checkout" : "New checkout";
-    public bool IsDirty => Draft.Equipment != (Selection?.Equipment ?? "") ||
-        Draft.Borrower != (Selection?.Borrower ?? "") ||
-        Draft.Quantity != (Selection?.Quantity ?? 1) ||
-        Draft.Returned != (Selection?.Returned ?? false);
+    public bool IsDirty
+    {
+        get
+        {
+            if (Draft.PendingRefresh is { } saved)
+                return Draft.Equipment.Trim() != saved.Equipment || Draft.Borrower.Trim() != saved.Borrower ||
+                    Draft.Quantity != saved.Quantity || Draft.Returned != saved.Returned;
+            return Draft.Equipment != (Selection?.Equipment ?? "") ||
+                Draft.Borrower != (Selection?.Borrower ?? "") ||
+                Draft.Quantity != (Selection?.Quantity ?? 1) ||
+                Draft.Returned != (Selection?.Returned ?? false);
+        }
+    }
 
     public string EditorHint => IsDirty ? "Unsaved changes" :
+        Draft.PendingRefresh is { } committed ? $"Checkout #{committed.Id:D3}" :
         HasSelection ? $"Checkout #{Selection!.Id:D3}" : "Add a record to the equipment log";
     public int OnLoanCount => Checkouts.Count(row => !row.Returned);
     public int ReturnedCount => Checkouts.Count(row => row.Returned);
@@ -246,18 +259,46 @@ public sealed partial class CheckoutViewModel : ObservableObject
     private async Task SaveAsync() => await SaveDraftAsync(Draft, default);
 
 #if CHECKOUT_CONTROLS_38
-    internal async Task<TypedXaml.Wpf.Controls.FormSaveResult> SaveLoanAsync(CheckoutDraft draft, CancellationToken token)
+    internal async Task<FormSaveResult> SaveLoanAsync(CheckoutDraft draft, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!ReferenceEquals(draft, Draft) || !CanSave())
-            return TypedXaml.Wpf.Controls.FormSaveResult.Failed("This loan cannot be saved.");
-        var saved = await SaveDraftAsync(draft, token);
-        return saved == null ? TypedXaml.Wpf.Controls.FormSaveResult.Failed(Status)
-            : TypedXaml.Wpf.Controls.FormSaveResult.Saved(saved);
+            return FormSaveResult.Failed("This loan cannot be saved.");
+        var result = await SaveDraftAsync(draft, token);
+        if (result.Saved != null) return FormSaveResult.Saved(result.Saved);
+#if CHECKOUT_CONTROLS_311
+        if (result.Committed is { } committed)
+        {
+            // The insert has an identity. Retrying the read must never issue another write.
+            return FormSaveResult.SavedPendingRefresh(repository.ListAsync, rows =>
+            {
+                if (Draft != draft || draft.PendingRefresh != committed || !rows.Any(row => row.Id == committed.Id))
+                    throw new InvalidOperationException("The saved checkout is no longer available.");
+                ApplyRows(rows, committed.Id);
+                Status = "Checkout saved";
+                return Draft;
+            }, $"Checkout #{committed.Id:D3} saved. Refresh to see it in the list.");
+        }
+        if (result.Conflict is { } original && ReferenceEquals(draft, Draft) &&
+            await repository.FindAsync(original.Id, token) is { } current)
+        {
+            var errors = new List<FormError>();
+            void Conflict(string name) => errors.Add(new($"{name} changed. Reload to see the saved value.", name)
+                { LinkText = $"Review {name}" });
+            if (current.Equipment != original.Equipment) Conflict(nameof(draft.Equipment));
+            if (current.Borrower != original.Borrower) Conflict(nameof(draft.Borrower));
+            if (current.Quantity != original.Quantity) Conflict(nameof(draft.Quantity));
+            if (current.Returned != original.Returned) Conflict(nameof(draft.Returned));
+            if (errors.Count > 0) return FormSaveResult.Rejected(errors.ToArray());
+        }
+#endif
+        return FormSaveResult.Failed(Status);
     }
 #endif
 
-    private async Task<CheckoutDraft?> SaveDraftAsync(CheckoutDraft draft, CancellationToken token)
+    private readonly record struct SaveOutcome(CheckoutDraft? Saved = null, Checkout? Committed = null, Checkout? Conflict = null);
+
+    private async Task<SaveOutcome> SaveDraftAsync(CheckoutDraft draft, CancellationToken token)
     {
         var original = draft.PendingRefresh ?? Selection;
         Checkout ReadDraft() => new(original?.Id ?? 0, draft.Equipment, draft.Borrower, draft.Quantity, draft.Returned);
@@ -280,16 +321,16 @@ public sealed partial class CheckoutViewModel : ObservableObject
             if (token.IsCancellationRequested || !ReferenceEquals(Draft, draft) || input != ReadDraft())
             {
                 Status = "Checkout saved. The current draft was kept.";
-                return null;
+                return new(Committed: checkout);
             }
             if (!rows.Any(row => row.Id == checkout.Id))
             {
                 Status = "The saved loan is no longer available.";
-                return null;
+                return new(Committed: checkout);
             }
             ApplyRows(rows, checkout.Id);
             Status = "Checkout saved";
-            return Draft;
+            return new(Saved: Draft);
         }
         catch (DbUpdateConcurrencyException) when (!committed)
         {
@@ -297,15 +338,20 @@ public sealed partial class CheckoutViewModel : ObservableObject
             if (ReferenceEquals(draft, Draft)) LoanChanged = true;
 #endif
             Status = LoanConflict;
-            return null;
+            return new(Conflict: original);
         }
         catch (Exception error)
         {
             Status = (committed ? "Checkout saved. Refresh failed. " : "Save failed. ") + error.GetBaseException().Message;
-            return null;
+            return new(Committed: committed ? checkout : null);
         }
         finally
         {
+            if (committed && ReferenceEquals(draft, Draft))
+            {
+                OnPropertyChanged(nameof(IsDirty));
+                OnPropertyChanged(nameof(EditorHint));
+            }
             IsBusy = false;
         }
     }

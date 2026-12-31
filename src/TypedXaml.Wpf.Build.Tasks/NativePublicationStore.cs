@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Diagnostics;
@@ -293,7 +294,7 @@ internal sealed class NativePublicationStore
     }
 
     internal NativePublication Prepare(XmlDocument request, string signature, XmlDocument candidate,
-        string candidateRoot, string stagingDirectory, NativePublication? previous = null, string? sharedInputs = null)
+        string candidateRoot, string stagingDirectory, NativePublication? previous = null, string? workerInputs = null)
     {
         RequireMutation();
         var owner = ReadOwner(request, previous);
@@ -356,10 +357,14 @@ internal sealed class NativePublicationStore
             foreach (var entry in entries) entry.SetAttribute("Path", destination);
         }
 
-        if (root.SelectSingleNode("Reuse") is not null)
-            RestorePages(root, previous ?? throw new InvalidDataException("No previous Native publication."), dependencies);
+        var reusePages = root.SelectSingleNode("Reuse") is not null;
+        var priorFiles = previous is not null && (reusePages || retained.Count != 0)
+            ? previous.Dependencies.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase)
+            : null;
+        if (reusePages)
+            RestorePages(root, previous ?? throw new InvalidDataException("No previous Native publication."), priorFiles!, dependencies);
 
-        var (inputs, carrier) = InstallContext(request, ReferenceEquals(owner, previous) ? previous : null, sharedInputs);
+        var (inputs, carrier) = InstallContext(request, ReferenceEquals(owner, previous) ? previous : null, workerInputs);
         dependencies.Add(inputs.Path, ("ContextInputs", inputs.Digest));
         dependencies.Add(carrier.Path, ("ContextCarrier", carrier.Digest));
         checkpoint?.Invoke("after-context");
@@ -369,11 +374,15 @@ internal sealed class NativePublicationStore
         root.SetAttribute("InputSignature", signature);
         root.SetAttribute("ContextManifestPath", inputs.Path);
         root.SetAttribute("ContextSourcePath", carrier.Path);
-        // FileInfo caches both fields on its first read. Fetch independent
-        // metadata in parallel, preserving descriptor and error order.
+        // Carry the verified stamp along with an inherited digest. This avoids a
+        // second metadata scan of unchanged files and rejects a mid-build touch.
+        // ValidateDependencies still opens and hashes every file after the flush.
         var ordered = dependencies.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).ToArray();
         foreach (var (dependency, length, ticks) in NativeFileBatch.Process(ordered, entry =>
         {
+            if (priorFiles is not null && priorFiles.TryGetValue(entry.Key, out var prior) &&
+                prior.Digest == entry.Value.ExpectedDigest)
+                return (entry, prior.Length, prior.UtcTicks);
             var info = new FileInfo(entry.Key);
             return (entry, info.Length, info.LastWriteTimeUtc.Ticks);
         }, allowParallel: checkpoint is null))
@@ -405,6 +414,7 @@ internal sealed class NativePublicationStore
     // Only the task's validated record can supply the paths and expected hashes.
     // Verify all inherited dependencies again with the new record before commit.
     private static void RestorePages(XmlElement root, NativePublication previous,
+        IReadOnlyDictionary<string, NativeDependency> files,
         Dictionary<string, (string Kind, string ExpectedDigest)> dependencies)
     {
         var prior = previous.Document.DocumentElement!;
@@ -413,8 +423,6 @@ internal sealed class NativePublicationStore
             prior.GetAttribute("BindingContext") != root.GetAttribute("BindingContext"))
             throw new InvalidDataException("Native page reuse requires the same compilation context.");
 
-        var files = prior.SelectNodes("File")!.Cast<XmlElement>()
-            .ToDictionary(file => file.GetAttribute("Path"), StringComparer.OrdinalIgnoreCase);
         var outputs = previous.Outputs
             .ToLookup(item => item.GetAttribute("OriginalPath"), StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(dependencies.Keys.Select(path => Path.GetFileName(path)), StringComparer.OrdinalIgnoreCase);
@@ -440,7 +448,7 @@ internal sealed class NativePublicationStore
                 var path = entry.GetAttribute("Path");
                 if (!names.Add(Path.GetFileName(path)) || !files.TryGetValue(path, out var file))
                     throw new InvalidDataException("Duplicate or missing Native output for " + original);
-                dependencies.Add(path, (file.GetAttribute("Kind"), file.GetAttribute("SHA256")));
+                dependencies.Add(path, (entry.Name == "Page" ? "Prepared" : "Binding", file.Digest));
                 root.AppendChild(root.OwnerDocument!.ImportNode(entry, deep: true));
             }
         }
@@ -474,20 +482,46 @@ internal sealed class NativePublicationStore
     {
         Confined(Root, path);
         CheckPrivatePath(path);
-        byte[] bytes;
-        try { bytes = File.ReadAllBytes(path); }
+        try { return ReadSnapshot(path, (bytes, count) => ReadDescriptor(path, bytes, count, allowRelocated, previous)); }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) return null;
+    }
+
+    // Descriptors and context manifests often exceed the large-object threshold.
+    // Hash and parse the same bytes on every check, then clear and return the
+    // temporary storage. A rented array can be larger than the file.
+    private static T ReadSnapshot<T>(string path, Func<byte[], int, T> consume)
+    {
+        using var stream = File.OpenRead(path);
+        var length = stream.Length;
+        if (length > int.MaxValue) throw new IOException("Native publication file is too large: " + path);
+        var count = (int)length;
+        var bytes = ArrayPool<byte>.Shared.Rent(count);
+        try
+        {
+            for (var offset = 0; offset < count;)
+            {
+                var read = stream.Read(bytes, offset, count - offset);
+                if (read == 0) throw new EndOfStreamException("Incomplete Native publication file: " + path);
+                offset += read;
+            }
+            return consume(bytes, count);
+        }
+        finally { ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
+    }
+
+    private NativePublication? ReadDescriptor(string path, byte[] bytes, int count, bool allowRelocated, NativePublication? previous)
+    {
+        if (count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) return null;
         // The trailer is fixed-size ASCII. Authenticate the original payload
         // bytes and stream the XML without round-tripping a large UTF-16 string.
-        var payloadLength = bytes.Length - TrailerLength;
+        var payloadLength = count - TrailerLength;
         if (payloadLength <= 0) return null;
         XmlDocument document;
         string digest;
         try
         {
-            var trailer = Utf8.GetString(bytes, payloadLength, bytes.Length - payloadLength);
+            var trailer = Utf8.GetString(bytes, payloadLength, TrailerLength);
             digest = HashBytes(bytes, payloadLength);
             if (trailer != Marker + digest + TrailerEnd) return null;
             // Only reuse the parse for the identical owner record. The caller still checks
@@ -584,24 +618,25 @@ internal sealed class NativePublicationStore
                 {
                     // Reject a damaged or oversized manifest before allocating its buffer.
                     if (file.Length > int.MaxValue || new FileInfo(file.Path).Length != file.Length) return false;
-                    // Parse exactly the bytes that matched the published hash.
-                    var bytes = File.ReadAllBytes(file.Path);
-                    if (file.Length != bytes.Length || file.Digest != HashBytes(bytes) ||
-                        file.UtcTicks != File.GetLastWriteTimeUtc(file.Path).Ticks) return false;
-                    // ReadInventory requires exactly one manifest. Check its owner
-                    // and the entire XML stream, without retaining thousands of
-                    // item nodes that this validation never queries.
-                    using var text = new StreamReader(new MemoryStream(bytes, writable: false), Utf8);
-                    using var input = CreateReader(text);
-                    if (input.MoveToContent() != XmlNodeType.Element || input.Name != "NativeCompilation" ||
-                        input.NamespaceURI.Length != 0 || input.GetAttribute("PublicationSchemaVersion") != "2" ||
-                        !SamePath(input.GetAttribute("ContextSourcePath") ?? "", context) ||
-                        !SamePath(input.GetAttribute("ProjectDirectory") ?? "", projectDirectory) ||
-                        !SamePath(input.GetAttribute("IntermediateDirectory") ?? "", intermediateDirectory) ||
-                        input.GetAttribute("ProjectName") != projectName || input.GetAttribute("AssemblyName") != assemblyName)
-                        return false;
-                    while (input.Read()) { }
-                    return true;
+                    var manifest = file;
+                    return ReadSnapshot(manifest.Path, (bytes, count) =>
+                    {
+                        if (manifest.Length != count || manifest.Digest != HashBytes(bytes, count) ||
+                            manifest.UtcTicks != File.GetLastWriteTimeUtc(manifest.Path).Ticks) return false;
+                        // Parse the complete authenticated XML stream without
+                        // retaining the individual project item nodes.
+                        using var text = new StreamReader(new MemoryStream(bytes, 0, count, writable: false), Utf8);
+                        using var input = CreateReader(text);
+                        if (input.MoveToContent() != XmlNodeType.Element || input.Name != "NativeCompilation" ||
+                            input.NamespaceURI.Length != 0 || input.GetAttribute("PublicationSchemaVersion") != "2" ||
+                            !SamePath(input.GetAttribute("ContextSourcePath") ?? "", context) ||
+                            !SamePath(input.GetAttribute("ProjectDirectory") ?? "", projectDirectory) ||
+                            !SamePath(input.GetAttribute("IntermediateDirectory") ?? "", intermediateDirectory) ||
+                            input.GetAttribute("ProjectName") != projectName || input.GetAttribute("AssemblyName") != assemblyName)
+                            return false;
+                        while (input.Read()) { }
+                        return true;
+                    });
                 }
                 using var stream = File.OpenRead(file.Path);
                 if (stream.Length != file.Length) return false;
@@ -624,27 +659,21 @@ internal sealed class NativePublicationStore
         catch (DirectoryNotFoundException) { return false; }
     }
 
-    // Distinct logical names share sixteen buckets instead of creating a tree per file.
-    // Different revisions of one name can land in the same bucket. The longer prefix
-    // is both the overflow location and the layout used by older publications.
-    internal static IEnumerable<string> ObjectDirectories(string contentRoot, string digest)
-    {
-        yield return Path.Combine(contentRoot, "objects", digest.Substring(0, 1));
-        yield return Path.Combine(contentRoot, "objects", digest.Substring(0, 24));
-    }
+    // WPF emits this path into #line and #pragma checksum. Choosing a short folder
+    // only when it happens to be free makes the DLL depend on previous edits.
+    internal static string ObjectDirectory(string contentRoot, string digest) =>
+        Path.Combine(contentRoot, "objects", digest.Substring(0, 24));
 
     private string InstallObject(string relative, byte[] bytes, out string digest)
     {
         digest = HashBytes(bytes);
-        foreach (var directory in ObjectDirectories(ContentRoot, digest))
-        {
-            var destination = Confined(ContentRoot, Path.Combine(directory, relative));
-            CheckPrivatePath(destination);
-            if (!File.Exists(destination)) return Install(destination);
-            if (HashFile(destination) == digest) return destination;
-        }
+        var directory = ObjectDirectory(ContentRoot, digest);
+        var destination = Confined(ContentRoot, Path.Combine(directory, relative));
+        CheckPrivatePath(destination);
+        if (!File.Exists(destination)) return Install(destination);
+        if (HashFile(destination) == digest) return destination;
 
-        // A damaged or colliding overflow file may still belong to an older record.
+        // A damaged or colliding file may still belong to an older record.
         var recovery = digest.Substring(0, 24) + "_" + Guid.NewGuid().ToString("N");
         return Install(Confined(ContentRoot, Path.Combine(ContentRoot, "objects", recovery, relative)));
 
@@ -658,14 +687,14 @@ internal sealed class NativePublicationStore
     }
 
     private ((string Path, string Digest) Inputs, (string Path, string Digest) Carrier) InstallContext(
-        XmlDocument request, NativePublication? previous, string? sharedInputs)
+        XmlDocument request, NativePublication? previous, string? workerInputs)
     {
-        // The task computes SharedInputs over the entire retained manifest,
-        // excluding only page contents. A page edit needs the same context.
+        // WorkerInputs covers the entire retained manifest. Neither page nor C#
+        // text is stored there. RestorePages independently checks SharedInputs.
         // Carry forward the verified digests, never a hash of the current files.
         // Final validation still checks both files after the durable record write.
-        if (previous is not null && sharedInputs is { Length: 64 } &&
-            previous.Document.DocumentElement!.GetAttribute("SharedInputs") == sharedInputs)
+        if (previous is not null && workerInputs is { Length: 64 } &&
+            previous.Document.DocumentElement!.GetAttribute("WorkerInputs") == workerInputs)
         {
             var manifest = Path.GetFullPath(previous.InputsPath);
             var source = Path.GetFullPath(previous.ContextPath);
@@ -891,13 +920,9 @@ internal sealed class NativePublication
         var index = new Dictionary<string, NativeDependency>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in Dependencies)
         {
-            foreach (var directory in NativePublicationStore.ObjectDirectories(contentRoot, file.Digest))
-            {
-                var prefix = directory + Path.DirectorySeparatorChar;
-                if (!file.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            var prefix = NativePublicationStore.ObjectDirectory(contentRoot, file.Digest) + Path.DirectorySeparatorChar;
+            if (file.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 index[file.Path.Substring(prefix.Length)] = file;
-                break;
-            }
         }
         return index;
     }

@@ -53,6 +53,23 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private static readonly string[] DiagnosticCodes =
         [DiagnosticCode, OrdinaryDiagnosticCode, ResourceTypeDiagnosticCode, CommandParameterCode, CommandCallCode];
 
+    // There is no d:DataContext or explicit model type. The only source for
+    // ProbeTitle and the provider is the constructor in Editor311.cs.
+    private const string Editor311Page =
+        "<UserControl x:Class=\"LiveDiagnosticsFixture.Editor311View\"\r\n" +
+        "    xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\r\n" +
+        "    xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\r\n" +
+        "    xmlns:local=\"clr-namespace:LiveDiagnosticsFixture\"\r\n" +
+        "    xmlns:ui=\"clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls\"\r\n" +
+        "    xmlns:tx=\"urn:typed-xaml\" tx:Scope.DataType=\"Auto\">\r\n" +
+        "  <StackPanel>\r\n" +
+        "    <TextBlock Text=\"{tx:Bind ProbeTitle}\"/>\r\n" +
+        "    <local:CaptionEditor x:Name=\"LoanEditor\"/>\r\n" +
+        "    <TextBlock Text=\"{Bind #LoanEditor.DisplayCaption}\"/>\r\n" +
+        "    <ui:AutoCompleteBox DisplayMemberPath=\"Company.CompanyName\" SuggestAsync=\"{tx:Handler FindBorrowersAsync}\"/>\r\n" +
+        "  </StackPanel>\r\n" +
+        "</UserControl>";
+
     private readonly ITextDocumentFactoryService documents;
     private readonly IViewTagAggregatorFactoryService tagFactory;
     private readonly ITableManager errors;
@@ -220,6 +237,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         // An empty Error List can also mean the project has not loaded yet.
         // Wait for the extension to classify a bound property before editing C#.
         var checkMembers = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1";
+        var checkEditor311 = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_EDITOR311") == "1";
         if (checkMembers)
             await ObserveColorsAsync();
         else
@@ -482,6 +500,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 passed &= await CheckCompletionAsync("GridSearchMode", "", "Find", commitPrefix: "Fin",
                     element: "<DataGrid ItemsSource=\"{Bind Rows}\" Search=\"{Bind StockName}\" SearchMembers=\"Equipment\" SearchMode=\"Fin\"/>");
             }
+            if (checkEditor311)
+                passed &= await CheckFeatureAsync("Editor311", ObserveCompletions311Async);
             passed &= await CheckCompletionAsync("CompactStyle", "", "Padding", commitPrefix: "Pad",
                 element: "<Button><Button.Style><tx:Style TargetType=\"Button\" Pad=\"4\" /></Button.Style></Button>");
             passed &= await CheckCompletionAsync("ImplicitStyle", "", "Padding", commitPrefix: "Pad",
@@ -719,6 +739,27 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             return true;
         }
 
+        async Task<bool> ObserveCompletions311Async()
+        {
+            var passed = await Complete("Auto311", "tx:Bind ", "ProbeTitle", "ProbeT");
+            passed &= await Complete("NamedElement311", "#", "LoanEditor", "LoanEd");
+            passed &= await Complete("NamedProperty311", "#LoanEditor.", "DisplayCaption", "DisplayC");
+            passed &= await Complete("SuggestionHandler311", "tx:Handler ", "FindBorrowersAsync", "FindB", "FindBorrowersWithoutToken");
+            passed &= await Complete("SuggestionPath311", "Company.", "CompanyName", "CompanyN");
+            return passed;
+
+            Task<bool> Complete(string scenario, string anchor, string name, string prefix, string? rejected = null)
+            {
+                var start = Editor311Page.IndexOf(anchor + name, StringComparison.Ordinal);
+                if (start < 0 || !name.StartsWith(prefix, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Invalid editor probe for " + scenario);
+                start += anchor.Length;
+                var page = Editor311Page.Remove(start + prefix.Length, name.Length - prefix.Length);
+                return CheckCompletionAsync(scenario, "", name, commitPrefix: prefix, element: page, wholeView: true,
+                    commitStart: start, rejectedItem: rejected);
+            }
+        }
+
         async Task ObserveNavigationAsync()
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -882,6 +923,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 await ObserveControlWatchAsync();
                 await ObserveProfileNavigationAsync(control: true);
             }
+            if (checkEditor311)
+                await ObserveDefinitions311Async();
             if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPACT") == "1")
             {
                 await ObserveDesignerActionAsync(standalone: false);
@@ -891,6 +934,72 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     await ObserveProjectOptOutAsync();
             }
             Write(run, "Navigation.Passed=True");
+
+            async Task ObserveDefinitions311Async()
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                var path = Path.Combine(Path.GetDirectoryName(fixture)!, "Editor311.cs");
+                var hash = HashFile(path);
+                var commands = CommandFactory?.GetService(view, buffer)
+                    ?? throw new InvalidOperationException("Missing editor command broker.");
+                var originalCaret = view.Caret.Position.VirtualBufferPosition;
+                Replace(buffer, 0, initial, Editor311Page);
+                try
+                {
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    Navigate("#", "LoanEditor", "x:Name=\"", samePage: true);
+                    Navigate("tx:Bind ", "ProbeTitle", "string ");
+                    Navigate("#LoanEditor.", "DisplayCaption", "string ");
+                    Navigate("tx:Handler ", "FindBorrowersAsync", "Task<IEnumerable<Borrower>> ");
+                    Navigate("Company.", "CompanyName", "string ");
+                }
+                finally
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    OpenXaml();
+                    view.Selection.Clear();
+                    Replace(buffer, 0, buffer.CurrentSnapshot.GetText(), initial);
+                    view.Caret.MoveTo(new VirtualSnapshotPoint(new SnapshotPoint(view.TextSnapshot, originalCaret.Position.Position),
+                        originalCaret.VirtualSpaces));
+                    AssertBuffer(initial, "Editor 3.11 navigation cleanup");
+                }
+                Write(run, "Navigation.Editor311=True; Auto=ProbeTitle; Name=LoanEditor; Member=DisplayCaption; " +
+                    "Handler=FindBorrowersAsync; Display=CompanyName; DiskIntact=True");
+
+                void OpenXaml() => VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider, fixture,
+                    VSConstants.LOGVIEWID_Code, out _, out _, out _, out _);
+
+                void Navigate(string prefix, string member, string declaration, bool samePage = false)
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    token.ThrowIfCancellationRequested();
+                    var start = Editor311Page.IndexOf(prefix + member, StringComparison.Ordinal);
+                    if (start < 0) throw new InvalidOperationException("Missing editor reference to " + member);
+                    view.Selection.Clear();
+                    view.Caret.MoveTo(new SnapshotPoint(buffer.CurrentSnapshot, start + prefix.Length + 1));
+                    commands.Execute((editor, subject) => new GoToDefinitionCommandArgs(editor, subject),
+                        () => throw new InvalidOperationException("F12 did not handle " + member));
+                    var target = view;
+                    if (!samePage)
+                    {
+                        if (!VsShellUtilities.IsDocumentOpen(ServiceProvider.GlobalProvider, path, VSConstants.LOGVIEWID_Code,
+                                out _, out _, out var frame) ||
+                            editorAdapters?.GetWpfTextView(VsShellUtilities.GetTextView(frame)) is not { } model ||
+                            FindDocument(model) is not { } document || !PathsEqual(document.FilePath, path))
+                            throw new InvalidOperationException("F12 did not open Editor311.cs for " + member);
+                        target = model;
+                    }
+                    var selected = target.Selection.StreamSelectionSpan.SnapshotSpan;
+                    var expected = target.TextSnapshot.GetText().IndexOf(declaration + member, StringComparison.Ordinal);
+                    if (expected < 0 || selected.GetText() != member || selected.Start.Position != expected + declaration.Length ||
+                        HashFile(path) != hash)
+                        throw new InvalidOperationException("F12 did not select the precise declaration of " + member);
+                    AssertBuffer(Editor311Page, "F12 " + member);
+                    Write(run, $"Navigation.Editor311.{member}=True; Offset={selected.Start.Position}");
+                    if (!samePage) OpenXaml();
+                }
+            }
 
             async Task ObserveControlWatchAsync()
             {
@@ -1355,7 +1464,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         }
 
         async Task<bool> CheckCompletionAsync(string scenario, string expression, string expectedItem,
-            string property = "Text", string? commitPrefix = null, string? element = null, bool import = false, bool wholeView = false)
+            string property = "Text", string? commitPrefix = null, string? element = null, bool import = false, bool wholeView = false,
+            int? commitStart = null, string? rejectedItem = null)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var completion = completionBroker ?? throw new InvalidOperationException("The editor did not supply ICompletionBroker.");
@@ -1366,7 +1476,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             var offset = AttributeStart(original);
             var replacement = element ?? $"{property}=\"{expression}\"";
             var triggerOffset = commitPrefix is null ? replacement.Length - 2 :
-                replacement.IndexOf(commitPrefix, StringComparison.Ordinal) + commitPrefix.Length;
+                (commitStart ?? replacement.IndexOf(commitPrefix, StringComparison.Ordinal)) + commitPrefix.Length;
             var pending = initial.Remove(offset, original.Length).Insert(offset, replacement);
             if (import)
             {
@@ -1422,6 +1532,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     if (span.Start.Position != offset + segment || span.GetText() != commitPrefix)
                         throw new InvalidOperationException("Typed member completion selected an unexpected path segment.");
                     var member = set.Completions.Single(item => item.InsertionText == expectedItem);
+                    if (rejectedItem is not null && set.Completions.Any(item => item.InsertionText == rejectedItem))
+                        throw new InvalidOperationException(scenario + " incorrectly offered " + rejectedItem);
                     set.SelectionStatus = new CompletionSelectionStatus(member, true, true);
                     var tabResult = commandTarget.Exec(ref commandGroup, (uint)VSConstants.VSStd2KCmdID.TAB,
                         (uint)OLECMDEXECOPT.OLECMDEXECOPT_DODEFAULT, IntPtr.Zero, IntPtr.Zero);

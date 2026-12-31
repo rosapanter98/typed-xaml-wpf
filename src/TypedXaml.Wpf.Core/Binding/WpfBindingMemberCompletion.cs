@@ -24,7 +24,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     private sealed record Probe(XamlFileInput Input, int Start, GeneratorOptions Options, bool Dictionary,
         bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, bool SupportsGrid35, bool SupportsEditor36,
         bool SupportsGrid37, bool SupportsEditor37, bool SupportsGrid38, bool SupportsEditor38, bool SupportsGrid39,
-        bool SupportsEditor39, bool SupportsEditor310, WpfBindingMigrationEdit? Import);
+        bool SupportsEditor39, bool SupportsEditor310, bool SupportsEditor311, WpfBindingMigrationEdit? Import);
     private sealed record Candidates(Probe Probe, string Prefix, ImmutableArray<string> Members);
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Candidates?>> LastProbe = new();
 
@@ -62,7 +62,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
         bool implicitExtensions, bool supportsGrid35, bool supportsEditor36 = true,
         bool supportsGrid37 = true, bool supportsEditor37 = true, bool supportsGrid38 = true, bool supportsEditor38 = true,
-        bool supportsGrid39 = true, bool supportsEditor39 = true, bool supportsEditor310 = true)
+        bool supportsGrid39 = true, bool supportsEditor39 = true, bool supportsEditor310 = true, bool supportsEditor311 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || caret < 0 || caret > input.Text.Length ||
@@ -70,7 +70,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             return null;
 
         if (attributeName && supportsEditor36 && WpfTypedXamlSyntaxCompletion.TryComplete(input, compilation, options, namespaceOnly,
-                caret, cancellationToken, supportsEditor38, supportsGrid39, supportsEditor39, supportsEditor310) is { } syntaxCompletion)
+                caret, cancellationToken, supportsEditor38, supportsGrid39, supportsEditor39, supportsEditor310, supportsEditor311) is { } syntaxCompletion)
             return syntaxCompletion;
 
         var start = caret;
@@ -86,11 +86,11 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         // Resolve the receiver through the same Roslyn lookup as a typed binding, even when the
         // authored word is empty or already names a property. The editor buffer is never modified.
         var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span,
-            options, supportsEditor36, supportsEditor37, supportsEditor39, supportsEditor310);
+            options, supportsEditor36, supportsEditor37, supportsEditor39, supportsEditor310, supportsEditor311);
         var key = new Probe(input with { Text = input.Text.Remove(start, span.Length) }, start, options,
             namespaceOnly, implicitProperties, attributeName, implicitExtensions, supportsGrid35, supportsEditor36,
             supportsGrid37, supportsEditor37, supportsGrid38, supportsEditor38, supportsGrid39, supportsEditor39,
-            supportsEditor310, import?.Edits[0]);
+            supportsEditor310, supportsEditor311, import?.Edits[0]);
         var slot = LastProbe.GetOrCreateValue(compilation);
         var candidates = Volatile.Read(ref slot.Value);
         if (candidates?.Probe != key || !prefix.StartsWith(candidates.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -117,6 +117,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 SupportsGrid39 = supportsGrid38 && supportsGrid39,
                 SupportsEditor39 = supportsEditor39,
                 SupportsEditor310 = supportsEditor310,
+                SupportsEditor311 = supportsEditor311,
                 SupportsEditor38 = supportsEditor38,
                 SupportsEditor37 = supportsEditor36 && supportsEditor37
             };
@@ -533,7 +534,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 "Label" or "Required" or "ShowValidation" => owner.Parent is not null && context.Document.IsClassBacked &&
                     owner.Attribute(XName.Get("Key", WpfXmlNamespaces.Xaml)) is null,
                 "FocusFirstError" or "LabelPosition" or "Shortcut" or "ShowBusy" or "Placeholder" or "SelectAllOnFocus" or "Submit" or "ClearButton" or "AutoToolTip" or
-                    "Searchable" or "Selectable" or "RememberPlacement" or "RememberLayout" or
+                    "Searchable" or "Selectable" or "RememberPlacement" or "RememberLayout" or "CoalesceWheel" or
                     "AutoScroll" or "ScrollToSelection" or "DoubleClick" or "RowDoubleClick" => context.Document.IsClassBacked,
                 _ => true
             };
@@ -551,9 +552,17 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         var open = source.LastIndexOf('{', Math.Max(0, start - 1));
         if (open < 0 || open >= start) return source;
         var head = source.Substring(open + 1, start - open - 1);
+        // A preceding, closed {Handler ...} belongs to a different attribute.
+        // Appending its brace to a later DisplayMemberPath corrupts the probe.
+        if (head.IndexOf('}') >= 0) return source;
         var space = head.IndexOfAny([' ', '\t', '\r', '\n']);
         if (space <= 0) return source;
         var name = head.Substring(0, space);
+        // Also probe an unfinished #Name.Path when the editor has only paired the XML quotes.
+        if (source[end] is '"' or '\'' && IsOuterAttributeQuote(source, open, source[end]) &&
+            (name.EndsWith(":Bind", StringComparison.Ordinal) || implicitExtensions && name == "Bind") &&
+            head.IndexOf('#') >= 0 && WpfCompiledBinding.HasElementShorthand("{" + head + marker + "}"))
+            return source.Insert(end, "}");
         var isCall = name.EndsWith(":Call", StringComparison.Ordinal) || (implicitExtensions && name == "Call");
         var isLoc = name.EndsWith(":Loc", StringComparison.Ordinal) || (implicitExtensions && name == "Loc");
         var isHandler = name.EndsWith(":Handler", StringComparison.Ordinal) || (implicitExtensions && name == "Handler");

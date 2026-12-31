@@ -26,6 +26,7 @@ public sealed class NativeImplicitDiscoveryTests
     [InlineData("<ListBox Virtualize='True'/>")]
     [InlineData("<ListView Virtualize='True'/>")]
     [InlineData("<DataGrid Virtualize='True'/>")]
+    [InlineData("<DataGrid CoalesceWheel='True'/>")]
     [InlineData("<ItemsControl EmptyText='No items'/>")]
     [InlineData("<TreeView EmptyText='No items'/>")]
     [InlineData("<DataGrid><Column Bind='Name'/></DataGrid>")]

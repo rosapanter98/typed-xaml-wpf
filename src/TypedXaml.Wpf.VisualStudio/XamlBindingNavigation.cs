@@ -56,11 +56,11 @@ internal static class XamlBindingNavigation
     // project default configuration can change independently of the Roslyn snapshot.
     internal sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
         bool deferredImages, bool editor36, bool grid37, bool editor37, bool editor38, bool grid39, bool editor39,
-        bool editor310, bool directBindings, bool report, bool twoWay,
+        bool editor310, bool editor311, bool directBindings, bool report, bool twoWay,
         ImmutableArray<WpfBindingPropertyReference> references,
         ImmutableArray<WpfBindingExplanation> explanations, ImmutableArray<WpfLocalizationReference> localizations,
         ImmutableArray<WpfFormHandlerReference> handlers, ImmutableArray<WpfNotificationCorrection> notifications,
-        ImmutableArray<WpfGenericTypeReference> genericTypes)
+        ImmutableArray<WpfGenericTypeReference> genericTypes, ImmutableArray<WpfNamedElementReference> namedElements)
     {
         internal XamlFileInput Input { get; } = input;
         internal GeneratorOptions Options { get; } = options;
@@ -74,6 +74,7 @@ internal static class XamlBindingNavigation
         internal bool Grid39 { get; } = grid39;
         internal bool Editor39 { get; } = editor39;
         internal bool Editor310 { get; } = editor310;
+        internal bool Editor311 { get; } = editor311;
         internal bool DirectBindings { get; } = directBindings;
         internal bool Report { get; } = report;
         internal bool TwoWay { get; } = twoWay;
@@ -83,6 +84,7 @@ internal static class XamlBindingNavigation
         internal ImmutableArray<WpfFormHandlerReference> Handlers { get; } = handlers;
         internal ImmutableArray<WpfNotificationCorrection> Notifications { get; } = notifications;
         internal ImmutableArray<WpfGenericTypeReference> GenericTypes { get; } = genericTypes;
+        internal ImmutableArray<WpfNamedElementReference> NamedElements { get; } = namedElements;
     }
 
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Page?>> PagesByCompilation = new();
@@ -105,6 +107,7 @@ internal static class XamlBindingNavigation
         var grid39 = XamlFormProperties.SupportsGrid39(project);
         var editor39 = XamlBindingQuickFixProvider.SupportsEditor39(project);
         var editor310 = XamlBindingQuickFixProvider.SupportsEditor310(project);
+        var editor311 = XamlBindingQuickFixProvider.SupportsEditor311(project);
         var global = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
         var directBindings = includeExplanations && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindings");
         var report = directBindings && WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlDirectBindingsReport");
@@ -115,7 +118,7 @@ internal static class XamlBindingNavigation
             page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties &&
             page.DeferredImages == deferredImages && page.Editor36 == editor36 && page.Grid37 == grid37 &&
             page.Editor37 == editor37 && page.Editor38 == editor38 && page.Grid39 == grid39 && page.Editor39 == editor39 &&
-            page.Editor310 == editor310 &&
+            page.Editor310 == editor310 && page.Editor311 == editor311 &&
             (!includeExplanations || (page.DirectBindings == directBindings && page.Report == report && page.TwoWay == twoWay)))
             return page;
 
@@ -124,20 +127,23 @@ internal static class XamlBindingNavigation
         var handlers = editor39 ? ImmutableArray.CreateBuilder<WpfFormHandlerReference>(0) : null;
         var notifications = editor310 ? ImmutableArray.CreateBuilder<WpfNotificationCorrection>(0) : null;
         var genericTypes = editor310 ? ImmutableArray.CreateBuilder<WpfGenericTypeReference>(0) : null;
+        var namedElements = editor311 ? ImmutableArray.CreateBuilder<WpfNamedElementReference>(0) : null;
         var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token,
             directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties,
             includeDeferredImages: deferredImages, explanations: explanations, directTwoWayBindings: twoWay,
             localizations: localizations, supportsEditor36: editor36, supportsGrid37: grid37, supportsEditor37: editor37,
             supportsEditor38: editor38, supportsGrid39: grid39, supportsEditor39: editor39, handlers: handlers,
-            notifications: notifications, supportsEditor310: editor310, genericTypes: genericTypes);
+            notifications: notifications, supportsEditor310: editor310, genericTypes: genericTypes, supportsEditor311: editor311,
+            namedElements: namedElements);
         token.ThrowIfCancellationRequested();
         var current = new Page(input, options, implicitExtensions, implicitProperties, deferredImages, editor36, grid37,
-            editor37, editor38, grid39, editor39, editor310, directBindings, report, twoWay, references,
+            editor37, editor38, grid39, editor39, editor310, editor311, directBindings, report, twoWay, references,
             explanations?.ToImmutable() ?? ImmutableArray<WpfBindingExplanation>.Empty,
             localizations?.ToImmutable() ?? ImmutableArray<WpfLocalizationReference>.Empty,
             handlers?.ToImmutable() ?? ImmutableArray<WpfFormHandlerReference>.Empty,
             notifications?.ToImmutable() ?? ImmutableArray<WpfNotificationCorrection>.Empty,
-            genericTypes?.ToImmutable() ?? ImmutableArray<WpfGenericTypeReference>.Empty);
+            genericTypes?.ToImmutable() ?? ImmutableArray<WpfGenericTypeReference>.Empty,
+            namedElements?.ToImmutable() ?? ImmutableArray<WpfNamedElementReference>.Empty);
         Interlocked.CompareExchange(ref slot.Value, current, page);
         return current;
     }
@@ -181,6 +187,8 @@ internal static class XamlBindingNavigation
                 var handler = page.Handlers.FirstOrDefault(h => h.MethodSpan.Contains(selection));
                 if (handler.Method is not null)
                     declaration = await DeclarationAsync(project, handler.Method, token).ConfigureAwait(false);
+                else if (page.NamedElements.FirstOrDefault(n => n.Usage.Contains(selection)) is { Name: { } name } element)
+                    declaration = new Target(path, SourceText.From(text), element.Declaration, name);
                 else if (page.GenericTypes.FirstOrDefault(g => g.Argument.Contains(selection) ||
                     g.Directive.Contains(selection)) is { Control: { } control } generic)
                     declaration = await DeclarationAsync(project, generic.Argument.Contains(selection)

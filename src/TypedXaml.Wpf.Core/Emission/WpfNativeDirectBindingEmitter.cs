@@ -1646,9 +1646,9 @@ internal static partial class WpfNativeDirectBindingEmitter
             var entry = entries[i];
             if (entry.OneTime) continue;
             sb.Append(indent).Append("        private int _readVersion_").Append(i).AppendLine(";");
-            if (entry.Branches is { Nested: true })
+            if (entry.Decision is { Nested: true })
                 sb.Append(indent).Append("        private ulong _active_").Append(i).AppendLine(" = ulong.MaxValue;");
-            else if (entry.Branches is not null)
+            else if (entry.Decision is not null)
                 sb.Append(indent).Append("        private bool? _active_").Append(i).AppendLine(";");
             for (var h = 0; h < entry.Steps.Length - 1; h++)
             {
@@ -1660,7 +1660,7 @@ internal static partial class WpfNativeDirectBindingEmitter
         }
 
         sb.AppendLine();
-        if (entries.Any(e => e.Branches is { Nested: true }))
+        if (entries.Any(e => e.Decision is { Nested: true }))
         {
             sb.Append(indent).AppendLine("        private static bool __txVisit(bool value, ref ulong routes, ulong whenTrue, ulong whenFalse)");
             sb.Append(indent).AppendLine("        {");
@@ -1825,7 +1825,7 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("            ").Append(site).Append(".Forget(")
                     .Append(elementFields[entry.ElementName].FieldName).AppendLine(");");
         for (var i = 0; i < entries.Count; i++)
-            if (entries[i].Branches is { } branch)
+            if (entries[i].Decision is { } branch)
                 sb.Append(indent).Append("            _active_").Append(i).AppendLine(branch.Nested ? " = ulong.MaxValue;" : " = null;");
         if (hasAnyOneWay)
             sb.Append(indent).Append("            ").Append(observation).AppendLine(".Disconnect(ref inpc);");
@@ -2204,15 +2204,22 @@ internal static partial class WpfNativeDirectBindingEmitter
     {
         // Match on delivery, never on the producer thread. A queued decision
         // may be obsolete by the time the dispatcher services this route.
-        if (entry.Branches is { } branches && rootProperty is not null)
+        if (entry.Decision is { } branches && rootProperty is not null)
         {
             var mask = branches.Mask(rootProperty);
+            string? test = null;
             if (mask != 0)
-                sb.Append("if ((session._active_").Append(index).Append(" & ").Append(mask).Append("UL) != 0) ");
+                test = $"(session._active_{index} & {mask}UL) != 0";
             else if (branches.TrueOnly.Contains(rootProperty, StringComparer.OrdinalIgnoreCase))
-                sb.Append("if (session._active_").Append(index).Append(" is not false) ");
+                test = $"session._active_{index} is not false";
             else if (branches.FalseOnly.Contains(rootProperty, StringComparer.OrdinalIgnoreCase))
-                sb.Append("if (session._active_").Append(index).Append(" is not true) ");
+                test = $"session._active_{index} is not true";
+
+            if (test is not null && entry.ProfileSite is { } profile)
+                sb.Append("if (").Append(profile).Append(".ObserveBranch(")
+                    .Append(entry.Branches is null ? "false" : "true").Append(", !(").Append(test).Append("))) ");
+            else if (test is not null && entry.Branches is not null)
+                sb.Append("if (").Append(test).Append(") ");
         }
         if (entry.ProfileSite is { } site) sb.Append("{ ").Append(site).Append(".Notify(); ");
         sb.Append("session.Update_").Append(index).Append("();");
@@ -2257,14 +2264,14 @@ internal static partial class WpfNativeDirectBindingEmitter
         if (entry.IsExpression)
         {
             sb.Append(indent).AppendLine("var __context = __src;");
-            if (entry.Branches is not null)
+            if (entry.Decision is not null)
             {
                 // Reentrancy and failed reads must accept either arm until
                 // the current read has produced a complete result.
-                sb.Append(indent).Append("_active_").Append(entryIndex).AppendLine(entry.Branches.Nested ? " = ulong.MaxValue;" : " = null;");
-                if (entry.Branches.Nested) sb.Append(indent).AppendLine("ulong __txRoutes = 0;");
+                sb.Append(indent).Append("_active_").Append(entryIndex).AppendLine(entry.Decision.Nested ? " = ulong.MaxValue;" : " = null;");
+                if (entry.Decision.Nested) sb.Append(indent).AppendLine("ulong __txRoutes = 0;");
             }
-            var predicate = entry.Branches?.Predicate ?? entry.ProfilePredicate;
+            var predicate = entry.Decision?.Predicate ?? entry.ProfilePredicate;
             if (predicate is not null) sb.Append(indent).AppendLine("bool __txActive;");
             if (entry.ExpressionUsesCulture)
                 sb.Append(indent).Append("var __culture = ").Append(cultureExpr).AppendLine(";");
@@ -2317,8 +2324,8 @@ internal static partial class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("    return;");
             sb.Append(indent).AppendLine("}");
             CheckCurrentRead("");
-            if (entry.Branches is not null)
-                sb.Append(indent).Append("_active_").Append(entryIndex).AppendLine(entry.Branches.Nested ? " = __txRoutes;" : " = __txActive;");
+            if (entry.Decision is not null)
+                sb.Append(indent).Append("_active_").Append(entryIndex).AppendLine(entry.Decision.Nested ? " = __txRoutes;" : " = __txActive;");
             if (entry.IsConditionalGuard)
             {
                 // WPF activates its ordinary Style Trigger only on a transition.
@@ -2338,10 +2345,10 @@ internal static partial class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("catch (global::System.ArgumentException) when (!").Append(exprDp)
                     .AppendLine(".IsValidValue(__exprValue))");
                 sb.Append(indent).AppendLine("{");
-                if (entry.Branches is not null)
+                if (entry.Decision is not null)
                 {
                     CheckCurrentRead("    ");
-                    sb.Append(indent).Append("    _active_").Append(entryIndex).AppendLine(entry.Branches.Nested ? " = ulong.MaxValue;" : " = null;");
+                    sb.Append(indent).Append("    _active_").Append(entryIndex).AppendLine(entry.Decision.Nested ? " = ulong.MaxValue;" : " = null;");
                 }
                 EmitFallbackTransfer(sb, indent + "    ", entry);
                 sb.Append(indent).AppendLine("}");

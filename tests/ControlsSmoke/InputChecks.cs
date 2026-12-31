@@ -27,6 +27,7 @@ internal static class InputChecks
         SelectionChips();
         ChipRemoval();
         await Suggestions();
+        await SuggestionPickerChecks.Run();
     }
 
     private static void Check(bool condition, string message)

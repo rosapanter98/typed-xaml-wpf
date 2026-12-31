@@ -1,9 +1,16 @@
 # Typed XAML controls for WPF
 
-The optional `TypedXaml.Wpf.Controls` package adds one WPF assembly and brings in the matching Typed XAML build tools. Apps that use only `TypedXaml.Wpf` keep their existing runtime dependencies. Install the controls in your WPF project with `dotnet add package TypedXaml.Wpf.Controls`. Use `ui` for controls and `tx` for features such as typed form handlers.
+Run `dotnet add package TypedXaml.Wpf.Controls` in your WPF project. This
+optional package adds one runtime assembly and the matching Typed XAML
+build tools. Apps using only `TypedXaml.Wpf` keep their existing dependencies.
+
+In a typed view, use `ui` for controls and `tx` for features such as form
+handlers. Replace the example's class and model names with your own.
+Set the view's `DataContext` to the model instance at runtime.
 
 ```xml
-<UserControl xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+<UserControl x:Class="EquipmentCheckout.LoanEditor"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
              xmlns:tx="urn:typed-xaml"
              DataType="local:CheckoutViewModel" xmlns:local="clr-namespace:EquipmentCheckout">
     <Grid Rows="Auto,Auto" Spacing="12" Loading="{Bind IsBusy}">
@@ -36,13 +43,14 @@ See the [3.0 upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/
 | --- | --- |
 | [`PagedRows` and `Paging`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/LargeData.md#page-a-read-only-grid) | Scroll, search and sort a read-only data set without loading it all into memory |
 | [`LatestSnapshot`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/LargeData.md#show-the-latest-reading) | Display the newest complete reading when producers outpace the UI |
-| [`Form`, `Section`, `FormActions`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md) | Edit a draft, track changes and save or revert fields |
-| [`ValidationSummary`, `ConfirmButton`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md) | Navigate errors or confirm a command |
+| [`Form`, `Section`, `FormActions`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md#save-or-discard-edits) | Edit a draft, save it or retry a refresh after a committed write |
+| [`ChangeSummary`, `ValidationSummary`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md#review-changed-fields) | Review changes, revert individual fields or navigate errors |
+| [`GuardedCommand`, `ConfirmButton`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md#share-one-draft-guard-across-commands) | Protect a draft across navigation commands or confirm a single action |
 | `Field` | One labeled editor inferred from a property and its annotations |
 | `PropertyGrid` | A vertical set of editors for an object's supported public properties |
 | `NumberBox` | Nullable numeric editing, bounds, increment and display format |
-| `AutoCompleteBox` | Local text matching or asynchronous suggestions with cancellation |
-| `MultiSelectComboBox` | Select several items in a mutable list and remove individual selections |
+| [`AutoCompleteBox`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/InputControls.md#autocompletebox) | Find one item with local search or asynchronous suggestions |
+| [`MultiSelectComboBox`](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/InputControls.md#multiselectcombobox) | Filter local or remote choices and remove individual selections |
 | `NavigationView` | Select an item in a keyboard-navigable list and display its page |
 | `StatusBadge` | A short label with an information, success, warning or error indicator |
 | `InfoBar` | A dismissible message with a two-way `IsOpen` property |
@@ -72,6 +80,54 @@ See the [input controls](https://github.com/rosapanter98/typed-xaml-wpf/blob/mai
 [LoanWorkspace.xaml](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/LoanWorkspace.xaml) uses these controls in an editable WPF view.
 [Gallery.xaml](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/tests/ControlsSmoke/Gallery.xaml) shows the ten original controls. [MoreControls.xaml](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/tests/ControlsSmoke/MoreControls.xaml) adds six specialized editors, notifications and stock text boxes.
 
+## Translate control labels
+
+With 3.11, add a neutral resource file such as `Properties/ControlLabels.resx`
+and a translation such as `Properties/ControlLabels.nb.resx`. Set
+`ControlText.Source` on a window or subtree to the neutral file's
+`System.Resources.ResourceManager`. Replace `EquipmentCheckout` with your
+project's root namespace. Set WPF's `Language` to choose the display language.
+
+~~~csharp
+// After InitializeComponent() in the window constructor.
+var labels = new System.Resources.ResourceManager(
+    "EquipmentCheckout.Properties.ControlLabels", GetType().Assembly);
+TypedXaml.Wpf.Controls.ControlText.SetSource(this, labels);
+Language = System.Windows.Markup.XmlLanguage.GetLanguage("nb-NO");
+~~~
+
+If you already have a generated resource class, you can use
+`Properties.ControlLabels.ResourceManager` for `labels`.
+For example, add `Save` with value `Lagre` and `PageSummary` with value
+`Side {0} av {1}` in `ControlLabels.nb.resx`. For `nb-NO`, .NET checks
+the regional resources, then `nb`, then the neutral resources. Missing,
+blank or malformed format strings fall back to the built-in English text.
+
+Children inherit the manager and language. Changing `Language` updates
+template captions, tooltips and accessible names. Dialogs follow their
+owner. Validation messages and prompts use the language in effect when
+created. A local label such as `ClearButtonText="Reset"` takes precedence.
+Set `ui:ControlText.Source="{x:Null}"` on a child to restore the defaults
+in that subtree. Translate application messages and server errors separately.
+
+| Where the text appears | Resource keys |
+| --- | --- |
+| Save and navigate | `Save`, `Cancel`, `Discard`, `KeepEditing`, `UnsavedChanges`, `ConfirmDiscardTitle`, `ConfirmDiscardMessage`, `SaveBeforeSwitch`, `SaveFailed`, `RetryRefresh`, `RefreshPending`, `RefreshFailed`, `UniqueSelectionKey`, `ValidSelectionKey` |
+| Fields and summary | `Revert`, `RevertValue`, `RestoreFailed`, `PendingInput`, `ValidationErrors`, `ThisField`, `CannotEdit`, `FieldNeeds`, `FieldRequired`, `CheckField`, `CorrectRecord` |
+| Valid input descriptions | `WholeNumber`, `Number`, `ValidDate`, `ValidTime`, `ValidDuration`, `ValidColor` |
+| Search and select | `ClearSearch`, `SearchSuggestions`, `LoadingSuggestions`, `SuggestionsUnavailable`, `NoMatches`, `ChooseItems`, `Items`, `RemoveValue`, `AddTag`, `RemoveTag`, `SearchCommands`, `CommandHelp`, `NoMatchingCommands` |
+| Collection actions | `Add`, `AddItem`, `AddItemTip`, `Remove`, `RemoveItem`, `RemoveItemTip`, `EditSelectedItem`, `MoveUp`, `MoveUpTip`, `MoveDown`, `MoveDownTip` |
+| Navigation | `Navigation`, `NavigationPane`, `ResizePanes`, `PageSummary`, `FirstPage`, `LastPage`, `Next`, `NextPage`, `Previous`, `PreviousPage` |
+| Prompts and feedback | `ConfirmAction`, `ConfirmMessage`, `Continue`, `OK`, `Close`, `Dismiss`, `Loading`, `LoadingMessage`, `NothingHere`, `Copied`, `Retry`, `RetryButton`, `MoreActions`, `MoreActionsTip` |
+| Input controls | `CapsLock`, `ClearShortcut`, `PressShortcut`, `Date`, `Time`, `SelectDate`, `ChooseDate`, `ChooseDateTip`, `Palette`, `HexadecimalColor`, `LowerBound`, `UpperBound`, `Decrease`, `DecreaseTip`, `Increase`, `IncreaseTip` |
+| File dialogs | `SelectPath`, `Browse`, `SelectFolder`, `OpenFile`, `SaveFile`, `AllFiles`, `AcceptedFiles`, `DropFiles` |
+
+Keep both placeholders for `PageSummary` (current page and total) and
+`FieldNeeds` (label and input description). Use `{0}` for the label in
+`CannotEdit`, `CheckField`, `FieldRequired`, `RemoveValue`, `RestoreFailed` and
+`RevertValue`, or the error text in `RefreshFailed`. Translate only the
+captions for `AllFiles` and `AcceptedFiles`. The control adds the file patterns.
+
 ## Scope a theme
 
 Controls work without any application resources. To switch a window or an entire application together, merge a theme in the corresponding resources.
@@ -91,7 +147,8 @@ Set `UseSystemAccent="True"` to follow the RGB channels of WPF's Windows coloriz
 To sync the native Windows 10/11 title bar with the active `Theme` (and optionally enable a Windows 11 `Mica`, `Acrylic`, or `Tabbed` backdrop), opt in on the `Window`:
 
 ~~~xml
-<Window xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+<Window x:Class="EquipmentCheckout.MainWindow"
+        xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
         ui:WindowAppearance.SyncTitleBar="True"
         ui:WindowAppearance.Backdrop="Mica">
     <Window.Resources>
@@ -102,7 +159,15 @@ To sync the native Windows 10/11 title bar with the active `Theme` (and optional
 
 `SyncTitleBar` updates the DWM dark/light title bar automatically whenever `Theme.Mode` or Windows dark mode changes. `Backdrop` applies `DWMWA_SYSTEMBACKDROP_TYPE` on Windows 11 22H2+ and gracefully falls back to the window's normal background on older Windows versions or High Contrast mode.
 
-Stock controls opt in individually. Use the keyed styles `Tx.Button`, `Tx.PrimaryButton`, `Tx.TextBox`, `Tx.ListBox`, `Tx.ComboBox`, `Tx.CheckBox`, `Tx.RadioButton`, `Tx.TabControl`, `Tx.TabItem`, `Tx.DataGrid`, `Tx.ScrollBar`, and typography styles `Tx.H1`, `Tx.H2`, `Tx.MutedText`, `Tx.Mono`. No implicit styles are added by default — set `<ui:Theme Mode="System" ApplyToStockControls="True" />` when you want all stock WPF controls in scope styled automatically. Individual controls support replacement WPF templates. Keep the named parts documented for each input or action.
+Stock controls opt in individually by default. Set `ApplyToStockControls="True"`
+on the theme to apply these styles automatically in its scope.
+
+- `Tx.Button`, `Tx.TextBox`, `Tx.ListBox`, `Tx.ComboBox`, `Tx.CheckBox`, `Tx.RadioButton`
+- `Tx.TabControl`, `Tx.TabItem`, `Tx.DataGrid`, `Tx.ScrollBar`
+- `Tx.ToolTip`, `Tx.ContextMenu`, `Tx.MenuItem`
+
+Choose `Tx.PrimaryButton` explicitly for a primary action. The typography
+styles are `Tx.H1`, `Tx.H2`, `Tx.MutedText` and `Tx.Mono`.
 
 ~~~xml
 <StackPanel Spacing="12">
@@ -193,50 +258,14 @@ Escape clears an editable query. A second Escape reaches the surrounding dialog.
 
 Place the palette last in a Grid. Open it with Ctrl+K, `Palette.Open()` or a binding to `IsOpen`. Filter by title or shortcut, move with the arrows, press Enter to run an enabled command or Escape to close.
 
-In 3.7, `GestureScope` names the ancestor where the palette listens for unhandled keys. While focus is inside that scope, Ctrl+Shift+C can run the copy command even when the palette is closed. An editor or input binding can handle the key before it reaches the scope. A window above the scope receives the key later in the route. The opener wins a conflict, followed by the first matching enabled command in list order. Give commands distinct gestures. The palette ignores key repeats and detaches on unload.
+`GestureScope` names the ancestor where the palette listens for unhandled keys. While focus is inside that scope, Ctrl+Shift+C can run the copy command even when the palette is closed. An editor or input binding can handle the key before it reaches the scope. The opener wins a conflict, followed by the first matching enabled command in list order. Give commands distinct gestures. The palette ignores key repeats and detaches on unload.
 
 `Gesture` supplies the displayed shortcut and automation text. An opener can bind its tooltip to `OpenGestureText`. If your app already registers shortcuts, omit `GestureScope` and keep `Shortcut` as a searchable hint. [Checkout](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/LoanWorkspace.xaml) shows the complete setup.
 
 Search keeps the host's collection filter intact. Hidden, collapsed and disabled commands are skipped by keyboard navigation. `HasMatches` follows changes to the title, shortcut and visibility of each command while the palette is open. Disabled commands still count as visible matches. If the app hides the selected command, use the arrow keys to choose another before pressing Enter.
 
-### Guard a command that leaves a draft (3.9)
-
-Wrap the action once and share the same command with a menu, key binding
-or palette entry. Each host still supplies its own `CommandParameter`.
-
-~~~xml
-<Grid x:Name="Workspace">
-    <StackPanel>
-        <Button x:Name="NewCheckout" Content="New checkout">
-            <Button.Command>
-                <ui:GuardedCommand Form="{Binding ElementName=LoanForm}"
-                                   Command="{Bind NewCheckoutCommand}"/>
-            </Button.Command>
-        </Button>
-        <ui:Form x:Name="LoanForm" Edit="{Bind Draft}" ConfirmDiscard="True"
-                 SaveHandler="{tx:Handler SaveLoanAsync}">
-            <ui:Field Bind="Borrower"/>
-        </ui:Form>
-    </StackPanel>
-    <ui:CommandPalette GestureScope="{Binding ElementName=Workspace}">
-        <ui:PaletteCommand Title="New checkout" Gesture="Ctrl+N"
-                           Command="{Binding Command, ElementName=NewCheckout}"/>
-    </ui:CommandPalette>
-</Grid>
-~~~
-
-Set `ConfirmDiscard="True"` on the [form](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md).
-A dirty form with confirmation disabled blocks the action. With a
-`SaveHandler`, the user can save, discard or keep editing. A successful
-save must finish before the action runs. An ordinary `SaveCommand` alone
-cannot confirm persistence. If validation or the write fails, the draft
-stays open. **Discard** lets the user leave without saving invalid input.
-A superseded request or disabled command prevents navigation.
-An empty, clean form can start its first draft once loaded.
-
-For navigation in code, await `form.TryLeaveAsync(cancellationToken)`
-and proceed only on `true`. These guards apply to the actions you wire.
-Window closing keeps its existing behavior.
+If a command can leave an unsaved draft, share one
+[`GuardedCommand` across the button, palette and shortcut](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Forms.md#share-one-draft-guard-across-commands).
 
 ### Navigation pane and breadcrumbs
 
@@ -252,10 +281,16 @@ Merge `<ui:Theme FontFamily="Segoe UI" FontSize="15" Spacing="10"/>` in the near
 
 ## Run the interactive gallery
 
-From a source checkout, use two fresh absolute output paths on Windows. The gallery runs only on request. The verification script tests all pages on a private desktop first.
+From a source checkout on Windows, use PowerShell 7 to pack the core
+package and test the controls at the checkout's version. The verification
+script tests the pages on a private desktop. The last command opens the
+interactive gallery.
 
 ~~~powershell
-./eng/Test-Native.ps1 -PackageVersion 3.0.0-local -OutputRoot $verified
+$run = Join-Path ([IO.Path]::GetTempPath()) ("typed-xaml-gallery-" + [guid]::NewGuid())
+$verified = Join-Path $run 'native'
+$controls = Join-Path $run 'controls'
+./eng/Test-Native.ps1 -PackOnly -OutputRoot $verified
 ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $controls
 $gallery = (Get-Content "$controls/result.json" -Raw | ConvertFrom-Json).Gallery
 dotnet $gallery --gallery
@@ -317,7 +352,7 @@ Call this from a visible owner window with an unparented dialog. Provide a WPF e
 
 ## Authoring notes
 
-In 2.8, a replacement `SearchBox` template should provide a `Button` named
+A replacement `SearchBox` template should provide a `Button` named
 `PART_ClearButton`. The multi-select arrow follows the `Open` and `Closed`
 visual states. You can change its transition in your template. The default
 templates and event handlers live in the optional controls package.

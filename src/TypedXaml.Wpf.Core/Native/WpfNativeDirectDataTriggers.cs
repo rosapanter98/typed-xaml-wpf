@@ -439,7 +439,7 @@ internal sealed class WpfNativeDirectDataTriggers
         var plans = entries.Select(entry => new ConditionPlan(entry, ActiveBranches)).ToArray();
         var hasAnyHops = plans.Any(plan => plan.HasHops);
         var hasNestedHops = plans.Any(plan => plan.Hops.Any(hop => hop.ParentHop >= 0));
-        var hasGuards = plans.Any(plan => plan.Guards?.Any(guard => guard is not null) == true);
+        var hasGuards = plans.Any(plan => plan.SignalGuards?.Any(guard => guard is not null) == true);
         EmitChangeTracking(sb, indent, plans, hasAnyHops, hasGuards);
         EmitApplySlot(sb, indent, plans, hasAnyHops);
 
@@ -573,6 +573,7 @@ internal sealed class WpfNativeDirectDataTriggers
         internal Dictionary<TriggerCondition, string> Results { get; } = new();
         internal Dictionary<TriggerCondition, int[]> ConditionSignals { get; } = new();
         internal string?[]? Guards { get; }
+        internal string?[]? SignalGuards { get; }
         internal bool Incremental => Signals.Length > 1;
         internal bool HasHops => Hops.Length > 0;
 
@@ -644,14 +645,15 @@ internal sealed class WpfNativeDirectDataTriggers
             for (var i = 0; i < Conditions.Length; i++)
                 Results.Add(Conditions[i], (Incremental ? "values.C" : "m") + i.ToString(CultureInfo.InvariantCulture));
 
-            if (!activeBranches || !Incremental || HasHops ||
+            if ((!activeBranches && !Profiling) || !Incremental || HasHops ||
                 !Triggers.Any(trigger => trigger.Conditions.Length > 1)) return;
 
             // A signal can be skipped only when every use has the same earlier
             // prerequisite. This includes other rules, comparisons and getters
             // whose names differ only by case. Earlier signals are read first,
             // so conflicting order across rules cannot introduce a cycle.
-            Guards = new string?[Signals.Length];
+            var guards = SignalGuards = new string?[Signals.Length];
+            if (activeBranches) Guards = guards;
             var seen = new bool[Signals.Length];
             foreach (var trigger in Triggers)
             {
@@ -666,15 +668,15 @@ internal sealed class WpfNativeDirectDataTriggers
                         foreach (var input in ConditionSignals[test.Condition])
                         {
                             seen[input] = true;
-                            Guards[input] = null;
+                            guards[input] = null;
                         }
                         previous = null;
                         continue;
                     }
                     var signal = ConditionSignals[test.Condition][0];
                     var guard = previous is not null && ConditionSignals[previous][0] < signal ? Results[previous] : null;
-                    if (!seen[signal]) Guards[signal] = guard;
-                    else if (Guards[signal] != guard) Guards[signal] = null;
+                    if (!seen[signal]) guards[signal] = guard;
+                    else if (guards[signal] != guard) guards[signal] = null;
                     seen[signal] = true;
                     previous = test.Condition;
                 }
@@ -740,8 +742,22 @@ internal sealed class WpfNativeDirectDataTriggers
                 else
                 {
                     sb.Append(") {");
-                    if (plan.Guards?[p] is { } guard)
-                        sb.Append(" if (active != null && !active.").Append(guard).Append(") return false;");
+                    if (plan.SignalGuards?[p] is { } guard)
+                    {
+                        // Worker signals and reentrant reads have no stable
+                        // state here. Only measure decisions we can prove now.
+                        if (plan.Profiling)
+                        {
+                            sb.Append(" if (active != null) { bool skip = !active.").Append(guard).Append(";");
+                            foreach (var trigger in plan.Triggers)
+                                if (trigger.Conditions.Any(t => plan.ConditionSignals[t.Condition].Contains(p)))
+                                    sb.Append(' ').Append(trigger.ProfileSite).Append(".ObserveBranch(")
+                                        .Append(plan.Guards is null ? "false" : "true").Append(", skip);");
+                            if (plan.Guards is not null) sb.Append(" if (skip) return false;");
+                            sb.Append(" }");
+                        }
+                        else sb.Append(" if (active != null && !active.").Append(guard).Append(") return false;");
+                    }
                     sb.Append(" changes.P").Append(p.ToString(CultureInfo.InvariantCulture)).AppendLine(" = true; return true; }");
                 }
             }

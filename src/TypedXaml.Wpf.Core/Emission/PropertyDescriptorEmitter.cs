@@ -5,10 +5,36 @@ namespace TypedXaml.Wpf.Core.Emission;
 
 internal static class PropertyDescriptorEmitter
 {
-    internal sealed class SharedScope(string owner)
+    internal sealed class SharedScope(string owner, INamedTypeSymbol? viewType)
     {
         internal string Owner { get; } = owner;
         internal WpfNativeBindingSupport Usage { get; private set; }
+        // Attributes on the view (e.g. Obsolete) can change diagnostics inside
+        // its members. Keep those getters in the original lexical scope.
+        internal bool CanReadOutsideView { get; private set; } = viewType?.GetAttributes().IsEmpty != false;
+
+        // The extension is a sibling of the view. A nested model or a type
+        // argument can be visible only from inside the generated partial class.
+        internal void CheckReadAccess(ITypeSymbol receiver, ITypeSymbol valueType)
+        {
+            CanReadOutsideView = CanReadOutsideView && Visible(receiver) && Visible(valueType);
+
+            // Batched validation can supply symbols from a related compilation.
+            // Only access independent of the containing view qualifies.
+            static bool Visible(ITypeSymbol type)
+            {
+                if (type is IArrayTypeSymbol array) return Visible(array.ElementType);
+                if (type is not INamedTypeSymbol named) return false;
+                for (INamedTypeSymbol? current = named; current != null; current = current.ContainingType)
+                {
+                    if (current.IsFileLocal || current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
+                        return false;
+                    foreach (var argument in current.TypeArguments)
+                        if (!Visible(argument)) return false;
+                }
+                return true;
+            }
+        }
 
         internal string UseExpressionHelpers()
         {
@@ -22,9 +48,12 @@ internal static class PropertyDescriptorEmitter
 
     internal static string EmitAccessor(ITypeSymbol receiver, ITypeSymbol valueType, string name,
         string read, string? write = null, WpfAuthoredLocation? location = null, IEventSymbol? changeEvent = null,
-        SharedScope? shared = null) =>
-        EmitAccessor(receiver.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+        SharedScope? shared = null)
+    {
+        if (write is null) shared?.CheckReadAccess(receiver, valueType);
+        return EmitAccessor(receiver.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             valueType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), name, read, write, location, changeEvent, shared);
+    }
 
     internal static string EmitAccessor(string receiver, string valueType, string name,
         string read, string? write = null, WpfAuthoredLocation? location = null, IEventSymbol? changeEvent = null,
@@ -101,6 +130,19 @@ internal static class PropertyDescriptorEmitter
             "    public override void SetValue(object component, object value) => throw new global::System.NotSupportedException();",
             "}",
         }) builder.AppendLine(indent + line);
+
+        if (shared)
+        {
+            builder.AppendLine();
+            builder.AppendLine(indent + "internal static void Read<TSource, TValue>(global::System.Windows.Data.Binding binding, string name,");
+            builder.AppendLine(indent + "    global::System.Func<TSource, TValue> read, string location,");
+            builder.AppendLine(indent + "    global::System.Windows.Data.BindingMode mode = global::System.Windows.Data.BindingMode.OneWay)");
+            builder.AppendLine(indent + "{");
+            builder.AppendLine(indent + "    binding.Mode = mode;");
+            builder.AppendLine(indent + "    binding.Path = new global::System.Windows.PropertyPath(\"(0)\",");
+            builder.AppendLine(indent + "        new __WXSG_ObservedProperty<TSource, TValue>(name, read, location: location));");
+            builder.AppendLine(indent + "}");
+        }
 
         if (!includeWritable) return;
         builder.AppendLine();

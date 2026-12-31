@@ -9,7 +9,7 @@ internal static class ExplainReport
     {
         if (args is not ([_, _] or [_, _, "--json"]) || string.IsNullOrWhiteSpace(args[1]) || args[1].StartsWith('-'))
         {
-            Console.Error.WriteLine("Usage: dotnet typed-xaml explain <capture.json> [--json]");
+            Console.Error.WriteLine(ToolHelp.Explain);
             return 2;
         }
         cancellationToken.ThrowIfCancellationRequested();

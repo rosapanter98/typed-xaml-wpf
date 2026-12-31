@@ -63,5 +63,8 @@ public sealed class Loading : System.Windows.Controls.ContentControl { }
 /// <summary>Editor shape for the faulted branch inside <see cref="Await"/>.</summary>
 public sealed class Error : System.Windows.Controls.ContentControl { }
 
+/// <summary>Editor shape for the canceled task branch inside <see cref="Await"/>.</summary>
+public sealed class Canceled : System.Windows.Controls.ContentControl { }
+
 /// <summary>Editor shape for the completed result branch inside <see cref="Await"/>.</summary>
 public sealed class Loaded : System.Windows.Controls.ContentControl { }

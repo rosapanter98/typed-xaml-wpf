@@ -25,8 +25,8 @@
                         <Border x:Name="Frame" Background="{DynamicResource {local:ThemeKey Surface}}" MinHeight="{DynamicResource {local:ThemeKey Height}}"
                                 BorderBrush="{DynamicResource {local:ThemeKey Border}}" BorderThickness="1" CornerRadius="{DynamicResource {local:ThemeKey Radius}}">
                             <DockPanel>
-                                <ToggleButton x:Name="PART_Arrow" DockPanel.Dock="Right" Width="28" ToolTip="Choose items"
-                                              AutomationProperties.Name="Choose items" RenderTransformOrigin="0.5,0.5"
+                                <ToggleButton x:Name="PART_Arrow" DockPanel.Dock="Right" Width="28" ToolTip="{local:ControlString ChooseItems}"
+                                              AutomationProperties.Name="{local:ControlString ChooseItems}" RenderTransformOrigin="0.5,0.5"
                                               IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
                                     <ToggleButton.RenderTransform>
                                         <RotateTransform/>
@@ -46,39 +46,62 @@
                         <Popup x:Name="PART_DropDown" Placement="Bottom" PlacementTarget="{Binding ElementName=Frame}"
                                IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                VerticalOffset="3" StaysOpen="False">
-                            <ListBox x:Name="PART_Options" MaxHeight="248" Width="{Binding ActualWidth, ElementName=Frame}"
-                                     Style="{DynamicResource {local:ThemeKey ListBox}}" SelectionMode="Multiple"
-                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                                <ListBox.ItemContainerStyle>
-                                    <Style TargetType="ListBoxItem">
-                                        <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="ListBoxItem">
-                                                    <Border x:Name="Row" Padding="10,7" Background="Transparent">
-                                                        <CheckBox IsChecked="{TemplateBinding IsSelected}" Foreground="{TemplateBinding Foreground}"
-                                                                  VerticalContentAlignment="Center" IsHitTestVisible="False" Focusable="False">
-                                                            <ContentPresenter/>
-                                                        </CheckBox>
-                                                    </Border>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource {local:ThemeKey Hover}}"/>
-                                                        </Trigger>
-                                                        <Trigger Property="IsKeyboardFocused" Value="True">
-                                                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource {local:ThemeKey Accent}}"/>
-                                                            <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey OnAccent}}"/>
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                    </Style>
-                                </ListBox.ItemContainerStyle>
-                            </ListBox>
+                            <Border Width="{Binding ActualWidth, ElementName=Frame}"
+                                    Background="{DynamicResource {local:ThemeKey Surface}}"
+                                    BorderBrush="{DynamicResource {local:ThemeKey Border}}" BorderThickness="1">
+                                <DockPanel>
+                                    <TextBox x:Name="PART_Search" DockPanel.Dock="Top" Margin="6"
+                                             AutomationProperties.Name="{local:ControlString SearchSuggestions}"
+                                             Style="{DynamicResource {local:ThemeKey TextBox}}"
+                                             Text="{Binding SearchText, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock x:Name="PART_Status" DockPanel.Dock="Top" Padding="10,8" Visibility="Collapsed"
+                                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                                               Foreground="{DynamicResource {local:ThemeKey Text}}"/>
+                                    <ListBox x:Name="PART_Options" MaxHeight="248" BorderThickness="0"
+                                             Style="{DynamicResource {local:ThemeKey ListBox}}" SelectionMode="Multiple"
+                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                        <ListBox.ItemContainerStyle>
+                                            <Style TargetType="ListBoxItem">
+                                                <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="ListBoxItem">
+                                                            <Border x:Name="Row" Padding="10,7" Background="Transparent">
+                                                                <CheckBox IsChecked="{TemplateBinding IsSelected}" Foreground="{TemplateBinding Foreground}"
+                                                                          VerticalContentAlignment="Center" IsHitTestVisible="False" Focusable="False">
+                                                                    <ContentPresenter/>
+                                                                </CheckBox>
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource {local:ThemeKey Hover}}"/>
+                                                                </Trigger>
+                                                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                                                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource {local:ThemeKey Accent}}"/>
+                                                                    <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey OnAccent}}"/>
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </ListBox.ItemContainerStyle>
+                                    </ListBox>
+                                </DockPanel>
+                            </Border>
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsSearchable" Value="False"/>
+                                <Condition Property="SuggestAsync" Value="{x:Null}"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="PART_Search" Property="Visibility" Value="Collapsed"/>
+                        </MultiTrigger>
+                        <Trigger SourceName="PART_Status" Property="Visibility" Value="Visible">
+                            <Setter TargetName="PART_Options" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
                         <Trigger Property="IsKeyboardFocusWithin" Value="True">
                             <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {local:ThemeKey Focus}}"/>
                         </Trigger>

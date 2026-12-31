@@ -7,11 +7,16 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="BuildEdit.cs" />
+    <Compile Include="MarkupEdit.cs" Condition="'$(MSBuildRuntimeType)' == 'Core' and Exists('MarkupEdit.cs')" />
     <Reference Include="$(MSBuildBinPath)/Microsoft.Build.dll" Private="false" />
     <Reference Include="$(MSBuildBinPath)/Microsoft.Build.Framework.dll" Private="false" />
     <Reference Include="$(MSBuildBinPath)/Microsoft.Build.Utilities.Core.dll" Private="false" />
   </ItemGroup>
   <UsingTask TaskName="BuildEdit" AssemblyFile="$(ArtifactsPath)/bin/BuildEdit/release/BuildEdit.dll" />
+  <UsingTask TaskName="MarkupEdit" AssemblyFile="$(ArtifactsPath)/bin/BuildEdit/release/BuildEdit.dll" />
+  <Target Name="CheckMarkup" DependsOnTargets="Build">
+    <MarkupEdit />
+  </Target>
   <Target Name="Measure" DependsOnTargets="Build">
     <BuildEdit View="$(BenchView)" Pairs="$(BenchPairs)" />
   </Target>

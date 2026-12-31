@@ -314,6 +314,7 @@ internal static partial class FormDraftChecks
             await PendingDuplicate(window, templated: true);
             await RejectedTemplateInput(window);
             await UncommittedTemplateInput(window);
+            await CommittedTemplateAlias(window);
             await GroupedTemplateInput(window);
             await SaveAndSwitch(window);
             await CurrentPrompt(window);
@@ -323,6 +324,50 @@ internal static partial class FormDraftChecks
             form.ConfirmDiscard = false;
             if (window.IsVisible) window.Close();
         }
+    }
+
+    private sealed class PartialNotifications : INotifyPropertyChanged
+    {
+        public string Name { get; set; } = "Ada";
+        public string Team { get; set; } = "North";
+        public event PropertyChangedEventHandler? PropertyChanged;
+        internal void NotifyTeam() => PropertyChanged?.Invoke(this, new(nameof(Team)));
+    }
+
+    private static async Task CommittedTemplateAlias(Window window)
+    {
+        var model = new PartialNotifications();
+        var input = new FrameworkElementFactory(typeof(TextBox));
+        input.SetBinding(TextBox.TextProperty, new Binding(nameof(model.Name))
+        {
+            Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+        });
+        var custom = new Field { Bind = nameof(model.Name), EditorTemplate = new DataTemplate { VisualTree = input } };
+        var ordinary = new Field { Bind = nameof(model.Name) };
+        var summary = new ChangeSummary();
+        var form = new Form
+        {
+            Edit = model, Children = { custom, ordinary, new Field { Bind = nameof(model.Team) }, summary }
+        };
+        window.Content = form;
+        await Settle();
+        var editor = Children<TextBox>(custom).Single();
+        editor.Text = "Jo";
+        await Settle();
+        Check(model.Name == "Jo" && form.IsDirty && summary.Items.Count == 1,
+            "An immediate template write without a model notification must dirty the shared property once.");
+        editor.Text = "Ada";
+        await Settle();
+        Check(!form.IsDirty && !summary.HasItems, "Editing the template back to its baseline clears both aliases.");
+        model.Name = "Mira";
+        model.NotifyTeam();
+        await Settle();
+        Check(form.IsDirty && summary.Items.Count == 1, "Custom editors must recheck their values on a later notification.");
+        form.Children.Remove(custom);
+        form.Cancel();
+        await Settle();
+        Check(model.Name == "Ada" && !form.IsDirty && !summary.HasItems,
+            "Retiring the template keeps the ordinary alias and the original baseline.");
     }
 
     private static async Task UncommittedTemplateInput(Window window)

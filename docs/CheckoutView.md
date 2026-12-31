@@ -72,7 +72,7 @@ The example uses in-memory data. Restarting the app restores the three loans.
 
 ## Run the example
 
-Follow [step 1 of the quickstart](Quickstart.md#1-create-a-wpf-project-and-install-the-packages).
+Run the [MVVM Toolkit setup commands](Quickstart.md#use-the-mvvm-toolkit) to create `CheckoutDemo`.
 Use the XAML above and the C# below as the two window files, then run `dotnet run`.
 The compiler uses `tx:Scope.DataType` to check the bindings. WPF gets the
 actual instance from `DataContext`.

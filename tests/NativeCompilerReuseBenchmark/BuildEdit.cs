@@ -25,6 +25,9 @@ public sealed class BuildEdit : Task
         var continuous = globals.TryGetValue("BenchContinuous", out var mode) && bool.TryParse(mode, out var enabled) && enabled;
         var withWarning = globals.TryGetValue("BenchPageWarning", out var pageWarning) && pageWarning == "true";
         var compareStock = globals.TryGetValue("BenchAgainstStock", out var stock) && stock == "true";
+        // 3.10 and earlier start a fresh compiler for C# edits even with automatic reuse.
+        // Keep that default when comparing the published baseline with stock WPF.
+        var expectStandalone = globals.TryGetValue("BenchStandalone", out var standalone) && standalone == "true";
         var requests = 0;
         for (var pair = compareStock ? -1 : 0; pair <= Pairs; pair++)
         {
@@ -43,9 +46,11 @@ public sealed class BuildEdit : Task
                     globals.Remove("TypedXamlReuseCompilerProcess");
                 else
                     globals["TypedXamlReuseCompilerProcess"] = reuse.ToString();
+                var expectWorker = reuse && !expectStandalone;
                 var edit = Path.Combine(source, (isStock ? "stock-" : "") + tag + ".txt");
                 var target = Path.Combine(source, name, View);
-                if (compareStock) File.WriteAllBytes(target, File.ReadAllBytes(edit));
+                if (compareStock || View.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                    File.WriteAllBytes(target, File.ReadAllBytes(edit));
                 else File.Copy(edit, target, true);
                 using var projects = new ProjectCollection();
                 var logger = new TimingLogger();
@@ -66,8 +71,8 @@ public sealed class BuildEdit : Task
                 }
                 if (result.OverallResult != BuildResultCode.Success || (isStock ? logger.Duration != 0 : logger.Duration <= 0) ||
                     (compareStock && (logger.MarkupTicks <= 0 || logger.CscTicks <= 0)) ||
-                    logger.Reused != (reuse && requests != 0) || logger.Markers != (reuse ? 1 : 0) ||
-                    (reuse && (!uint.TryParse(logger.Worker, out var pid) || pid == 0)))
+                    logger.Reused != (expectWorker && requests != 0) || logger.Markers != (expectWorker ? 1 : 0) ||
+                    (expectWorker && (!uint.TryParse(logger.Worker, out var pid) || pid == 0)))
                 {
                     Log.LogError($"Unexpected build or worker state for {pair}-{tag}: {logger.Worker}, reused={logger.Reused}");
                     return false;
@@ -75,8 +80,8 @@ public sealed class BuildEdit : Task
                 // Sample between requests, outside the timer. A fresh process has already exited.
                 long privateBytes = 0;
                 // The node closes its job immediately after request 32.
-                if (reuse) requests = (requests + 1) % 32;
-                if (reuse && requests != 0)
+                if (expectWorker) requests = (requests + 1) % 32;
+                if (expectWorker && requests != 0)
                 {
                     using var worker = Process.GetProcessById(int.Parse(logger.Worker, System.Globalization.CultureInfo.InvariantCulture));
                     privateBytes = worker.PrivateMemorySize64;
@@ -85,7 +90,7 @@ public sealed class BuildEdit : Task
                 using var output = File.OpenRead(assembly);
                 var digest = BitConverter.ToString(sha.ComputeHash(output)).Replace("-", "");
                 Log.LogMessage(MessageImportance.High, FormattableString.Invariant(
-                    $"Sample {pair} {tag} {(isStock ? "stock" : reuse.ToString())} {logger.Duration} {watch.Elapsed.Ticks} {(reuse ? logger.Worker : "-")} {digest} {privateBytes} {logger.MarkupTicks} {logger.CscTicks}"));
+                    $"Sample {pair} {tag} {(isStock ? "stock" : expectWorker.ToString())} {logger.Duration} {watch.Elapsed.Ticks} {(expectWorker ? logger.Worker : "-")} {digest} {privateBytes} {logger.MarkupTicks} {logger.CscTicks} {logger.TemporaryCscTicks} {logger.FinalCscTicks} {logger.ReusedMarkupPages}"));
             }
         }
         return true;
@@ -101,7 +106,10 @@ public sealed class BuildEdit : Task
         public bool Reused { get; private set; }
         public long Duration { get; private set; }
         public long MarkupTicks { get; private set; }
-        public long CscTicks { get; private set; }
+        public int ReusedMarkupPages { get; private set; }
+        public long TemporaryCscTicks { get; private set; }
+        public long FinalCscTicks { get; private set; }
+        public long CscTicks => TemporaryCscTicks + FinalCscTicks;
 
         public override void Initialize(IEventSource events)
         {
@@ -125,8 +133,10 @@ public sealed class BuildEdit : Task
                 if (!starts.TryGetValue(key, out var began)) return;
                 starts.Remove(key);
                 long ticks = (e.Timestamp - began).Ticks;
-                if (e.TaskName == "Csc") CscTicks += ticks;
-                else MarkupTicks += ticks;
+                if (e.TaskName != "Csc") MarkupTicks += ticks;
+                else if (Path.GetFileNameWithoutExtension(e.ProjectFile)?.EndsWith("_wpftmp", StringComparison.OrdinalIgnoreCase) == true)
+                    TemporaryCscTicks += ticks;
+                else FinalCscTicks += ticks;
             };
             events.WarningRaised += (_, e) =>
             {
@@ -136,6 +146,10 @@ public sealed class BuildEdit : Task
             events.ErrorRaised += (_, e) => Console.Error.WriteLine($"{e.File} {e.Code} {e.Message}");
             events.MessageRaised += (_, e) =>
             {
+                const string markup = "Typed XAML WPF markup | ";
+                if (e.Message?.StartsWith(markup, StringComparison.Ordinal) == true &&
+                    int.TryParse(e.Message.Substring(markup.Length).Split(' ')[0], out var pages))
+                    ReusedMarkupPages += pages;
                 if (e.Message?.StartsWith("Typed XAML build | ", StringComparison.Ordinal) == true)
                     Console.WriteLine(e.Message);
                 if (e.Message?.StartsWith(Prefix, StringComparison.Ordinal) != true) return;

@@ -47,18 +47,13 @@ function Read-GallerySnippet([string]$Id) {
 
 $examples = [ordered]@{
     Grid = @{ Section = 'grid'; Root = 'UserControl' }
+    Forms = @{ Section = 'forms'; Root = 'UserControl'; Model = 'FormModel'; Variants = @('typed') }
     Expressions = @{ Section = 'expressions'; Root = 'UserControl'; Model = 'TypedExpressionModel' }
     Rows = @{ Section = 'rows'; Root = 'UserControl' }
     Resources = @{ Section = 'resources'; Root = 'UserControl' }
     Visibility = @{ Section = 'visibility'; Root = 'Window' }
 }
 $snippets = @{}
-foreach ($example in $examples.Values) {
-    foreach ($variant in 'stock', 'typed') {
-        $id = "$($example.Section)-$variant"
-        $snippets[$id] = Read-GallerySnippet $id
-    }
-}
 foreach ($id in 'expressions-stock-cs', 'expressions-typed-cs', 'rows-model-cs', 'visibility-stock-resource', 'bad-binding') {
     $snippets[$id] = Read-GallerySnippet $id
 }
@@ -124,10 +119,12 @@ $content
 
 $declarations = foreach ($name in $examples.Keys) {
     $example = $examples[$name]
-    foreach ($variant in 'stock', 'typed') {
+    foreach ($variant in ($example.Variants ?? @('stock', 'typed'))) {
         $className = "$($name)_$variant"
         $model = if ($variant -eq 'typed') { $example.Model }
-        $fragment = $snippets["$($example.Section)-$variant"]
+        $id = "$($example.Section)-$variant"
+        $snippets[$id] = Read-GallerySnippet $id
+        $fragment = $snippets[$id]
         if ($name -eq 'Visibility' -and $variant -eq 'stock') {
             $converter = $snippets['visibility-stock-resource']
             $fragment = @"
@@ -151,6 +148,7 @@ $snippets['rows-model-cs'] | Set-Content -LiteralPath (Join-Path $fixture 'Check
 using System.Windows;
 using System.Windows.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 namespace CheckoutDemo;
 
@@ -174,6 +172,14 @@ public partial class EditorModel : ObservableObject
 {
     [ObservableProperty]
     private string editorTitle = "Checkout";
+}
+
+public partial class FormModel : ObservableObject
+{
+    public string[] Equipment { get; } = { "Camera", "Tripod" };
+    [ObservableProperty] private System.DateTime? returnDate;
+    [ObservableProperty] private int quantity = 2;
+    public IRelayCommand SaveCommand { get; } = new RelayCommand(() => { });
 }
 
 $viewDeclarations
@@ -261,7 +267,7 @@ try {
     }
     Invoke-GalleryDotNet 'runtime' @($binary)
     $runtime = (Get-Content -LiteralPath (Join-Path $OutputRoot 'runtime.log') -Raw).Trim()
-    if ($runtime -cne 'Gallery runtime: 6 checks passed.') {
+    if ($runtime -cne 'Gallery runtime: 7 checks passed.') {
         throw 'The gallery runtime did not verify all examples.'
     }
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $hash) {
@@ -275,7 +281,7 @@ try {
         PackageVersion = $version
         PackageSHA256 = $hash
         Snippets = $snippets.Count
-        StockViews = $examples.Count
+        StockViews = @($snippets.Keys | Where-Object { $_ -like '*-stock' }).Count
         PreparedViews = $preparedPages
         Diagnostic = $displayed
         Runtime = $runtime

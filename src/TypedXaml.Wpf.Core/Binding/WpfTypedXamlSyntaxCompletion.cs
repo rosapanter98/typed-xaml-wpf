@@ -70,7 +70,8 @@ internal static class WpfTypedXamlSyntaxCompletion
         bool supportsEditor38 = true,
         bool supportsGrid39 = true,
         bool supportsEditor39 = true,
-        bool supportsEditor310 = true)
+        bool supportsEditor310 = true,
+        bool supportsEditor311 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var text = input.Text;
@@ -109,7 +110,7 @@ internal static class WpfTypedXamlSyntaxCompletion
                     ? new WpfBindingMemberCompletion(TextSpan.FromBounds(localStart, localEnd), ImmutableArray.Create("GuardedCommand"))
                     : null;
             }
-            var candidates = GetElementCandidates(parent, stack.Count >= 2 ? stack[stack.Count - 2] : null, namespaceOnly);
+            var candidates = GetElementCandidates(parent, stack.Count >= 2 ? stack[stack.Count - 2] : null, namespaceOnly, supportsEditor311);
             var matches = candidates
                 .Where(name => name.StartsWith(filter, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.Ordinal)
@@ -450,7 +451,7 @@ internal static class WpfTypedXamlSyntaxCompletion
         tag.LocalName == "ResourceDictionary" && namespaces.TryGetValue(tag.Prefix ?? "", out var ns) &&
         ns == WpfXmlNamespaces.Presentation;
 
-    private static IEnumerable<string> GetElementCandidates(OpenElement? parent, OpenElement? grandParent, bool namespaceOnly)
+    private static IEnumerable<string> GetElementCandidates(OpenElement? parent, OpenElement? grandParent, bool namespaceOnly, bool supportsEditor311)
     {
         if (parent is null) return Array.Empty<string>();
         if (parent.IsTyped)
@@ -480,8 +481,8 @@ internal static class WpfTypedXamlSyntaxCompletion
                         ? new[] { "Await", "For", "If", "Match", "Switch" }
                         : new[] { "Await", "Empty", "For", "If", "Match", "Switch" };
                 case "Await" when !namespaceOnly:
-                    return new[] { "Error", "Loaded", "Loading" }
-                        .Where(name => !parent.HasChild(name));
+                    return new[] { "Canceled", "Error", "Loaded", "Loading" }
+                        .Where(name => (name != "Canceled" || supportsEditor311) && !parent.HasChild(name));
                 case "Style":
                     return new[] { "When" };
                 case "Template":

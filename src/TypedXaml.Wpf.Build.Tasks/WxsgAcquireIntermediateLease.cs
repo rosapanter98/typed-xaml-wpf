@@ -17,6 +17,7 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
     [Required] public string ProjectFile { get; set; } = string.Empty;
     [Required] public string IntermediateDirectory { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;
+    public bool ReuseMarkup { get; set; }
 
     public override bool Execute()
     {
@@ -59,7 +60,7 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
 
             // Keep the handle through failed builds, WPF temporary compilation, Csc,
             // and SDK cleanup. MSBuild disposes it when the build ends.
-            engine.RegisterTaskObject(key, new Lease(handle, project, properties, owner), Lifetime, allowEarlyCollection: false);
+            engine.RegisterTaskObject(key, new Lease(handle, project, properties, owner, Enabled && ReuseMarkup), Lifetime, allowEarlyCollection: false);
             handle = null;
             return true;
         }
@@ -106,9 +107,13 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
         engine is IBuildEngine6 host && host.GetRegisteredTaskObject(LeaseKey(intermediate), Lifetime) is Lease lease
             ? lease.TakeOwner() : null;
 
+    internal static bool AllowsMarkupReuse(IBuildEngine engine, string intermediate) =>
+        engine is IBuildEngine6 host && host.GetRegisteredTaskObject(LeaseKey(intermediate), Lifetime) is Lease { ReuseMarkup: true };
+
     private sealed class Lease(FileStream handle, string project, IReadOnlyDictionary<string, string> properties,
-        NativePublication? owner) : IDisposable
+        NativePublication? owner, bool reuseMarkup) : IDisposable
     {
+        internal bool ReuseMarkup { get; } = reuseMarkup;
         private NativePublication? snapshot = owner;
 
         internal NativePublication? TakeOwner() => System.Threading.Interlocked.Exchange(ref snapshot, null);

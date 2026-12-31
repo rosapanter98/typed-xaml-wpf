@@ -12,7 +12,16 @@ using System.Windows.Threading;
 namespace TypedXaml.Wpf.Controls;
 
 /// <summary>MemberName is the Field.Bind path. Omit it for an error affecting the entire form.</summary>
-public sealed record FormError(string Message, string? MemberName = null);
+public sealed record FormError(string Message, string? MemberName = null)
+{
+    /// <summary>Optional short label for the summary link. The field and screen readers retain the full message.</summary>
+    public string LinkText
+    {
+        get => string.IsNullOrWhiteSpace(linkText) ? Message : linkText;
+        init => linkText = value;
+    }
+    private readonly string? linkText;
+}
 
 public sealed partial class Form
 {
@@ -27,6 +36,7 @@ public sealed partial class Form
     // MemberName alone cannot distinguish two editors for the same property.
     private readonly List<(Field? Field, FrameworkElement? Editor)> errorTargets = [];
     private FormError[] validatorErrors = [];
+    private readonly List<Field> rejected = [];
     private CancellationTokenSource? validation;
     private bool refreshQueued;
 
@@ -67,23 +77,55 @@ public sealed partial class Form
         {
             refreshQueued = false;
             RefreshErrors();
-            if (Fields.Any(f => f.EditorTemplate != null)) RefreshDirty();
+            if (invalid.Count != 0 || untracked.Count != 0) RefreshDirty();
         }, DispatcherPriority.DataBind);
+    }
+
+    internal void RecheckInput(Field field)
+    {
+        // A binding can withdraw rejected input on a target refresh without
+        // ever committing a value or raising SourceUpdated.
+        if (fields.GetValueOrDefault(field) is not { } snapshot || !dirty.Contains(snapshot)) return;
+        invalid.Add(snapshot);
+        QueueErrorRefresh();
     }
 
     private void CancelValidation()
     {
         var pending = validation;
         validation = null;
-        pending?.Cancel();
+        CancelRequest(pending);
         IsValidating = false;
     }
 
-    private void InvalidateValidation()
+    private void InvalidateValidation(bool checkErrors = true)
     {
         CancelValidation();
+        ClearFieldErrors();
         validatorErrors = [];
-        QueueErrorRefresh();
+        // WPF reports additions and removals via Validation.Error. A normal
+        // source update on a clean field needs no second pass over the form.
+        if (checkErrors || HasErrors || Edit is INotifyDataErrorInfo or IDataErrorInfo) QueueErrorRefresh();
+    }
+
+    private void ClearFieldErrors()
+    {
+        foreach (var field in rejected) field.SetServerError(null);
+        rejected.Clear();
+    }
+
+    private void ReportFieldErrors(IReadOnlyList<FormError> failures)
+    {
+        ClearFieldErrors();
+        validatorErrors = failures.ToArray();
+        foreach (var field in Fields)
+        {
+            if (field.Editor == null || string.IsNullOrEmpty(field.Bind)) continue;
+            if (Array.Find(validatorErrors, error => error.MemberName == field.Bind) is not { } failure) continue;
+            rejected.Add(field);
+            field.SetServerError(failure.Message);
+        }
+        RefreshErrors();
     }
 
     /// <summary>Check editor and model errors, then run the optional validator. Superseded checks return false.</summary>
@@ -92,6 +134,7 @@ public sealed partial class Form
         VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
         CancelValidation();
+        ClearFieldErrors();
         validatorErrors = [];
         RefreshErrors();
         if (Edit is not { } model || HasErrors) return false;
@@ -167,7 +210,7 @@ public sealed partial class Form
                 if (field.Editor is { } editor)
                 {
                     if (editor is IPendingInputEditor { InvalidInput: true } invalid)
-                        Add(new($"{field.MessageCaption} needs {invalid.InvalidMessage}.", field.Bind), field, editor);
+                        Add(new(ControlText.Get(field, "FieldNeeds", "{0} needs {1}.", field.MessageCaption, invalid.InvalidMessage), field.Bind), field, editor);
                     if (field.EditorTemplate == null && !Validation.GetHasError(editor)) continue;
                     IEnumerable<ValidationError> bindingErrors = Validation.GetErrors(editor);
                     if (field.EditorTemplate != null) bindingErrors = bindingErrors.Concat(TemplateErrors(editor));
@@ -175,7 +218,8 @@ public sealed partial class Form
                     {
                         var message = error.ErrorContent?.ToString();
                         var target = (error.BindingInError as BindingExpressionBase)?.Target as FrameworkElement;
-                        Add(new(string.IsNullOrWhiteSpace(message) ? $"Check {field.MessageCaption}." : message, field.Bind),
+                        Add(new(string.IsNullOrWhiteSpace(message) ?
+                            ControlText.Get(field, "CheckField", "Check {0}.", field.MessageCaption) : message, field.Bind),
                             field, target ?? editor);
                     }
                 }
@@ -186,8 +230,9 @@ public sealed partial class Form
                 if (!editor.InvalidInput) continue;
                 var field = Enclosing((DependencyObject)editor);
                 var name = AutomationProperties.GetName((DependencyObject)editor);
-                if (string.IsNullOrWhiteSpace(name)) name = field?.MessageCaption ?? "This field";
-                Add(new($"{name} needs {editor.InvalidMessage}.", field?.Bind), field, (FrameworkElement)editor);
+                if (string.IsNullOrWhiteSpace(name)) name = field?.MessageCaption ?? ControlText.Get(this, "ThisField", "This field");
+                Add(new(ControlText.Get((FrameworkElement)editor, "FieldNeeds", "{0} needs {1}.", name, editor.InvalidMessage),
+                    field?.Bind), field, (FrameworkElement)editor);
             }
 
             // WPF already reports field errors through the editor. Some models also
@@ -198,7 +243,7 @@ public sealed partial class Form
                     foreach (var item in all)
                         if (item?.ToString() is { Length: > 0 } message && !current.Any(e => e.Message == message))
                             current.Add(new(message));
-                if (current.Count == 0) current.Add(new("Correct the errors on this record."));
+                if (current.Count == 0) current.Add(new(ControlText.Get(this, "CorrectRecord", "Correct the errors on this record.")));
             }
             current.AddRange(validatorErrors);
         }

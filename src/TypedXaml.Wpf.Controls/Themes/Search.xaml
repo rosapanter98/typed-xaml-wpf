@@ -6,6 +6,7 @@
     </ResourceDictionary.MergedDictionaries>
 
     <Style TargetType="{x:Type ui:SearchBox}" BasedOn="{StaticResource Tx.TextBox}">
+        <Setter Property="ClearButtonText" Value="{ui:ControlString ClearSearch}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type ui:SearchBox}">
@@ -53,6 +54,7 @@
 
     <Style x:Key="{ComponentResourceKey TypeInTargetAssembly={x:Type ui:Theme}, ResourceId=PasswordBox}"
            TargetType="PasswordBox" BasedOn="{StaticResource Tx.Frame}">
+        <Setter Property="ui:Password.CapsLockText" Value="{ui:ControlString CapsLock}"/>
         <Setter Property="CaretBrush" Value="{DynamicResource {ui:ThemeKey Text}}"/>
         <Setter Property="Template">
             <Setter.Value>

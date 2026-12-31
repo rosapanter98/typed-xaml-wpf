@@ -83,6 +83,7 @@ internal static partial class Program
             if (nativeMigration && !coveringScans.All(scan => scan.NativePages?.Contains(file) == true))
             {
                 Console.WriteLine($"Skipping {relative} because it is not compiled by Native in every consuming project and framework.");
+                if (coveringScans.All(scan => scan.NativePages is not null)) ExplainMissingScope();
                 continue;
             }
 
@@ -92,8 +93,25 @@ internal static partial class Program
             if (variants.Count == 0)
             {
                 Console.WriteLine($"Skipping {relative} because its conversions would add a namespace or type scope.");
+                ExplainMissingScope();
                 continue;
             }
+
+            void ExplainMissingScope()
+            {
+                // A design hint can prove a path without giving Native a runtime type scope.
+                var scope = fileFindings.SelectMany(item => item.finding.Plan!.Edits)
+                    .FirstOrDefault(edit => edit.OldText.Length == 0 &&
+                        edit.NewText.Contains(":Scope.DataType=", StringComparison.Ordinal));
+                if (scope is null) return;
+                // The migration plan already accounts for existing aliases and prefix collisions.
+                var declaration = scope.NewText.Trim();
+                var prefix = declaration[..declaration.IndexOf(':')];
+                Console.WriteLine("  Native migration leaves type declarations to you. If the runtime model matches, " +
+                    $"add {declaration} alongside d:DataContext. " +
+                    $"Reuse or declare xmlns:{prefix}=\"urn:typed-xaml\", then preview again.");
+            }
+
             var chosen = MergePlans(variants.First());
             if (coveringScans.Any(scan => !AgreeWith(chosen, variants[scan])))
             {

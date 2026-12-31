@@ -17,6 +17,7 @@ internal partial class StateOverlay : UserControl
     public StateOverlay()
     {
         InitializeComponent();
+        SetBinding(AutomationProperties.NameProperty, new System.Windows.Data.Binding(nameof(TextBlock.Text)) { Source = Message });
         PresentationSource.AddSourceChangedHandler(this, OnSourceChanged);
     }
 
@@ -41,8 +42,8 @@ internal partial class StateOverlay : UserControl
             previous = retiring?.previous ?? new WeakReference<UIElement>(focused);
         }
 
-        Message.Text = busy && string.IsNullOrWhiteSpace(text) ? "Loading…" : text ?? "";
-        AutomationProperties.SetName(this, Message.Text);
+        if (busy && string.IsNullOrWhiteSpace(text)) ControlText.Bind(Message, TextBlock.TextProperty, "LoadingMessage", "Loading…");
+        else Message.Text = text ?? "";
         Progress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         Retry.Command = command;
         Retry.Visibility = command is null ? Visibility.Collapsed : Visibility.Visible;

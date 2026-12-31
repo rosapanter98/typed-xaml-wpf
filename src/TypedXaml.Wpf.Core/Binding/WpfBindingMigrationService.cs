@@ -28,11 +28,11 @@ public static class WpfBindingMigrationService
 
     internal static WpfBindingMigrationQuickFix? FindNamespaceImport(XamlFileInput input, Compilation compilation,
         TextSpan selection, GeneratorOptions options, bool supportsEditor36, bool supportsEditor37 = true,
-        bool supportsEditor39 = true, bool supportsEditor310 = true) =>
+        bool supportsEditor39 = true, bool supportsEditor310 = true, bool supportsEditor311 = true) =>
         CanFindFix(input, compilation, selection) && input.Text.IndexOf("tx:", StringComparison.Ordinal) >= 0
             ? WpfBindingMigrationEdits.TypedImport(input.Text, selection,
                 WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes,
-                supportsEditor36, supportsEditor37, supportsEditor39, supportsEditor310)
+                supportsEditor36, supportsEditor37, supportsEditor39, supportsEditor310, supportsEditor311)
             : null;
 
     /// <summary>Finds one eligible binding whose authored attribute contains the caret or selection.</summary>
@@ -86,7 +86,7 @@ public static class WpfBindingMigrationService
 
     internal static WpfBindingMigrationQuickFix? FindTypoFix(XamlFileInput input, Compilation compilation,
         TextSpan selection, GeneratorOptions? options, bool namespaceOnly, bool implicitExtensions, bool implicitProperties,
-        CancellationToken cancellationToken, bool supportsEditor310 = true)
+        CancellationToken cancellationToken, bool supportsEditor310 = true, bool supportsEditor311 = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!CanFindFix(input, compilation, selection)) return null;
@@ -97,7 +97,7 @@ public static class WpfBindingMigrationService
             return null;
         WpfBindingMigrationQuickFix? fix = null;
         foreach (var candidate in WpfNativeBindingCompiler.FindPathCorrections(input, compilation, options,
-                     namespaceOnly, cancellationToken, implicitExtensions, implicitProperties, supportsEditor310))
+                     namespaceOnly, cancellationToken, implicitExtensions, implicitProperties, supportsEditor310, supportsEditor311))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (authored.PlanTypo(candidate.Line, candidate.Column, candidate.OriginalValue,

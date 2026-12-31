@@ -62,6 +62,177 @@ public sealed class BindingVerificationTests
         Assert.Contains("\"failures\":[]", output);
     }
 
+    [Fact]
+    public void Suites_keep_their_results_separate_and_export_only_coverage_and_failure_context()
+    {
+        var first = new VerifyResults(Scenario, Nonce);
+        var next = new VerifyResults("Checkout.Checks.Next", "another-private-nonce");
+        first.Fail("direct", "timeout");
+        foreach (var mode in new[] { "baseline", "direct" })
+        {
+            var result = Result(mode == "direct");
+            result["scenario"] = next.Scenario;
+            result["nonce"] = next.Nonce;
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(result.ToJsonString()));
+            Assert.True(next.Record(mode, input, 0));
+        }
+        int exported = 0;
+        Assert.Throws<InvalidDataException>(() => next.AttachCapture("baseline", "partial.json", 1, [], true, () => exported++));
+        next.AttachCapture("baseline", "002-baseline.json", 1, [], false, () => exported++);
+        Assert.Throws<InvalidDataException>(() => next.AttachCapture("direct", "bad.json", 0, [], false, () => exported++));
+        next.AttachCapture("direct", "002-direct.json", 0, [
+            new("Card.xaml", 3, 12, "TextBlock.Text", 4, 1, null, null, null, null),
+            new("Card.xaml", 6, 14, "TextBlock.Text", 0, 0, null, null, null, null)
+        ], false, () => exported++);
+        Assert.Equal(2, exported);
+        using var output = new StringWriter();
+        Assert.Equal(1, VerifyResults.WriteSuite(output, true, [first, next], true));
+        var text = output.ToString();
+        Assert.DoesNotContain(Nonce, text);
+        Assert.DoesNotContain(next.Nonce, text);
+        Assert.DoesNotContain(Digest, text);
+        Assert.DoesNotContain("selection", text);
+        using var json = JsonDocument.Parse(text);
+        var rows = json.RootElement.GetProperty("scenarios");
+        Assert.False(rows[0].GetProperty("passed").GetBoolean());
+        Assert.True(rows[1].GetProperty("passed").GetBoolean());
+        Assert.Equal("002-direct.json", rows[1].GetProperty("captures").GetProperty("direct").GetString());
+        var sites = rows[1].GetProperty("sites");
+        Assert.Equal("measured", sites[0].GetProperty("status").GetString());
+        Assert.Equal(1, sites[0].GetProperty("failures").GetInt32());
+        Assert.Equal("untouched", sites[1].GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void A_failed_export_never_advertises_a_capture_it_did_not_write()
+    {
+        var result = new VerifyResults(Scenario, Nonce);
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(Result(false).ToJsonString()));
+        Assert.True(result.Record("baseline", input, 0));
+        Assert.Throws<IOException>(() => result.AttachCapture("baseline", "occupied.json", 1, [], false,
+            () => throw new IOException("DO-NOT-ECHO")));
+        result.Fail("baseline", "capture-io-failed");
+        using var output = new StringWriter();
+        Assert.Equal(1, VerifyResults.WriteSuite(output, true, [result], true));
+        var report = output.ToString();
+        Assert.Contains("capture-io-failed", report);
+        Assert.DoesNotContain("occupied.json", report);
+        Assert.DoesNotContain("DO-NOT-ECHO", report);
+    }
+
+    [Fact]
+    public async Task Duplicate_scenarios_and_unsafe_or_used_capture_directories_fail_before_build()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("verify suite ");
+        try
+        {
+            var app = root.CreateSubdirectory("app");
+            var scratch = root.CreateSubdirectory("scratch");
+            var project = Path.Combine(app.FullName, "App.csproj");
+            File.WriteAllText(project, "invalid");
+            File.WriteAllText(Path.Combine(root.FullName, "result.txt"), "existing");
+            foreach (var extra in new[]
+            {
+                new[] { "--scenario", "global::" + Scenario },
+                new[] { "--capture", scratch.FullName },
+                new[] { "--capture", Path.Combine(app.FullName, "profile") },
+                new[] { "--capture", Path.Combine(root.FullName, "result.txt", "profile") },
+                new[] { "--capture", "one", "--capture", "two" }
+            })
+            {
+                var result = await ToolProcess.RunToolAsync(["verify", project, "--scenario", Scenario,
+                    "--scratch", scratch.FullName, "--json", .. extra]);
+                Assert.Equal(2, result.ExitCode);
+                Assert.Contains("invalid-", result.Stdout);
+                Assert.Empty(result.Stderr);
+            }
+            Assert.Empty(scratch.EnumerateFileSystemInfos());
+            Assert.Single(app.EnumerateFileSystemInfos());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("verify", "conditional")]
+    [InlineData("watch", "conditional")]
+    [InlineData("verify", "stale")]
+    [InlineData("watch", "stale")]
+    [InlineData("verify", "local-lock-override")]
+    [InlineData("verify", "missing")]
+    [InlineData("watch", "missing")]
+    public async Task Debug_commands_leave_project_reference_outputs_and_NuGet_lock_files_untouched(string command, string mode)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("typed xaml isolated graph ");
+        try
+        {
+            var app = root.CreateSubdirectory("app");
+            var library = root.CreateSubdirectory("library");
+            var scratch = root.CreateSubdirectory("scratch");
+            File.WriteAllText(Path.Combine(root.FullName, "NuGet.Config"),
+                "<configuration><packageSources><clear/></packageSources></configuration>");
+            File.WriteAllText(Path.Combine(library.FullName, "Library.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <DocumentationFile Condition="'$(UseLegacy)' == 'true'">$(MSBuildProjectDirectory)\public.xml</DocumentationFile>
+                  </PropertyGroup>
+                </Project>
+                """);
+            var project = Path.Combine(app.FullName, "App.csproj");
+            var settings = mode == "conditional" ? """
+                <ItemGroup>
+                  <ProjectReference Include="..\library\Library.csproj" AdditionalProperties="UseLegacy=true" />
+                </ItemGroup>
+                """ : """
+                <PropertyGroup>
+                  <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+                  <RestoreForceEvaluate>true</RestoreForceEvaluate>
+                  <RestoreLockedMode>false</RestoreLockedMode>
+                </PropertyGroup>
+                """;
+            var local = mode == "local-lock-override" ? " TreatAsLocalProperty=\"RestoreLockedMode;RestoreForceEvaluate\"" : "";
+            File.WriteAllText(project, $$"""
+                <Project Sdk="Microsoft.NET.Sdk"{{local}}>
+                  <PropertyGroup>
+                    <TargetFramework>net10.0-windows</TargetFramework>
+                    <UseWPF>true</UseWPF>
+                    <OutputType>WinExe</OutputType>
+                  </PropertyGroup>
+                  {{settings}}
+                </Project>
+                """);
+            var docs = Path.Combine(library.FullName, "public.xml");
+            var packages = Path.Combine(app.FullName, "packages.lock.json");
+            const string original = """{"version":1,"dependencies":{"net9.0":{}}}""";
+            File.WriteAllText(docs, "authored");
+            var hasLock = mode is "stale" or "local-lock-override";
+            if (hasLock) File.WriteAllText(packages, original);
+            var result = command == "watch"
+                ? await ToolProcess.RunToolAsync("watch", project, "--check")
+                : await ToolProcess.RunToolAsync("verify", project, "--scenario", Scenario, "--scratch", scratch.FullName, "--json");
+            Assert.Equal(1, result.ExitCode);
+            var reason = (command, mode) switch
+            {
+                ("watch", "conditional") => "requires isolated build outputs",
+                ("watch", "missing") => "requires the requested NuGet lock file",
+                ("watch", "stale") => "NU1004",
+                ("verify", "conditional" or "local-lock-override") => "unsafe-output",
+                ("verify", "missing") => "missing-lock-file",
+                _ => "build-failed"
+            };
+            Assert.Contains(reason, result.Stdout + result.Stderr);
+            Assert.Equal("authored", File.ReadAllText(docs));
+            if (hasLock) Assert.Equal(original, File.ReadAllText(packages));
+            else Assert.False(File.Exists(packages));
+            Assert.Empty(app.EnumerateDirectories());
+            Assert.Empty(library.EnumerateDirectories());
+            Assert.Empty(scratch.EnumerateFileSystemInfos());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData("nonce", "stale-run")]
     [InlineData("scenario", "Wrong.Method")]
@@ -187,6 +358,13 @@ public sealed class BindingVerificationTests
     [InlineData("<TargetPath>$(MSBuildProjectDirectory)\\App.dll</TargetPath>", "unsafe-output", false)]
     [InlineData("<IntermediateOutputPath>$(ArtifactsPath)\\..\\obj</IntermediateOutputPath>", "unsafe-output", false)]
     [InlineData("<MSBuildProjectExtensionsPath>obj</MSBuildProjectExtensionsPath>", "unsafe-output", false)]
+    [InlineData("<DocumentationFile>$(MSBuildProjectDirectory)\\public.xml</DocumentationFile>", "unsafe-output", false)]
+    [InlineData("<GeneratedGlobalUsingsFile>DefaultUsings.cs</GeneratedGlobalUsingsFile>", "unsafe-output", false)]
+    [InlineData("<PdbFile>$(MSBuildProjectDirectory)\\App.pdb</PdbFile>", "unsafe-output", false)]
+    [InlineData("<ErrorLog>analyzer.sarif</ErrorLog>", "unsafe-output", false)]
+    [InlineData("<TargetRefPath>$(MSBuildProjectDirectory)\\Ref.dll</TargetRefPath>", "unsafe-output", false)]
+    [InlineData("<ProjectAssetsCacheFile>cache.bin</ProjectAssetsCacheFile>", "unsafe-output", false)]
+    [InlineData("<WithChild>docs</WithChild>", "unsafe-output", false)]
     [InlineData("<WithChild>true</WithChild>", "unsafe-output", false)]
     [InlineData("<WithChild>redirected</WithChild>", "unsafe-output", false)]
     [InlineData("<WithChild>remove</WithChild>", "unsafe-output", false)]
@@ -232,6 +410,9 @@ public sealed class BindingVerificationTests
                   </ItemGroup>
                   <ItemGroup Condition="'$(WithChild)' == 'redirected'">
                     <ProjectReference Include="Other.csproj" AdditionalProperties="Foo=Bar;outputpath=..\ordinary" />
+                  </ItemGroup>
+                  <ItemGroup Condition="'$(WithChild)' == 'docs'">
+                    <ProjectReference Include="Other.csproj" AdditionalProperties="documentationfile=..\public.xml" />
                   </ItemGroup>
                   <ItemGroup Condition="'$(WithChild)' == 'remove'">
                     <ProjectReference Include="Other.csproj" GlobalPropertiesToRemove="ArtifactsPath" />

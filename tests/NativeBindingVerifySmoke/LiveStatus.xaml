@@ -1,0 +1,7 @@
+<UserControl x:Class="VerifyProbe.LiveStatus"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:VerifyProbe"
+             x:DataType="local:Loan">
+    <TextBlock x:Name="Mode" Text="{= IsLive ? LiveLabel : SavedLabel}" />
+</UserControl>

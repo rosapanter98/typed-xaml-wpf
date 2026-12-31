@@ -386,20 +386,47 @@ public sealed class NativeImportTests
         finally { directory.Delete(recursive: true); }
     }
 
-    [Fact]
-    public async Task ParentCannotSilentlyCompileMarkupOnlyDirectBindings()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ParentCannotSilentlyCompileMarkupOnlyBindings(bool direct)
     {
         var directory = Directory.CreateTempSubdirectory("typed xaml markup define ");
         try
         {
             var project = Path.Combine(directory.FullName, "Settings.csproj");
             WriteProject(project, "Native", "CSharp",
-                new XElement("TypedXamlDirectBindings", true),
+                new XElement("TypedXamlDirectBindings", direct),
                 new XElement("DefineConstants", "USER;__TYPEDXAML_WPF_MARKUP_PASS2;OTHER"));
             var result = await BuildTaskTestHost.Run(project, "_TypedXamlCheckMarkupSymbol");
             Assert.NotEqual(0, result.ExitCode);
             Assert.Contains("error TX0304", result.Text, StringComparison.Ordinal);
             Assert.Contains("__TYPEDXAML_WPF_MARKUP_PASS2", result.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Compiler_response_files_keep_user_defines_but_cannot_remove_runtime_bindings()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml compiler response ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp", new XElement("CompilerResponseFile", "flags.rsp"),
+                new XElement("_WxsgPackagedTaskAssembly", Path.Combine(AppContext.BaseDirectory, "TypedXaml.Wpf.Build.Tasks.dll")));
+            File.WriteAllText(Path.Combine(directory.FullName, "Model.cs"), "#if !USER\n#error Missing user symbol\n#endif\nclass Model {}");
+            File.WriteAllText(Path.Combine(directory.FullName, "flags.rsp"), "/define:USER\n@nested.rsp");
+            var nested = Path.Combine(directory.FullName, "nested.rsp");
+            File.WriteAllText(nested, "/define:EXTRA");
+            var valid = await BuildTaskTestHost.Run(project, "Build", "-restore", "-p:RestoreSources=.",
+                "-p:NuGetAudit=false", "-p:UseSharedCompilation=false");
+            Assert.True(valid.ExitCode == 0, valid.Text);
+
+            File.WriteAllText(nested, "/define:__TYPEDXAML_WPF_MARKUP_PASS2");
+            var invalid = await BuildTaskTestHost.Run(project, "Rebuild", "-p:UseSharedCompilation=false");
+            Assert.NotEqual(0, invalid.ExitCode);
+            Assert.Contains("TX0304 Remove __TYPEDXAML_WPF_MARKUP_PASS2", invalid.Text, StringComparison.Ordinal);
         }
         finally { directory.Delete(recursive: true); }
     }

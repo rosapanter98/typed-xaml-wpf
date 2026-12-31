@@ -8,7 +8,7 @@ public sealed partial class Form
 {
     // A loaded workspace can legitimately have no selection yet. New may
     // start its first draft, but not while a binding has failed to resolve.
-    private bool ReadyToLeave => IsLoaded && IsEnabled && !prompting && !resetting && !IsSaving && !IsValidating &&
+    private bool ReadyToLeave => IsLoaded && IsEnabled && !prompting && !resetting && !Busy && !IsValidating &&
         (Edit != null || !IsDirty && BindingOperations.GetBindingExpressionBase(this, EditProperty) is
             null or { Status: BindingStatus.Active });
     internal bool CanBeginLeave => !switching && ReadyToLeave && (!IsDirty || ConfirmDiscard);

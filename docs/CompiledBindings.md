@@ -5,7 +5,7 @@ Typed XAML checks `tx:Bind` at build time and generates C# accessors in
 the app. WPF still manages the binding and its update timing.
 
 Install with `dotnet add package TypedXaml.Wpf` in a C# WPF project.
-Use the [quickstart](Quickstart.md) window with `xmlns:tx="urn:typed-xaml"`
+Use the [MVVM Toolkit example](Quickstart.md#use-the-mvvm-toolkit) with `xmlns:tx="urn:typed-xaml"`
 and `tx:Scope.DataType="vm:CheckoutViewModel"`.
 
 ## Compare two editors for the same property
@@ -31,7 +31,9 @@ so you can see the two bindings sharing the same model.
 ~~~
 
 Run `dotnet run` and type a title. Both versions update the preview on
-each edit. Remove `UpdateSourceTrigger=PropertyChanged` and the default
+each edit. The `Mode` attribute selects the WPF `BindingMode`. Here
+`TwoWay` lets the editor write to the model. Remove
+`UpdateSourceTrigger=PropertyChanged` and the default
 `TextBox.Text` binding writes back on loss of focus. The model must
 raise `PropertyChanged` for the preview to pick up the new value.
 

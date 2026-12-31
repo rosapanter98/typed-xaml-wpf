@@ -15,7 +15,7 @@
                 <ControlTemplate TargetType="{x:Type local:SplitButton}">
                     <DockPanel LastChildFill="True">
                         <Button x:Name="PART_More" Style="{DynamicResource {local:ThemeKey Button}}" DockPanel.Dock="Right" Width="34"
-                                Margin="3,0,0,0" Padding="0" ToolTip="More actions (Alt+Down)" AutomationProperties.Name="More actions"
+                                Margin="3,0,0,0" Padding="0" ToolTip="{local:ControlString MoreActionsTip}" AutomationProperties.Name="{local:ControlString MoreActions}"
                                 AutomationProperties.AcceleratorKey="Alt+Down" TabIndex="1">
                             <Path Data="M0,0 L4,4 8,0" StrokeThickness="1.5" Stroke="{Binding Foreground, ElementName=PART_More}"/>
                         </Button>

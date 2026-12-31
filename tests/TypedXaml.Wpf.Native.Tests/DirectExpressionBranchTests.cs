@@ -363,8 +363,10 @@ public sealed class DirectExpressionBranchTests
             }, [Active]);
     }
 
-    [Fact]
-    public void Profiling_observes_the_outer_predicate_without_changing_nested_notification_delivery()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Profiling_observes_the_outer_predicate_without_changing_nested_notification_delivery(bool active)
     {
         NativeControlProfileTests.Run((assembly, markup) =>
         {
@@ -380,15 +382,23 @@ public sealed class DirectExpressionBranchTests
             model.Reset();
             model.Latest = 7;
             Assert.Equal("true", Branch());
-            Assert.Equal(0, (int)model.Decisions);
+            Assert.Equal(active ? 0 : 1, (int)model.Decisions);
+            model.Reset();
             model.Ready = true;
             Assert.Equal("7", display.Text);
             Assert.Equal("true", Branch());
             Assert.Equal(1, (int)model.Decisions);
             model.Reset();
             model.Frozen = 33;
-            Assert.Equal(0, (int)model.Decisions);
-        }, Nested, Source, "local:Reading", activeBranches: true);
+            Assert.Equal(active ? 0 : 1, (int)model.Decisions);
+            var report = NativeControlProfileTests.Capture(assembly);
+            Assert.Equal(3, report.GetProperty("schemaVersion").GetInt32());
+            var site = Assert.Single(report.GetProperty("bindings").EnumerateArray());
+            Assert.Equal(active, site.GetProperty("activeBranches").GetBoolean());
+            Assert.Equal(3, site.GetProperty("branchSignals").GetInt32());
+            Assert.Equal(2, site.GetProperty("skippedSignals").GetInt32());
+            Assert.Equal(active ? 2 : 4, site.GetProperty("notifications").GetInt32());
+        }, Nested, Source, "local:Reading", activeBranches: active);
     }
 
     [Theory]

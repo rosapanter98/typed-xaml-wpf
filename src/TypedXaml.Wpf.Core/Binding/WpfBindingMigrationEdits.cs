@@ -99,7 +99,7 @@ internal sealed class WpfBindingMigrationEdits
 
     internal static WpfBindingMigrationQuickFix? TypedImport(string source, TextSpan selection,
         IReadOnlyDictionary<string, string> prefixes, bool supportsEditor36, bool supportsEditor37 = true,
-        bool supportsEditor39 = true, bool supportsEditor310 = true)
+        bool supportsEditor39 = true, bool supportsEditor310 = true, bool supportsEditor311 = true)
     {
         if (prefixes.ContainsKey("tx") || source.IndexOf("tx:", StringComparison.Ordinal) < 0)
             return null;
@@ -124,16 +124,20 @@ internal sealed class WpfBindingMigrationEdits
             if (typedName)
             {
                 if (!supportsEditor36 && attribute.Name.LocalName is "ThemeGroup" or "LocSource") return null;
+                if (!supportsEditor311 && attribute.Name.LocalName == "Scope.DataType" && value.TrimEnd() == "Auto") return null;
             }
             else
             {
                 if (!value.StartsWith("{tx:", StringComparison.Ordinal)) return null;
                 var kind = value.Substring(4).Split(' ', '\t', '\r', '\n', '}', ',')[0];
+                if (!supportsEditor311 && kind == "Bind" && WpfCompiledBinding.HasElementShorthand(value)) return null;
                 if (kind is not ("Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or
                     "Error" or "Async" or "TemplateBind" or "Control") && !(kind == "Loc" && supportsEditor36) &&
                     !(kind == "Handler" && supportsEditor39 && attribute.Name.Namespace == XNamespace.None &&
-                        attribute.Name.LocalName is "Validator" or "SaveHandler" &&
-                        attribute.Parent?.Name == XName.Get("Form", WpfNativeImplicitProperties.ControlsNamespace)))
+                        attribute.Parent?.Name.NamespaceName == WpfNativeImplicitProperties.ControlsNamespace &&
+                        (attribute.Parent.Name.LocalName == "Form" && attribute.Name.LocalName is "Validator" or "SaveHandler" ||
+                         supportsEditor311 && attribute.Parent.Name.LocalName is "AutoCompleteBox" or "MultiSelectComboBox" &&
+                         attribute.Name.LocalName == "SuggestAsync")))
                     return null;
                 if (kind == "Loc" && !supportsEditor37 && value.IndexOf(',') >= 0)
                 {
@@ -504,8 +508,15 @@ internal sealed class WpfBindingMigrationEdits
         return true;
     }
 
+    internal TextSpan? FindElementNameSpan(XamlPropertyAssignment assignment, string name) =>
+        ElementNameToken(assignment.Value, name) is { } token ? FindAttributeValueSpan(assignment, token) : null;
+
+    internal static TextSpan? ElementNameToken(string value, string name) =>
+        TryGetPathMember(value, 0, false, false, false, out var token, elementName: true) &&
+        value.Substring(token.Start, token.Length) == "#" + name ? token : null;
+
     private static bool TryGetPathMember(string decodedValue, int segmentIndex, bool ordinaryBinding, bool pathAttribute,
-        bool allowAsync, out TextSpan member)
+        bool allowAsync, out TextSpan member, bool elementName = false)
     {
         member = default;
         if (segmentIndex < 0) return false;
@@ -533,6 +544,8 @@ internal sealed class WpfBindingMigrationEdits
                 pathStart++;
             }
 
+            // The compiler counts property segments from the named source, excluding the #Name token.
+            if (!ordinaryBinding && !elementName && path.TrimStart().StartsWith("#", StringComparison.Ordinal)) segmentIndex++;
             if (!TryGetSegmentSpan(path, pathStart, segmentIndex, out member)) return false;
         }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Models;
 using TypedXaml.Wpf.Core.Diagnostics;
 using TypedXaml.Wpf.Core.Native;
@@ -72,6 +73,73 @@ public sealed class NativeBatchedValidationTests
             Assert.Equal(2, errors.Length);
             Assert.NotEqual(errors[0].Line, errors[1].Line);
         }
+    }
+
+    [Fact]
+    public void A_successful_one_time_read_does_not_prove_live_notification_support()
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBlock Text="{wx:Bind Caption, Mode=OneTime}"/>""",
+            dataType: "local:Snapshot", extraSource: """
+            namespace NativePrepareFixture;
+            public sealed class Snapshot { public string Caption => "Snapshot"; }
+            """);
+        fixture.AssertSuccess(1);
+        var live = fixture.Input with { Text = fixture.Input.Text.Replace("OneTime", "OneWay", StringComparison.Ordinal) };
+        var result = new WpfNativeBindingCompiler(true).Prepare(live, fixture.Compilation, fixture.Options,
+            TestContext.Current.CancellationToken);
+        Assert.Contains(result.Diagnostics, d => d.Id == "TX0215" && d.Message.Contains("INotifyPropertyChanged", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Second", "Caption", true)]
+    [InlineData("Second", "Caption, Mode=TwoWay", false)]
+    [InlineData("Second", "#Editor.Caption", false)]
+    [InlineData("Collision", "Caption", false)]
+    public void Warm_property_reads_still_validate_the_owner_source_and_direction(
+        string owner, string path, bool expectedSuccess)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBox x:Name="Editor" />
+              <TextBlock Text="{wx:Bind Caption}" />
+            </StackPanel>
+            """, dataType: "local:Orders", extraSource: """
+            namespace NativePrepareFixture;
+            public sealed class Orders : Model { public string Caption => "Orders"; }
+            public partial class Second : System.Windows.Controls.UserControl
+            {
+                public Second(Orders model) => DataContext = model;
+            }
+            public partial class Collision : System.Windows.Controls.UserControl
+            {
+                public Collision(Orders model) => DataContext = model;
+                private static object __WXSG_ValidateTypedPath(Orders source) => source;
+            }
+            """);
+        fixture.AssertSuccess(1);
+        var input = fixture.Input with
+        {
+            Text = fixture.Input.Text
+                .Replace("NativePrepareFixture.View", "NativePrepareFixture." + owner, StringComparison.Ordinal)
+                .Replace("x:DataType=\"local:Orders\"", "wx:Scope.DataType=\"Auto\"", StringComparison.Ordinal)
+                .Replace("Bind Caption", "Bind " + path, StringComparison.Ordinal)
+        };
+        var token = TestContext.Current.CancellationToken;
+        var serial = new WpfNativeBindingCompiler(false).Prepare(input, fixture.Compilation, fixture.Options, token);
+        var compiler = new WpfNativeBindingCompiler(true);
+        var batched = compiler.Prepare(input, fixture.Compilation, fixture.Options, token);
+        Assert.Equal(expectedSuccess, serial.Success);
+        Assert.Equal(serial.Success, batched.Success);
+        Assert.Equal(serial.PreparedXaml, batched.PreparedXaml);
+        Assert.Equal(serial.GeneratedSource, batched.GeneratedSource);
+        Assert.Equal(serial.Diagnostics.Select(Describe).ToArray(), batched.Diagnostics.Select(Describe).ToArray());
+        if (!expectedSuccess) return;
+
+        var declaration = fixture.Compilation.SyntaxTrees.Last();
+        var edited = fixture.Compilation.ReplaceSyntaxTree(declaration, CSharpSyntaxTree.ParseText(
+            declaration.GetText(token).ToString().Replace("string Caption", "string Description", StringComparison.Ordinal)));
+        var invalid = compiler.Prepare(input, edited, fixture.Options, token);
+        Assert.Contains(invalid.Diagnostics, d => d.Id == "TX0215" && d.Message.Contains("Caption", StringComparison.Ordinal));
     }
 
     private static (string Id, string Message, string File, int Line, int Column, bool Error,

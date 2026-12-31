@@ -40,6 +40,13 @@ internal static partial class Program
         var v1 = header.Replace("Version\":2", "Version\":1") + """{"file":"Views/Lån.xaml","line":2,"column":14}]}""";
         Require(XamlProfileNavigation.Read(v1, header.Length, token) is { Entry: null, Error: not null },
             "Legacy snapshots cannot verify source identity.");
+        var v3 = header.Replace("Version\":2", "Version\":3") +
+            row.Replace("\"Name\"", "\"expression\"").TrimEnd('}') +
+            ""","branchSignals":8,"skippedSignals":6,"activeBranches":false}""" + footer;
+        Require(XamlProfileNavigation.LooksLikeCapture(v3) &&
+            XamlProfileNavigation.Read(v3, v3.IndexOf("skippedSignals", StringComparison.Ordinal), token).Entry
+                is { File: "Views/Lån.xaml", Line: 2, Column: 14 },
+            "The verified source location must remain navigable from a measured branch counter.");
         foreach (var invalid in new[] { "C:/Private.xaml", "//server/View.xaml", "../View.xaml", "Views/../Lån.xaml",
             "View.xaml:secret", "file:///View.xaml", "Views/Lån.cs", @"Views\\Lån.xaml", "Views//Lån.xaml" })
             Require(XamlProfileNavigation.Read(header + row.Replace("Views/Lån.xaml", invalid) + footer, header.Length, token).Entry is null,
@@ -59,21 +66,30 @@ internal static partial class Program
         var basePath = AppContext.BaseDirectory;
         var path = Path.Combine(basePath, "Shared", "Editor.xaml");
         var secondPath = Path.Combine(basePath, "Other", "Editor.xaml");
-        Solution WithPage(Solution current, string name, string xaml, string text, bool enabled = true,
-            string logical = @"Views\Lån.xaml", bool control = false)
+        Solution WithPage(Solution current, string name, string xaml, string text, int editorMinor = 9,
+            string logical = @"Views\Lån.xaml", bool native = true)
         {
-            var config = CreateConfig(xaml, itemGroup: "WxsgNativePage")
-                .Replace("is_global = true", "is_global = true\nbuild_property._TypedXamlSupportsEditor39 = " + enabled +
-                    "\nbuild_property._TypedXamlSupportsEditor310 = " + control)
+            var config = CreateConfig(xaml, enabled: native, itemGroup: "WxsgNativePage")
+                .Replace("is_global = true", "is_global = true\nbuild_property._TypedXamlSupportsEditor39 = " + (editorMinor >= 9) +
+                    "\nbuild_property._TypedXamlSupportsEditor310 = " + (editorMinor >= 10) +
+                    "\nbuild_property._TypedXamlSupportsEditor311 = " + (editorMinor >= 11))
                 .Replace("TargetPath = Editor.xaml", "TargetPath = " + logical);
             return AddProject(current, Path.Combine(basePath, name + ".csproj"), xaml, text, config).Solution;
         }
         var open = new Dictionary<string, SourceText?>(StringComparer.OrdinalIgnoreCase);
-        XamlBindingNavigation.Target? Resolve(Solution solution, XamlProfileNavigation.Site? entry = null)
+        (XamlBindingNavigation.Target? Target, string? Error) Navigate(Solution solution, XamlProfileNavigation.Site current)
         {
-            var current = entry ?? site!;
             var pages = XamlProfileNavigation.Pages(solution, current, token).ToArray();
-            return XamlProfileNavigation.Resolve(current, pages, open, token).Target;
+            return XamlProfileNavigation.Resolve(current, pages, open, token);
+        }
+        XamlBindingNavigation.Target? Resolve(Solution solution, XamlProfileNavigation.Site? entry = null) =>
+            Navigate(solution, entry ?? site!).Target;
+        void RequireMissingPage(Solution solution, XamlProfileNavigation.Site current, string minimum)
+        {
+            var (target, error) = Navigate(solution, current);
+            Require(target is null && error != null && error.Contains("matching XAML file") &&
+                error.Contains("loaded project") && error.Contains($"Typed XAML {minimum} or later"),
+                $"Missing pages must explain project ownership and the minimum supported version ({minimum}).");
         }
         var crlf = markup.Replace("\n", "\r\n");
         var selected = WithPage(workspace.CurrentSolution, "Loans", path, crlf);
@@ -90,9 +106,10 @@ internal static partial class Program
             "3c15aaa0502a3057177c71640052ecff7d15ea49fe3726b05c57d9a2f328fcf5", site.SiteId);
         Require(Resolve(WithPage(workspace.CurrentSolution, "Unicode", path, unicode), measured) is { } exact &&
             exact.Text.ToString(exact.Span) == "Text", "The editor must use XML line numbering for profiler coordinates.");
-        Require(Resolve(WithPage(workspace.CurrentSolution, "Legacy", path, crlf, enabled: false)) is null &&
-            Resolve(WithPage(workspace.CurrentSolution, "WrongFolder", path, crlf, logical: "Other/Lån.xaml")) is null,
-            "Older projects and unrelated files with the same leaf name must not be candidates.");
+        var unrelated = WithPage(workspace.CurrentSolution, "WrongFolder", path, crlf, editorMinor: 11, logical: "Other/Lån.xaml");
+        unrelated = WithPage(unrelated, "Disabled", secondPath, crlf, editorMinor: 11, native: false);
+        RequireMissingPage(WithPage(workspace.CurrentSolution, "Legacy", path, crlf, editorMinor: 8), site!, "3.9");
+        RequireMissingPage(unrelated, site!, "3.9");
         Require(Resolve(WithPage(selected, "Duplicate", secondPath, markup)) is null &&
             Resolve(WithPage(selected, "Outdated", secondPath, stale))?.Path == path &&
             Resolve(WithPage(selected, "Inconsistent", path, stale)) is null,
@@ -135,11 +152,15 @@ internal static partial class Program
             XamlProfileNavigation.Read(explanation, reasonAt, token).Entry is null,
             "A control cause has a description, never a source destination.");
         open.Clear();
-        var supported = WithPage(workspace.CurrentSolution, "Editor310", path, crlf, control: true);
-        Require(Resolve(selected, measuredControl) is null &&
-            Resolve(supported, measuredControl) is { } sourceHit && sourceHit.Text.ToString(sourceHit.Span) == "Text" &&
-            Resolve(WithPage(supported, "Duplicate310", secondPath, markup, control: true), measuredControl) is null,
-            "Control captures require one current source file in a 3.10 project.");
+        RequireMissingPage(selected, measuredControl!, "3.10");
+        RequireMissingPage(unrelated, measuredControl!, "3.10");
+        var supported = WithPage(workspace.CurrentSolution, "Editor310", path, crlf, editorMinor: 10);
+        Require(Resolve(supported, measuredControl) is { } sourceHit && sourceHit.Text.ToString(sourceHit.Span) == "Text" &&
+            Resolve(WithPage(supported, "Duplicate310", secondPath, markup, editorMinor: 10), measuredControl) is null,
+            "Control captures require one matching source file in a supported project.");
+        var newer = WithPage(unrelated, "Editor311", path, crlf, editorMinor: 11);
+        Require(Resolve(newer)?.Path == path && Resolve(newer, measuredControl)?.Path == path,
+            "A newer project can own both kinds of measurement alongside unrelated projects.");
         open[path] = SourceText.From(stale);
         Require(Resolve(supported, measuredControl) is null, "A stale open view blocks control navigation.");
         open.Clear();

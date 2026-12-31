@@ -72,6 +72,17 @@ public static class DataGrid
     /// <summary>Stores the layout key for the editor.</summary>
     public static void SetRememberLayout(WpfDataGrid grid, string? value) => grid.SetValue(RememberLayoutProperty, value);
 
+    /// <summary>Identifies the option for combining rapid wheel input.</summary>
+    public static readonly DependencyProperty CoalesceWheelProperty =
+        DependencyProperty.RegisterAttached("CoalesceWheel", typeof(bool), typeof(DataGrid));
+
+    /// <summary>Gets the wheel option for the editor.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static bool GetCoalesceWheel(WpfDataGrid grid) => (bool)grid.GetValue(CoalesceWheelProperty);
+
+    /// <summary>Stores the wheel option for the editor.</summary>
+    public static void SetCoalesceWheel(WpfDataGrid grid, bool value) => grid.SetValue(CoalesceWheelProperty, value);
+
     /// <summary>Identifies the command receiving the double-clicked row.</summary>
     public static readonly DependencyProperty RowDoubleClickProperty =
         DependencyProperty.RegisterAttached("RowDoubleClick", typeof(System.Windows.Input.ICommand), typeof(DataGrid));

@@ -20,11 +20,24 @@ internal static class NativeCSharpSourceParser
         CSharpParseOptions options, CancellationToken cancellationToken) =>
         ParseCore(paths, path => new Input(read(path), null), options, cancellationToken);
 
+    internal static AnalyzerConfigSet ParseConfigs(ImmutableArray<(string Path, string Text)> verified, WorkerCache? worker)
+    {
+        if (worker?.PreviousConfigs is { } previous && verified.SequenceEqual(previous.Inputs))
+            return previous.Set;
+
+        var set = AnalyzerConfigSet.Create(verified.Select(item => AnalyzerConfig.Parse(item.Text, item.Path)).ToImmutableArray());
+        if (worker is not null)
+            worker.PreviousConfigs = verified.Length <= 256 && verified.Sum(item => (long)item.Text.Length) <= 1024 * 1024
+                ? (verified, set) : null;
+        return set;
+    }
+
     // Keep only immutable inputs from the last request. No generated trees,
     // generators, semantic models or compilations survive here.
     internal sealed class WorkerCache
     {
         internal NativeReferenceCache References { get; } = new();
+        internal (ImmutableArray<(string Path, string Text)> Inputs, AnalyzerConfigSet Set)? PreviousConfigs { get; set; }
 
         private const int MaxFiles = 4096;
         private const int MaxCharacters = 4 * 1024 * 1024;

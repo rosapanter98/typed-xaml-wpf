@@ -373,7 +373,7 @@ internal static class Program
         var configurationRead = false;
         try
         {
-            optionsProvider = new ProjectAnalyzerConfigOptionsProvider(manifest);
+            optionsProvider = new ProjectAnalyzerConfigOptionsProvider(manifest, worker);
             if (Report(optionsProvider.Diagnostics, manifestPath)) return false;
             // Parallelize snapshot verification on large projects. Fold in manifest
             // order so generator input order and the first read error stay deterministic.
@@ -612,6 +612,11 @@ internal static class Program
             bool.TryParse(ejectionText, out var ejectionEnabled) && ejectionEnabled;
         var resources = referencedResources.ToImmutable();
         var supportOwner = preferStockBindings ? null : GetSharedBindingSupportOwner(compilation);
+        Dictionary<string, bool>? pageBranches = null;
+        if (manifest.DirectBindings && !manifest.HotReload)
+            foreach (var page in manifest.Pages)
+                if (page.Get("TypedXamlActiveBranches") is { Length: > 0 } setting)
+                    (pageBranches ??= new(StringComparer.OrdinalIgnoreCase))[page.Path] = ParseBoolean(setting, "TypedXamlActiveBranches");
         var compiler = new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, preferStockBindings,
             supportOwner, manifest.ResourceConstantFingerprints, manifest.ImplicitProperties,
             implicitExtensions: manifest.ImplicitExtensions)
@@ -619,6 +624,7 @@ internal static class Program
             // A peer can introduce a compact model without changing any XML namespace.
             // Validate the authored page parsed against the final compilation.
             CaptureValidationDocument = validateBindings,
+            PageBranchSettings = pageBranches,
             DirectBindings = manifest.DirectBindings,
             DirectTwoWayBindings = manifest.DirectTwoWayBindings,
             DirectBindingsReport = manifest.DirectBindingsReport

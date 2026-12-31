@@ -3,7 +3,13 @@
 Use a short Debug capture to find which XAML bindings refresh most often,
 spend time evaluating or recover from errors. The counters belong to a source
 location. Scrolling through a thousand rows still gives one entry for a
-column.
+column. Choose the [CLI](nuget/Tool.md) command that matches your input.
+
+| What you have | Command |
+| --- | --- |
+| Binding counters from `BindingProfiler.Save` or `verify --capture` | `dotnet typed-xaml profile bindings.json` |
+| One control property from `BindingProfiler.SaveExplanation` | `dotnet typed-xaml explain save.json` |
+| A static scenario method in a trusted WPF executable | `dotnet typed-xaml verify Loans.csproj --scenario Loans.Checks.Rename` |
 
 ## Capture one interaction
 
@@ -41,7 +47,7 @@ synchronously and replaces that file. It leaves the counters running. Use
 `Reset` to start another measurement. Each assembly has its own internal
 profiler and its own totals.
 
-From the directory containing the capture, use the [CLI](nuget/Tool.md).
+Run the following from the directory containing the capture.
 
 ~~~powershell
 dotnet typed-xaml profile bindings.json
@@ -57,10 +63,10 @@ can produce both a failure and a write when the binder applies a fallback.
 
 ## Explain a control
 
-In 3.10, use the same Debug profiler to inspect one live control on its UI
+Use the same Debug profiler to inspect one live control on its UI
 thread. For example, select a loan, clear its borrower and inspect Save.
 
-In Visual Studio 2026 with both 3.10 packages (compiler and extension),
+In Visual Studio 2026 with matching compiler and extension versions,
 enable the Debug profiler above and rebuild. Put the caret on
 `x:Name="Save"` in the page and press **Ctrl+.**. Choose **Copy Watch
 expression for 'Save.IsEnabled'**. Pause on the UI thread in the view's
@@ -98,7 +104,7 @@ conditional and the binding's last transfer. A WPF attachment does not
 tell you whether a converter produced the intended value.
 
 For a disabled button, check the ancestor and command observations first.
-The 3.10 Controls form can distinguish a missing edit, validation in
+The Controls form can distinguish a missing edit, validation in
 progress, a pending save and a rejection observed during the last submit
 check. For a generated `{Call}` command, the report can show an in-flight
 call or whether the last `When` check passed, returned false or failed to
@@ -114,7 +120,7 @@ counters across instances and `explain` for a single control.
 
 ## Verify a WPF interaction
 
-Use the 3.10 CLI with a trusted SDK-style .NET 8 or later C# WPF executable
+Use the CLI with a trusted SDK-style .NET 8 or later C# WPF executable
 and the matching package. Add a static method to the app. For example,
 if `LoanView` has a named `TextBlock` called `Title` and its observable
 model has a `Name` property, check both the initial and updated display.
@@ -167,6 +173,16 @@ database and run only projects you trust.
   `--scratch` with an existing directory outside the project for the
   temporary builds.
 
+Use standard build output paths for the app and every referenced project.
+`verify` checks the paths before building. It rejects explicit build-property
+overrides on `ProjectReference`, such as `AdditionalProperties`, that can
+change a child project's output paths. A Windows app can reference a
+platform-neutral library targeting its own framework.
+
+If the project uses NuGet lock files, run `dotnet restore` first to
+create or update them. Verification uses locked restore and leaves source
+lock files alone.
+
 A passing run requires every assertion to pass, all observations to
 match and at least one direct site to execute. Compare `exercisedSites`
 with `directSites` to see how much ran. WPF site counts describe compiler
@@ -176,6 +192,78 @@ side effects are outside the comparison.
 See the [working Checkout scenario](../samples/EquipmentCheckout/Verification/LoanBindingScenario.cs)
 for editing a real form, inspecting the Save command and checking the
 persisted loan in SQLite.
+
+### Run a suite and keep profiles
+
+With the 3.11 CLI and package, repeat `--scenario` for methods in the same
+application and framework. For example, suppose the app defines both a rename
+check and a save check. Run this from the directory above the project.
+
+~~~powershell
+dotnet typed-xaml verify Loans/Loans.csproj --scenario Loans.Checks.Rename --scenario Loans.Checks.Save --capture ./profiles
+dotnet typed-xaml profile ./profiles/002-direct.json --sort failures
+~~~
+
+The CLI builds the two configurations once. Each method runs in a fresh
+process per configuration, with its own dispatcher, working directory and
+temporary directory. The build output directory is shared across scenarios
+in the same mode. Use separate disposable data per run. The CLI checks each
+scenario independently and returns a failure if any scenario fails.
+
+`--capture` requires a new directory outside the application project and
+its referenced projects. The two files for the first scenario are
+`001-baseline.json` and `001-direct.json`.
+The CLI validates the profiles before exporting them. A failed assertion
+can still produce a useful profile. A scenario that crashes or fails to
+return a valid result may have no profile.
+
+The capture report lists direct sites by XAML location. A **measured** site
+ran at least once. An **untouched** site was registered but never evaluated
+during this scenario. Check failures even on a passing test. A getter can
+throw and recover before the final assertion. WPF registrations alone give
+no evidence of runtime reads.
+
+To assert why a command stopped, use the Debug inspector's observed cause
+code. In a view with a generated `{Call}` command, this check verifies a
+rejected `When` guard without invoking the command or running the guard again.
+
+~~~csharp
+check.True("Save disabled", !view.Save.IsEnabled);
+check.Cause("Save guard rejected", view.Save, System.Windows.UIElement.IsEnabledProperty, "method-rejected");
+~~~
+
+Use `explain` to find the codes associated with a control. Causes can
+describe conditions observed alongside the disabled state. For example,
+a validation error does not guarantee that a command rejected the save.
+
+For scripts, `--json` keeps the original version 1 report for one scenario
+without capture. Repeating `--scenario` or adding `--capture` selects version
+2 with a top-level `passed` flag and an ordered `scenarios` array. Each entry
+contains its scenario name, results for both modes and failures. With
+capture, `captures` identifies each exported file and `sites` lists direct
+locations and counters. No observed values or comparison fingerprints are
+included.
+
+### Find inactive expression and trigger inputs
+
+~~~powershell
+dotnet typed-xaml profile ./profiles/002-direct.json --sort skipped
+~~~
+
+For direct expressions and compiled triggers, `branchSignals` counts
+signals where the profiler could determine which inputs were active.
+Trigger counters include only UI-thread changes outside a reentrant refresh.
+A shared input can count once for each affected trigger.
+If `activeBranches` is false, a report of
+six potential skips out of nine means six signals affected only inactive
+inputs. The CLI suggests trying [active branch tracking](Upgrade3.md#skip-updates-from-inactive-branches)
+on that view. Enable it only when your model raises the relevant
+notifications, then repeat the same scenario.
+
+When tracking is enabled, `skippedSignals` counts actual skips. Comparisons
+show both modes separately and omit a numerical skip delta across a mode
+change. Skips describe notification routing. Measure the Release build
+separately to check the effect on time and allocations.
 
 ## Read the counters
 
@@ -234,8 +322,11 @@ displayed entries while totals cover all recorded sites.
 An unchanged binding can move within its file. The CLI matches unique
 source identities and only pairs repeated markup at the same position in
 an unchanged document. It reports changed, ambiguous or unverified sites
-separately. A WPF fallback has no measured cost to subtract. Check
-`summary.measuredPairs` and `partial` before using a JSON comparison.
+separately. A WPF fallback has no measured cost to subtract.
+Check `partial` for incomplete comparisons. `summary.comparablePairs` counts
+pairs with direct counters, including a zero when one side never ran. In
+version 3, `summary.measuredPairs` counts the pairs that ran on both sides.
+Version 2 retains its original count of all comparable pairs.
 
 ## Understand the capture file
 
@@ -247,9 +338,11 @@ reveal project details, so review a file before sharing it.
 
 Version 2 adds a source fingerprint (`documentHash`), a location identity
 (`siteId`), trigger transitions and a dispatcher summary. Hashes use UTF-8
-text with line endings normalized to LF. The CLI still reads version 1
-captures, which lack the source identities required for comparisons.
-Both versions store `elapsedTicks` and the matching `timestampFrequency`.
+text with line endings normalized to LF. Version 3 adds branch counters
+only to sites where signals were observed. Captures without branch counters
+remain version 2. The CLI still reads version 1 captures, which lack the
+source identities required for comparisons. All versions store `elapsedTicks`
+and the matching `timestampFrequency`.
 The first 4,096 sites per assembly are retained. `truncated: true` means the
 totals cover only those sites. Counters retain no view or row references
 and do not add getter calls. A snapshot is consistent per site. In-flight
@@ -262,8 +355,9 @@ feature adds no runtime DLL.
 
 ## Jump to XAML in Visual Studio
 
-With the 3.9 extension in Visual Studio 2026, open the solution and the raw
-version 2 `.json` file saved by `BindingProfiler.Save`. Put the caret anywhere
+With the 3.11 extension in Visual Studio 2026, open the solution and a raw
+version 2 or 3 `.json` file from `BindingProfiler.Save` or `verify --capture`.
+Put the caret anywhere
 inside a `bindings` entry, such as on its `elapsedTicks` value, and press
 **F12** (Go to Definition). Visual Studio selects the measured XAML location.
 

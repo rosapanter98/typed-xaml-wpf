@@ -17,7 +17,7 @@ using System.Windows.Threading;
 
 namespace TypedXaml.Wpf.Diagnostics
 {
-    internal sealed class BindingCheck
+    internal sealed partial class BindingCheck
     {
         private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
         private readonly HashSet<string> labels = new(StringComparer.Ordinal);
@@ -89,13 +89,14 @@ namespace TypedXaml.Wpf.Diagnostics
     {
         // A project without any typed pages has no generated profiler. A zero
         // count lets the CLI distinguish that case from an exercised comparison.
-        static partial void CountScenarioSites(ref int direct, ref int exercised, ref int wpf, ref bool truncated);
+        static partial void CountScenarioSites(ref int direct, ref int exercised, ref int wpf, ref bool truncated, Stream? capture);
 
-        internal static void WriteScenarioResult(Stream output, string scenario, string nonce, BindingCheck check, string? error)
+        internal static void WriteScenarioResult(Stream output, string scenario, string nonce, BindingCheck check, string? error,
+            Stream? capture)
         {
             int directSites = 0, exercisedSites = 0, wpfSites = 0;
             bool truncated = false;
-            CountScenarioSites(ref directSites, ref exercisedSites, ref wpfSites, ref truncated);
+            CountScenarioSites(ref directSites, ref exercisedSites, ref wpfSites, ref truncated, capture);
             using var writer = new Utf8JsonWriter(output);
             writer.WriteStartObject();
             writer.WriteNumber("schemaVersion", 1);
@@ -126,7 +127,8 @@ namespace TypedXaml.Wpf.Diagnostics
         [STAThread]
         private static int Main(string[] args)
         {
-            if (args.Length != 3 || !Path.IsPathFullyQualified(args[1]) || !Guid.TryParseExact(args[2], "N", out _))
+            if ((args.Length != 3 && args.Length != 4) || !Path.IsPathFullyQualified(args[1]) ||
+                !Guid.TryParseExact(args[2], "N", out _) || (args.Length == 4 && !Path.IsPathFullyQualified(args[3])))
                 return 2;
             var scenario = args[0];
             var check = new BindingCheck(args[2]);
@@ -152,7 +154,8 @@ namespace TypedXaml.Wpf.Diagnostics
             try
             {
                 using var output = new FileStream(args[1], FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                BindingProfiler.WriteScenarioResult(output, scenario, args[2], check, error);
+                using var capture = args.Length == 4 ? new FileStream(args[3], FileMode.CreateNew, FileAccess.Write, FileShare.None) : null;
+                BindingProfiler.WriteScenarioResult(output, scenario, args[2], check, error, capture);
             }
             catch (Exception) { return 2; }
             return error is null ? 0 : 1;

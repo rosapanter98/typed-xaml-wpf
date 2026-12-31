@@ -97,6 +97,9 @@ internal sealed class XamlNavigationAction : ISuggestedAction
         var snapshot = selection.Snapshot;
         for (var i = selection.Start.Position - 1; i >= 0 && snapshot[i] != '<'; i--)
             if (snapshot[i] is '{' or '&' ||
+                // A literal suggestion or lookup path may come before its item source.
+                snapshot[i] == 'D' && IsAttribute(i, "DisplayMemberPath") ||
+                snapshot[i] == 'S' && IsAttribute(i, "SelectedValuePath") ||
                 snapshot[i] == ':' && i + 14 <= snapshot.Length && snapshot.GetText(i, 14) == ":TypeArguments" ||
                 snapshot[i] is 'W' or 'B' && i + 4 <= snapshot.Length && snapshot.GetText(i, 4) is "When" or "Bind")
                 return true;
@@ -104,6 +107,13 @@ internal sealed class XamlNavigationAction : ISuggestedAction
             if (snapshot[i] == ':' && i + 14 <= snapshot.Length && snapshot.GetText(i, 14) == ":TypeArguments")
                 return true;
         return false;
+
+        bool IsAttribute(int start, string name)
+        {
+            var end = start + name.Length;
+            return start > 0 && char.IsWhiteSpace(snapshot[start - 1]) && end < selection.Start.Position &&
+                (snapshot[end] == '=' || char.IsWhiteSpace(snapshot[end])) && snapshot.GetText(start, name.Length) == name;
+        }
     }
 
     public string DisplayText { get; }

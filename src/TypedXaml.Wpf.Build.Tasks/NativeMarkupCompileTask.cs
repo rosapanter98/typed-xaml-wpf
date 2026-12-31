@@ -13,6 +13,10 @@ public class NativeMarkupCompileTask : IGeneratedTask
     private readonly IReadOnlyDictionary<string, PropertyInfo> properties;
     private readonly NativeBuildEngineProxyFactory proxyFactory;
     private IBuildEngine? buildEngine;
+#if NET8_0_OR_GREATER
+    private readonly Dictionary<string, object> inputs = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyDictionary<string, object>? outputs;
+#endif
 
     internal NativeMarkupCompileTask(ITask stockTask, IReadOnlyDictionary<string, PropertyInfo> properties,
         NativeBuildEngineProxyFactory proxyFactory)
@@ -38,7 +42,14 @@ public class NativeMarkupCompileTask : IGeneratedTask
         set => stockTask.HostObject = value;
     }
 
-    public bool Execute() => stockTask.Execute();
+    public bool Execute()
+    {
+#if NET8_0_OR_GREATER
+        if (stockTask is not ICancelableTask && HostObject == null && buildEngine is IBuildEngine6 engine)
+            return NativeMarkupReuse.Execute(engine, stockTask, properties, inputs, out outputs);
+#endif
+        return stockTask.Execute();
+    }
 
     public void SetPropertyValue(TaskPropertyInfo property, object value)
     {
@@ -53,6 +64,9 @@ public class NativeMarkupCompileTask : IGeneratedTask
             return;
         }
         Invoke(() => { properties[property.Name].SetValue(stockTask, value, null); return (object?)null; });
+#if NET8_0_OR_GREATER
+        inputs[property.Name] = value;
+#endif
     }
 
     public object GetPropertyValue(TaskPropertyInfo property)
@@ -61,6 +75,9 @@ public class NativeMarkupCompileTask : IGeneratedTask
             return BuildEngine;
         if (property.Name.Equals(nameof(HostObject), StringComparison.OrdinalIgnoreCase))
             return HostObject;
+#if NET8_0_OR_GREATER
+        if (outputs != null && outputs.TryGetValue(property.Name, out var result)) return result;
+#endif
         return Invoke(() => properties[property.Name].GetValue(stockTask, null))!;
     }
 

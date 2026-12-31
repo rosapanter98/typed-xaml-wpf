@@ -69,6 +69,7 @@ internal static class WpfExpressionBinding
         internal bool ProfileBranches { get; init; }
         internal string? ProfilePredicate { get; set; }
         internal WpfDirectExpressionBranches? Branches { get; set; }
+        internal WpfDirectExpressionBranches? MeasuredBranches { get; set; }
         internal WpfDirectExpressionBranches? PreservedBranches { get; set; }
         internal string? ExpressionCode { get; set; }
         internal ITypeSymbol? ResultType { get; set; }
@@ -473,8 +474,16 @@ internal static class WpfExpressionBinding
             var notifies = inpcSymbol is not null && (
                 SymbolEqualityComparer.Default.Equals(context.DataType, inpcSymbol) ||
                 context.DataType.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, inpcSymbol)));
+            var trackBranches = directCapture.ActiveBranches || directCapture.ProfileBranches;
             foreach (var node in resultSyntax.DescendantNodesAndSelf())
             {
+                // A Boolean temporary or tracking call loses C#'s non-null proof
+                // for casts in an arm or around the whole decision (CS8629, CS8605).
+                // Keep those expressions direct and observe all of their inputs.
+                if (trackBranches && node is CastExpressionSyntax cast &&
+                    semanticModel.GetTypeInfo(cast.Expression).Type is { IsReferenceType: true } or
+                        INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T })
+                    trackBranches = false;
                 if (node is MemberAccessExpressionSyntax ma &&
                     semanticModel.GetSymbolInfo(ma).Symbol is IPropertySymbol { Name: "Value", ContainingType.OriginalDefinition.SpecialType: SpecialType.System_Nullable_T })
                     return directCapture.UseWpf("WPF handles a missing nullable value when the expression reads Nullable<T>.Value.");
@@ -508,25 +517,27 @@ internal static class WpfExpressionBinding
                 SupportsZeroBoxingInterpolatedStringCreate(context.Compilation),
                 parseOptions);
             var directExpression = (ExpressionSyntax)interpolationRewriter.Visit(coreExpression)!;
-            if (directCapture.ActiveBranches || directCapture.ProfileBranches)
+            if (trackBranches)
             {
                 var original = directExpression;
-                var branches = directCapture.ActiveBranches
-                    ? WpfDirectExpressionBranches.ExtractNested(coreExpression, semanticModel, ref directExpression, directCapture.ProfileBranches)
-                    : null;
+                var branches = WpfDirectExpressionBranches.ExtractNested(coreExpression, semanticModel, ref directExpression,
+                    directCapture.ProfileBranches);
                 branches ??= WpfDirectExpressionBranches.Extract(coreExpression, semanticModel, ref directExpression,
                     directCapture.ProfileBranches);
                 if (branches is not null)
                 {
                     // Observing a predicate must never change which notifications
                     // are delivered. Only the separate active-branches opt-in filters.
-                    if (directCapture.ActiveBranches && branches.HasRoutes)
+                    if (branches.HasRoutes)
                     {
                         if (WpfNotificationAnalysis.NeedsAllInputs(context, observedPaths, branches))
-                            directCapture.PreservedBranches = branches;
-                        else directCapture.Branches = branches;
+                        {
+                            if (directCapture.ActiveBranches) directCapture.PreservedBranches = branches;
+                        }
+                        else if (directCapture.ActiveBranches) directCapture.Branches = branches;
+                        else directCapture.MeasuredBranches = branches;
                     }
-                    if (directCapture.Branches is null)
+                    if (directCapture.Branches is null && directCapture.MeasuredBranches is null)
                     {
                         // Keep the profiler decision without emitting nested
                         // state when pruning would lose a notification.

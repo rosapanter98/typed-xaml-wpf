@@ -187,11 +187,12 @@ public sealed partial class FileDropZone : Control
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static string BuildDialogFilter(string? accept)
+    private string BuildDialogFilter(string? accept)
     {
         var extensions = AcceptedExtensions(accept);
-        if (extensions.Length == 0 || extensions.Any(e => e.Contains('|'))) return "All files (*.*)|*.*";
+        var all = ControlText.FileFilter(this, "AllFiles", "All files", "*.*");
+        if (extensions.Length == 0 || extensions.Any(e => e.Contains('|'))) return all;
         var joined = string.Join(";", extensions.Select(e => "*" + e));
-        return $"Accepted files ({joined})|{joined}|All files (*.*)|*.*";
+        return ControlText.FileFilter(this, "AcceptedFiles", "Accepted files", joined) + "|" + all;
     }
 }

@@ -1,53 +1,43 @@
 # Typed XAML for WPF syntax index
 
-Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
-
-The [3.10 upgrade guide](Upgrade3.md#whats-new-in-310) covers new binding checks. It also explains [grid defaults](Upgrade3.md#check-an-existing-grid), [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
-
-## Compact syntax
-
-Compact syntax is enabled by default starting with 2.0. The explicit
-forms below still work.
-
-| Task | Guide |
-| --- | --- |
-| Upgrade an existing app | [Check 3.10 features, defaults and rollback](Upgrade3.md) · [Preview a whole view](Migration.md#type-this-view-in-visual-studio-37) · [Visual Studio settings](EditorCompatibility.md) |
-| Work with many rows | [Filter from column headers](GridEditing.md#filter-from-the-column-headers) · [Validate a paste](GridPaste.md) |
-| Reuse a generic control | [Specify or infer the child type and check the item template](WpfCompatibility.md#generic-controls) |
-| Load large or changing data | [Page a read-only grid](LargeData.md#page-a-read-only-grid) · [Update a dashboard](LargeData.md#show-the-latest-reading) |
-| Check a live interaction | [Explain a disabled button](BindingProfiler.md#explain-a-control) · [Run the same scenario in both binding modes](BindingProfiler.md#verify-a-wpf-interaction) |
-| Investigate a view | [Compare against a CI baseline](Migration.md#fail-ci-only-for-new-broken-bindings-38) · [Profile runtime updates](BindingProfiler.md) · [Try expression Hot Reload](ExpressionHotReload.md) |
-| Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
-| Browse records (2.5) | [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) · [Defer thumbnails](SimpleXaml.md#defer-thumbnail-bindings) · [Checkout example](../samples/EquipmentCheckout/Views/LoanBrowser.xaml) |
-| Protect a draft or edit a grid cell | [Form, Section, FormActions, ValidationSummary, ConfirmButton, Lookup and Editor](Forms.md) |
-| Build a responsive form (2.3) | [Adaptive columns (`MinColumnWidth`, `StackBelow`), inline `Label`/`Required`/`ShowValidation`, `LiveEditing`, `ValidationSummary`, `FocusFirstError`, and button `Shortcut`/`ShowShortcut`](ResponsiveForms.md) |
-| Query collections & details (2.5) | [Search, filter, sort, group & column `Format`](Collections25.md) · [`DetailOf` selection & inline `<When>` setters](Details25.md) |
-| Optional controls package (2.5–2.10) | [`TypedXaml.Wpf.Controls` overview](Controls.md) (`WindowAppearance` Mica/Acrylic + dark title bar, `Theme.ApplyToStockControls`, `FileDropZone`, `HotkeyBox`, `TransitionContentControl`, `PinCodeBox`, `EmptyState`, `SplitContainer`, `Clip.Radius`, `Skeleton`, `Drawer`, `TagInput`, `ProgressRing`, `FilePathBox`, `CopyButton`, `SegmentedControl`, `Badge`, `Pagination`, `StepBar`, `Avatar`, `Rating`, `DataGridBehaviors.ColumnChooser`) · [Draft `Form`, `ValidationSummary` & grid cell editors](Forms.md) · [`Field` & `PropertyGrid`](InputControls.md) · [`DateTimePicker`, `TimeSpanBox`, `MaskedTextBox`](Specialized.md) · [`InfoBar`, `StatusBadge`, dialogs & notifications](Feedback.md) · [Grid `Loading`/`Error`/`RetryCommand`](AsyncState.md) · [`ResponsiveWrapPanel` & `HideBelow`](Layout.md) |
-| Debug Hot Reload & CLI health (2.9) | [`<TypedXamlHotReload>true</TypedXamlHotReload>` Debug-only `{tx:Bind}`/`{tx:Visible}`/`{tx:Call}` shims](NativeDevelopment.md#editor-and-hot-reload-coverage) · [`dotnet typed-xaml doctor` & `analyze --broken-only --fail-on-broken --json`](Migration.md) |
-| Work with data | [Edit compact columns](SimpleXaml.md#edit-compact-columns) · [Synchronize selection](Upgrade2.md#try-a-compact-view) · [Write back using a method](ControlFlow.md#two-way-function-bindings) |
-| Build a reusable control | [Generate WPF properties](Components.md) · [Wire templates and events](Components.md#wire-a-template-and-raise-a-routed-event) · [Register a view by model type](Components.md#register-a-view-by-model-type) |
-| Defer, switch, match, or repeat content | [tx:Load, tx:If / tx:Else, tx:Switch, tx:Match / tx:When, tx:Await, and tx:For / tx:Empty](ControlFlow.md) |
-| Audit performance & theme parity (3.6) | [`dotnet typed-xaml analyze --perf [--json]`](Migration.md#analyze-performance-and-allocations) · [`tx:ThemeGroup` (`TX0242`)](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup) · [`tx:LocSource` / `{tx:Loc}` (`TX0243`)](SimpleXaml.md#localize-strings-with-txlocsource-and-txloc) |
+[Build a first view](Quickstart.md) · [Change an existing view](Migration.md) · [Upgrade to 3.11](Upgrade3.md) · [Look up a TX error](Diagnostics.md)
 
 ## Start a view
 
-1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf`.
-2. Keep the normal WPF and `x:` declarations. Add `xmlns:tx="urn:typed-xaml"`,
-   `xmlns:vm="clr-namespace:CheckoutDemo"` and `tx:Scope.DataType="vm:CheckoutViewModel"`
-   to the root. Substitute your actual namespace and type.
-3. Supply the runtime `DataContext` as usual. Raise `PropertyChanged` for values
-   that change. MVVM Toolkit is optional.
-4. Use `dotnet build` on the WPF project. For [TX0215](Diagnostics.md#tx0215),
-   check the binding path against the type in that scope, especially inside a template.
+1. Run `dotnet add package TypedXaml.Wpf` in the C# WPF project.
+2. Declare `xmlns:tx="urn:typed-xaml"` and put the model type on the view.
+   With `xmlns:vm="clr-namespace:MyApp"`, use `tx:Scope.DataType="vm:OrderViewModel"`.
+   In 3.11 you can use [`tx:Scope.DataType="Auto"`](DataType.md#infer-the-root-type-from-a-constructor)
+   if the constructor assigns the model.
+3. Supply the runtime `DataContext` as usual. Raise `PropertyChanged` for
+   changing values. Run `dotnet build`. For [TX0215](Diagnostics.md#tx0215),
+   check the path against the type in that scope, especially inside a template.
+
+## Compact syntax
+
+| Inside a typed view | Compact | Explicit |
+| --- | --- | --- |
+| Read a property | `{Bind Name}` | `{tx:Bind Name}` |
+| Run a method | `{Call Save()}` | `{tx:Call Save()}` |
+| Space children in a StackPanel | `Spacing="8"` | `tx:StackPanel.Spacing="8"` |
+| Define grid rows | `Rows="Auto,*"` | `tx:Grid.Rows="Auto,*"` |
+
+Compact syntax is on by default. Use the explicit form if a name collides
+with your own markup. See [project settings](EditorCompatibility.md) and
+[the complete XAML reference](SimpleXaml.md).
 
 ## WPF how-to guides
 
-- [Strongly typed bindings in WPF](StronglyTypedBindings.md)
-- [Using x:DataType in WPF](DataType.md)
-- [Compiled vs. ordinary bindings](CompiledBindings.md)
-- [Inline expressions and converters](InlineConverters.md)
-- [Simpler WPF layouts](SimplerXaml.md)
-- [Avalonia-style features in WPF](AvaloniaStyle.md)
+| Task | Start here |
+| --- | --- |
+| Choose a binding | [Declare the type](DataType.md) · [Catch a typo](StronglyTypedBindings.md) · [Mix typed and ordinary bindings](CompiledBindings.md) |
+| Replace a converter or switch content | [Inline expressions](InlineConverters.md) · [Conditional and async content](ControlFlow.md) |
+| Arrange controls | [Compact layouts](SimplerXaml.md) · [Responsive forms](ResponsiveForms.md) · [Spacing and placeholders](AvaloniaStyle.md) |
+| Display records | [Collections](Collections25.md) · [Master and detail](Details25.md) · [Large lists and live readings](LargeData.md) |
+| Edit and save | [Typed suggestions](InputControls.md#typed-suggestions) · [Drafts and validation](Forms.md) · [Retry after a save](Forms.md#retry-a-read-after-a-committed-write) |
+| Work with grids | [Edit and filter](GridEditing.md) · [Paste and fill down](GridPaste.md) |
+| Build a control | [Generate WPF properties](Components.md) · [Use generic controls](WpfCompatibility.md#generic-controls) |
+| Investigate a view | [Profile a binding](BindingProfiler.md) · [Check Hot Reload eligibility](ExpressionHotReload.md) · [Compare build times](BindingComparison.md#performance-measurements) |
 
 ## Bind and display values
 
@@ -56,7 +46,7 @@ forms below still work.
 | [Check a property](SimpleXaml.md#check-the-same-binding-at-build-time) | `Text="{tx:Bind EditorTitle}"` |
 | [Read an indexer](SimpleXaml.md#bind-to-an-indexed-item) | `Text="{tx:Bind Rows[0].Query}"` |
 | [Handle nulls and missing paths](SimpleXaml.md#handle-missing-and-null-values) | `Text="{tx:Bind Order.Customer.Name, TargetNullValue=Unnamed, FallbackValue=Unavailable}"` |
-| [Read a named control](SimpleXaml.md#bind-to-a-named-element-or-ancestor) | `Text="{tx:Bind Text, ElementName=Editor}"` |
+| [Read a named control](SimpleXaml.md#bind-to-a-named-element-or-ancestor) | `Text="{Bind #Editor.Text}"` in 3.11 or `Text="{tx:Bind Text, ElementName=Editor}"` |
 | [Read an ancestor](SimpleXaml.md#bind-to-a-named-element-or-ancestor) | `Text="{tx:Bind Tag, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type StackPanel}}}"` |
 | [Show or hide](SimpleXaml.md#bind-a-boolean-without-a-converter) | `Visibility="{tx:Visible IsBusy}"` or `IsEnabled="{tx:Not IsBusy}"` |
 | [Match a property pattern](SimpleXaml.md#match-properties-in-an-expression) | `Visibility="{tx:Visible 'Item is { Schedule.DaysLate: > 7 }'}"` |
@@ -96,27 +86,37 @@ forms below still work.
 | --- | --- |
 | [Declare a Grid](SimpleXaml.md#shorten-grid-layout) | `tx:Grid.Rows="Auto,*" tx:Grid.Columns="Auto,*" tx:Grid.ColumnSpacing="12"` |
 | [Span two columns](SimpleXaml.md#shorten-grid-layout) | `tx:Grid.Cell="1,0,1,2"` on a direct child |
-| [Build a responsive form](SimpleXaml.md#build-a-responsive-form) (2.3) | `MinColumnWidth`, `StackBelow`, `Spacing`, `LabelPosition`, `Required`, `LiveEditing`, `ShowValidation`, `ValidationSummary`, `FocusFirstError` and `Shortcut` |
+| [Build a responsive form](SimpleXaml.md#build-a-responsive-form) | `MinColumnWidth`, `StackBelow`, `Spacing`, `LabelPosition`, `Required`, `LiveEditing`, `ShowValidation`, `ValidationSummary`, `FocusFirstError` and `Shortcut` |
 | [Add spacing to a WrapPanel](SimpleXaml.md#add-spacing-between-stackpanel-children) | `<WrapPanel Spacing="8">` |
-| Inline state setters (2.10) | `Hover.Background="..."`, `Focus.BorderBrush="..."`, `Pressed.Opacity="..."`, `Disabled.Opacity="..."`, `Checked.*`, `Selected.*` — compiled into native WPF `Style` triggers (moves matching base attributes into base `Setter`s and preserves `Style="..."` via `BasedOn`) |
+| Style interactive states | Use `Hover.Opacity="0.9"` or `Pressed.Opacity="0.75"` on a button. The compiler emits WPF style triggers. |
 | [Show an empty list template](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | `tx:Items.EmptyTemplate="{StaticResource Empty}"` |
+
+## Display and edit records
+
+| Task | XAML |
+| --- | --- |
 | [Generate read-only columns](SimpleXaml.md#infer-a-row-type-from-itemssource) | `<DataGrid ItemsSource="{tx:Bind Loans}" IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower" />` |
-| [Wait for a pause in filter typing](GridEditing.md#filter-from-the-column-headers) (3.9) | `<DataGrid ItemsSource="{Bind Loans}" FilterHeaders="True" FilterHeaderDelay="150"><Column Bind="Equipment" /></DataGrid>` waits 150 ms for text filters. The default is 0. |
-| [Find rows without hiding their neighbors](GridEditing.md#find-a-row-without-hiding-the-others) (3.9) | Add `SearchMode="Find"` to a grid with `Search` and `Searchable` columns or `SearchMembers`. Use F3 or Shift+F3 in the grid. |
-| [Filter an inclusive range](GridEditing.md#filter-a-range-of-numbers-or-dates) (3.9) | `<Column Bind="Due" FilterMin="{Bind FromDate}" FilterMax="{Bind ThroughDate}" />` accepts either or both bounds on numeric and `DateOnly` paths. |
-| [Fill down with Ctrl+D](GridPaste.md) (3.9) | Add `ui:GridPaste.FillDown="True"` alongside `ui:GridPaste.Handler` and select a rectangle at least two rows tall. |
+| [Wait for a pause in filter typing](GridEditing.md#filter-from-the-column-headers) | `<DataGrid ItemsSource="{Bind Loans}" FilterHeaders="True" FilterHeaderDelay="150"><Column Bind="Equipment" /></DataGrid>` waits 150 ms for text filters. The default is 0. |
+| [Find rows without hiding their neighbors](GridEditing.md#find-a-row-without-hiding-the-others) | Add `SearchMode="Find"` to a grid with `Search` and `Searchable` columns or `SearchMembers`. Use F3 or Shift+F3 in the grid. |
+| [Filter an inclusive range](GridEditing.md#filter-a-range-of-numbers-or-dates) | `<Column Bind="Due" FilterMin="{Bind FromDate}" FilterMax="{Bind ThroughDate}" />` accepts either or both bounds on numeric and `DateOnly` paths. |
+| [Fill down with Ctrl+D](GridPaste.md) | Add `ui:GridPaste.FillDown="True"` alongside `ui:GridPaste.Handler` and select a rectangle at least two rows tall. |
 | [Edit and summarize a grid](GridEditing.md) | `<Column Bind="Rate" Editable="True" Format="N2" />`, `<Column Bind="{= Rate * Hours}" Summary="Sum"/>`, lookup search, nested filters and [direct display cells](GridEditing.md#direct-display-cells) |
 | [Protect an unsaved draft](Forms.md#protect-a-draft-when-switching-rows) | `ui:Form.GuardSelection="{Binding ElementName=LoanForm}"` on a read-only, single-select grid and `<ui:ChangeSummary/>` inside the form |
-| [Check form callbacks](Forms.md#bind-typed-validation-and-save-handlers) (3.9) | `<ui:Form Edit="{Bind Draft}" Validator="{tx:Handler ValidateLoanAsync}" SaveHandler="{tx:Handler SaveLoanAsync}" />` checks both methods on the outer view model. |
-| [Ask before leaving a draft](Forms.md#share-one-draft-guard-across-commands) (3.9) | Put `<ui:GuardedCommand Form="{Binding ElementName=LoanForm}" Command="{Bind NewCheckoutCommand}" />` in `Button.Command`. Use `ConfirmDiscard="True"` on the form to prompt. |
-| [Keep conditional edits](ControlFlow.md#create-a-subtree-only-when-needed) (3.9) | `TX0246` warns when `tx:If` or `tx:Load` could remove a text editor before it commits. |
-| [Track unsaved input](Forms.md#track-unsaved-input) (3.5) | `<StackPanel tx:Form.IsDirty="{Bind IsDirty}">` |
+| [Check form callbacks](Forms.md#bind-typed-validation-and-save-handlers) | `<ui:Form Edit="{Bind Draft}" Validator="{tx:Handler ValidateLoanAsync}" SaveHandler="{tx:Handler SaveLoanAsync}" />` checks both methods on the outer view model. |
+| [Ask before leaving a draft](Forms.md#share-one-draft-guard-across-commands) | Put `<ui:GuardedCommand Form="{Binding ElementName=LoanForm}" Command="{Bind NewCheckoutCommand}" />` in `Button.Command`. Use `ConfirmDiscard="True"` on the form to prompt. |
+| [Keep conditional edits](ControlFlow.md#create-a-subtree-only-when-needed) | `TX0246` warns when `tx:If` or `tx:Load` could remove a text editor before it commits. |
+| [Track unsaved input](Forms.md#track-unsaved-input) | `<StackPanel tx:Form.IsDirty="{Bind IsDirty}">` |
 | [Type explicit DataGrid columns](SimpleXaml.md#type-templates-styles-and-grid-columns) | `tx:DataGrid.RowType="vm:Loan"` |
+
+## Templates and resources
+
+| Task | XAML |
+| --- | --- |
 | [Defer a section](SimpleXaml.md#load-a-view-section-when-it-is-needed) | `tx:ContentControl.Load="{tx:Bind ShowDetails}"` |
 | [Read a UserControl property](SimpleXaml.md#bind-a-child-to-its-owning-usercontrol) | `Text="{tx:Control Caption}"` |
 | [Read a typed template owner](SimpleXaml.md#bind-to-a-typed-template-owner) | `Text="{tx:TemplateBind Caption}"` |
 | [Check a resource](SimpleXaml.md#check-a-resource-key-and-value-type) | `Background="{tx:Resource AccentBrush}"` |
-| [Verify theme parity (3.6)](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup) | `<ResourceDictionary tx:ThemeGroup="AppTheme">` (`TX0242`) |
+| [Verify theme parity](SimpleXaml.md#verify-theme-dictionary-parity-with-txthemegroup) | `<ResourceDictionary tx:ThemeGroup="AppTheme">` (`TX0242`) |
 
 More examples cover [shared namespaces](SimpleXaml.md#share-namespace-declarations),
 [typed style triggers](SimpleXaml.md#apply-setters-with-a-typed-trigger),
@@ -125,7 +125,9 @@ and [resource key constants in C#](SimpleXaml.md#use-resource-keys-from-c).
 
 ## Controls and tools
 
-For 2.5 see [collection views](Collections25.md), [master-detail and inline conditions](Details25.md) and [optional WPF controls](Controls.md). The [input guide](InputControls.md), [specialized editors](Specialized.md) and [feedback guide](Feedback.md) include examples.
+Examples with `ui:` need [TypedXaml.Wpf.Controls](Controls.md). See the
+[input editors](InputControls.md), [date and time editors](Specialized.md),
+[dialogs and notifications](Feedback.md) and [responsive layout](Layout.md).
 
 | Task | Examples |
 | --- | --- |
@@ -141,7 +143,7 @@ For 2.5 see [collection views](Collections25.md), [master-detail and inline cond
   [WPF binding defaults](SimpleXaml.md#follow-wpf-binding-defaults), validation and
   [ordinary bindings](SimpleXaml.md#mix-typed-and-ordinary-bindings) where appropriate.
   Changing a text field from lost-focus updates to live editing changes behavior.
-- Prefer the Visual Studio forms above for new code. [Shorthand](SimpleXaml.md#wpf-before-and-after)
+- The stock WPF editor recognizes the explicit forms. [Shorthand](SimpleXaml.md#wpf-before-and-after)
   such as `x:DataType`, `tx:Spacing` and `{= ItemCount > 0}` also builds.
   For explicit discovery, declare `xmlns:tx="urn:typed-xaml"` or select
   the page with `TypedXamlCompile="true"`.
@@ -149,12 +151,13 @@ For 2.5 see [collection views](Collections25.md), [master-detail and inline cond
   and [typed editor](../samples/EquipmentCheckout/Views/CompiledEditor.xaml).
   The [optional CLI](Migration.md) can preview changes before applying them.
 - Check [WPF compatibility](WpfCompatibility.md), [2.0 defaults](Upgrade2.md)
-  and [diagnostics](Diagnostics.md) for supported behavior. The
-  [roadmap](Roadmap.md) includes proposals. For compiler work, start with
+  and [diagnostics](Diagnostics.md) for supported behavior. For compiler work, start with
+  the [roadmap](Roadmap.md),
   [local builds](NativeDevelopment.md) and [generated bindings](NativePublication.md#read-a-generated-binding).
 
 ## Further reading
 
+- [Release notes](../CHANGELOG.md) · [3.11 changes and rollback](Upgrade3.md) · [Direct bindings](Upgrade3.md#1-opt-in-direct-bindings)
 - [CLI and Visual Studio setup](Migration.md#install-the-cli-and-visual-studio-extension) · [Upgrade settings](Migration.md#upgrading-project-settings) · [Retired backends](SourceGen.md)
 - [Compare WPF binding libraries](BindingComparison.md) · [Build and DataGrid measurements](BindingComparison.md#performance-measurements)
 - [Annotated checkout window](CheckoutView.md) · [Checkout demo](Quickstart.md#try-the-checkout-demo) · [Using a coding assistant](Quickstart.md#for-coding-agents)

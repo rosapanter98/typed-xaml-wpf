@@ -8,10 +8,14 @@ namespace TypedXaml.Wpf.Build.Tests;
 
 internal static class ToolProcess
 {
-    internal static async Task<(int ExitCode, string Stdout, string Stderr)> RunToolAsync(params string[] arguments)
+    internal static Task<(int ExitCode, string Stdout, string Stderr)> RunToolAsync(params string[] arguments)
+        => RunToolInAsync("", arguments);
+
+    internal static async Task<(int ExitCode, string Stdout, string Stderr)> RunToolInAsync(string directory, params string[] arguments)
     {
         var start = new ProcessStartInfo("dotnet")
         {
+            WorkingDirectory = directory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

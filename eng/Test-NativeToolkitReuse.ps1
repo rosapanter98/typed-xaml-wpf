@@ -121,11 +121,13 @@ function Invoke-Step([string]$Step, [string[]]$Arguments) {
     Get-Content -LiteralPath $log -Raw
 }
 
-function Assert-FreshBuild([string]$Step, [string[]]$Options, [switch]$KeepXaml) {
+function Assert-FreshBuild([string]$Step, [string[]]$Options, [switch]$KeepXaml, [switch]$NewWorker) {
     if (!$KeepXaml) { [IO.File]::WriteAllText($view, $xaml.Replace('<StackPanel>', "<StackPanel Tag=""$Step"">")) }
     $probe = Join-Path $OutputRoot "$Step.txt"
     $log = Invoke-Step $Step (@('msbuild',$project,'-v:normal',"-p:ToolkitProbeLog=$probe") + $common + $Options)
-    if ($log -match 'Native compiler worker pid=' -or (Get-Content -LiteralPath $probe -Raw).Trim() -ine 'NativeBuildBenchmark|false') {
+    $expected = if ($NewWorker) { $log -match 'Native compiler worker pid=\d+ reused=false' }
+        else { $log -notmatch 'Native compiler worker pid=' }
+    if (!$expected -or (Get-Content -LiteralPath $probe -Raw).Trim() -ine 'NativeBuildBenchmark|false') {
         throw "Expected one fresh Native preparation in $Step."
     }
 }
@@ -140,6 +142,24 @@ try {
     $null = Invoke-Step 'restore' (@('msbuild',$project,'-t:Restore') + $common)
     $restored = Join-Path $env:NUGET_PACKAGES "typedxaml.wpf/$version/typedxaml.wpf.$version.nupkg"
     if ((Get-FileHash -LiteralPath $restored).Hash -cne $receipt.PackageSHA256) { throw 'Restored package mismatch.' }
+    if ($SdkOnly -and !$MSBuildPath -and [version]($version.Split('-')[0]) -ge [version]'3.11.0') {
+        Copy-Item -LiteralPath (Join-Path $tests 'NativeCompilerReuseBenchmark/MarkupEdit.cs') -Destination $source
+        $library = [IO.Directory]::CreateDirectory((Join-Path $source 'MarkupLibrary')).FullName
+        $libraryProject = Join-Path $library 'MarkupLibrary.csproj'
+        @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net$major.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TypedXaml.Wpf" Version="$version" />
+  </ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $libraryProject
+        $null = Invoke-Step 'markup-restore' (@('msbuild',$libraryProject,'-t:Restore') + $common)
+        $null = Invoke-Step 'markup-edits' (@('msbuild','BuildEdit.csproj','-restore','-t:CheckMarkup','-v:minimal') + $common)
+    }
     # Both the compiler host and the analyzer directory can supply a dependency.
     $siblings = if ($SdkOnly) {
         Join-Path (Split-Path -Parent $restored) 'buildTransitive/native/net8.0/ProbeDependency.dll'
@@ -255,6 +275,30 @@ try {
         }
     }
 
+    $sourceReuse = [version]($version.Split('-')[0]) -ge [version]'3.11.0'
+    if ($sourceReuse) {
+        # Alternate in-process worker requests with fresh compiler processes.
+        # Each source version must produce the same DLL on both paths.
+        $original = [IO.File]::ReadAllText($model)
+        [IO.File]::WriteAllText((Join-Path $source 'left.txt'), $original + "`ninternal class EditProbe { public int Value => 1; }`n")
+        [IO.File]::WriteAllText((Join-Path $source 'right.txt'), $original + "`ninternal class EditProbe { public int Value => 2; }`n")
+        $samples = Invoke-Step 'source-edits' (@('msbuild','BuildEdit.csproj','-t:Measure','-v:minimal',
+            '-p:BenchView=Program.cs','-p:BenchPairs=1','-p:BenchAutomatic=true','-p:TypedXamlBuildProfile=true') + $common)
+        $rows = [regex]::Matches($samples, 'Sample [01] (left|right) (True|False) \d+ \d+ (\d+|-) ([A-F0-9]{64})')
+        $sourceHashes = @{}
+        foreach ($row in $rows) {
+            $tag = $row.Groups[1].Value
+            $hash = $row.Groups[4].Value
+            if ($sourceHashes[$tag] -and $sourceHashes[$tag] -cne $hash) { throw "Compiler reuse changed the C# edit result for $tag." }
+            $sourceHashes[$tag] = $hash
+        }
+        $pages = if ($IncludeWindowsForms) { 2 } else { 1 }
+        if ($rows.Count -ne 4 -or $sourceHashes.left -ceq $sourceHashes.right -or
+            [regex]::Matches($samples, " 0 reused, $pages regenerated \|").Count -ne 4) {
+            throw 'C# edits must revalidate all pages with both fresh and warm compilers.'
+        }
+    }
+
     foreach ($path in $siblings) {
         $stamp = [IO.File]::GetLastWriteTimeUtc($path)
         [IO.File]::WriteAllBytes($path, @(3,2,1))
@@ -274,7 +318,8 @@ try {
     [IO.File]::WriteAllText($model, ($updated -creplace '\bName\b', 'DisplayName'))
     $stale = Join-Path $OutputRoot 'stale.log'
     Invoke-Probe (@('msbuild',$project,'-v:normal') + $common) *> $stale
-    if ($LASTEXITCODE -eq 0 -or (Select-String -LiteralPath $stale -SimpleMatch 'Native compiler worker pid=' -Quiet) -or
+    if ($LASTEXITCODE -eq 0 -or
+        [bool](Select-String -LiteralPath $stale -Pattern 'Native compiler worker pid=\d+ reused=false' -Quiet) -ne $sourceReuse -or
         !(Select-String -LiteralPath $stale -Pattern 'MainWindow\.xaml\(.+error TX0215:' -Quiet) -or
         !(Select-String -LiteralPath $stale -Pattern 'MainWindow\.xaml\(.+error TX0201:' -Quiet)) {
         throw "Expected fresh diagnostics on the stale binding and expression. See $stale."
@@ -286,7 +331,7 @@ try {
         }
         $xaml = $xaml.Replace('Contract.Loan.Type', 'Contract.LoanRecord.Type')
     }
-    Assert-FreshBuild 'repair'
+    Assert-FreshBuild 'repair' -NewWorker:$sourceReuse
     $null = Invoke-Step 'repaired-runtime' @($assembly)
 
     # Build two versions of the same assembly. Only the second contains a C# generator.

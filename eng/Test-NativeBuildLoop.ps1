@@ -450,7 +450,8 @@ try {
     $validConfig = '{"schemaVersion":1}'
     [IO.File]::WriteAllText($projectConfig, $validConfig)
     $configBaseline = Build-Phase '10-project-config-baseline' -AdditionalArguments $profileArgs
-    Assert-BuildProfile $configBaseline 'cache miss (shared inputs changed) | 2 pages, 0 reused, 2 regenerated'
+    $configReason = if ([version]($version.Split('-')[0]) -ge [version]'3.11.0') { 'configuration' } else { 'shared inputs' }
+    Assert-BuildProfile $configBaseline "cache miss ($configReason changed) | 2 pages, 0 reused, 2 regenerated"
     $metadataBefore = Get-Item -LiteralPath $projectConfig
     $configTime = $metadataBefore.LastWriteTimeUtc
     $configLength = $metadataBefore.Length

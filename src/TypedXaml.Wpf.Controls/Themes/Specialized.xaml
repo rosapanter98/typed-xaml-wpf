@@ -72,9 +72,9 @@
                             </Grid.RowDefinitions>
                             <DockPanel>
                                 <Button x:Name="PART_PreviousButton" DockPanel.Dock="Left" Style="{StaticResource CalendarCell}"
-                                        FontFamily="Segoe MDL2 Assets" Content="&#xE76B;" AutomationProperties.Name="Previous"/>
+                                        FontFamily="Segoe MDL2 Assets" Content="&#xE76B;" AutomationProperties.Name="{local:ControlString Previous}"/>
                                 <Button x:Name="PART_NextButton" DockPanel.Dock="Right" Style="{StaticResource CalendarCell}"
-                                        FontFamily="Segoe MDL2 Assets" Content="&#xE76C;" AutomationProperties.Name="Next"/>
+                                        FontFamily="Segoe MDL2 Assets" Content="&#xE76C;" AutomationProperties.Name="{local:ControlString Next}"/>
                                 <Button x:Name="PART_HeaderButton" Style="{StaticResource CalendarCell}" FontWeight="SemiBold"/>
                             </DockPanel>
                             <Grid x:Name="PART_MonthView" Grid.Row="1" Visibility="Collapsed">
@@ -127,16 +127,16 @@
                             <DockPanel>
                                 <Button x:Name="PART_Button" DockPanel.Dock="Right" Margin="1" Width="32"
                                         Style="{DynamicResource {local:ThemeKey IconButton}}"
-                                        AutomationProperties.Name="Choose date" ToolTip="Choose date (Alt+Down)">
+                                        AutomationProperties.Name="{local:ControlString ChooseDate}" ToolTip="{local:ControlString ChooseDateTip}">
                                     <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="15" Text="&#xE787;"/>
                                 </Button>
                                 <Grid>
-                                    <DatePickerTextBox x:Name="PART_TextBox" AutomationProperties.Name="Date"
+                                    <DatePickerTextBox x:Name="PART_TextBox" AutomationProperties.Name="{local:ControlString Date}"
                                                        Style="{DynamicResource {local:ThemeKey TextBox}}" MinHeight="0"
                                                        Padding="{TemplateBinding Padding}" BorderThickness="0"
                                                        Background="Transparent" Foreground="{TemplateBinding Foreground}"/>
                                     <TextBlock x:Name="Prompt" Visibility="Collapsed" IsHitTestVisible="False"
-                                               Foreground="{DynamicResource {local:ThemeKey Muted}}" Text="Select date"
+                                               Foreground="{DynamicResource {local:ThemeKey Muted}}" Text="{local:ControlString SelectDate}"
                                                VerticalAlignment="Center" Padding="{TemplateBinding Padding}"/>
                                 </Grid>
                             </DockPanel>
@@ -173,9 +173,9 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <DatePicker x:Name="PART_Date" AutomationProperties.Name="Date" Style="{StaticResource DateInput}"/>
+                        <DatePicker x:Name="PART_Date" AutomationProperties.Name="{local:ControlString Date}" Style="{StaticResource DateInput}"/>
                         <TextBox Grid.Column="1" x:Name="PART_Time" Width="106" Margin="8,0,0,0"
-                                 Style="{DynamicResource {local:ThemeKey TextBox}}" AutomationProperties.Name="Time"
+                                 Style="{DynamicResource {local:ThemeKey TextBox}}" AutomationProperties.Name="{local:ControlString Time}"
                                  ToolTip="24-hour time (hh:mm:ss)"/>
                     </Grid>
                 </ControlTemplate>
@@ -242,9 +242,9 @@
                                    Margin="0,0,6,0" VerticalAlignment="Center"/>
                         <Slider x:Name="PART_Lower" Grid.Column="1" Style="{StaticResource RangePart}"
                                 Background="{DynamicResource {local:ThemeKey Border}}" Foreground="{DynamicResource {local:ThemeKey Accent}}"
-                                AutomationProperties.Name="Lower bound"/>
+                                AutomationProperties.Name="{local:ControlString LowerBound}"/>
                         <Slider x:Name="PART_Upper" Grid.Column="1" Style="{StaticResource RangePart}"
-                                Background="{x:Null}" AutomationProperties.Name="Upper bound"/>
+                                Background="{x:Null}" AutomationProperties.Name="{local:ControlString UpperBound}"/>
                         <TextBlock Grid.Column="2" Text="{Binding UpperValue, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{DynamicResource {local:ThemeKey Text}}"
                                    Margin="6,0,0,0" VerticalAlignment="Center"/>
                     </Grid>
@@ -270,11 +270,11 @@
                                     <SolidColorBrush Color="{Binding SelectedColor, RelativeSource={RelativeSource TemplatedParent}}"/>
                                 </Border.Background>
                             </Border>
-                            <TextBox x:Name="PART_Hex" Style="{DynamicResource {local:ThemeKey TextBox}}" AutomationProperties.Name="Hexadecimal color"
+                            <TextBox x:Name="PART_Hex" Style="{DynamicResource {local:ThemeKey TextBox}}" AutomationProperties.Name="{local:ControlString HexadecimalColor}"
                                      ToolTip="#RRGGBB or #AARRGGBB"/>
                         </DockPanel>
                         <ListBox x:Name="PART_Palette" Margin="0,6,0,0" Background="Transparent" BorderThickness="0"
-                                 AutomationProperties.Name="Palette" KeyboardNavigation.TabNavigation="Once"
+                                 AutomationProperties.Name="{local:ControlString Palette}" KeyboardNavigation.TabNavigation="Once"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
@@ -324,20 +324,20 @@
                         </Grid.RowDefinitions>
                         <ListBox x:Name="PART_Items" Style="{DynamicResource {local:ThemeKey ListBox}}"
                                  ItemContainerStyle="{DynamicResource {local:ThemeKey ListBoxItem}}" ItemTemplate="{TemplateBinding ItemTemplate}"
-                                 MinHeight="64" MaxHeight="168" AutomationProperties.Name="Items"/>
-                        <TextBox x:Name="PART_Text" Grid.Row="1" Margin="0,6,0,0" AutomationProperties.Name="Edit selected item"
+                                 MinHeight="64" MaxHeight="168" AutomationProperties.Name="{local:ControlString Items}"/>
+                        <TextBox x:Name="PART_Text" Grid.Row="1" Margin="0,6,0,0" AutomationProperties.Name="{local:ControlString EditSelectedItem}"
                                  Style="{DynamicResource {local:ThemeKey TextBox}}"/>
                         <ContentPresenter x:Name="PART_Editor" Grid.Row="1" Margin="0,6,0,0"
                                           ContentTemplate="{TemplateBinding EditorTemplate}"/>
                         <WrapPanel Grid.Row="2" Margin="0,6,0,0">
-                            <Button x:Name="PART_Add" Content="Add" Margin="0,0,6,0" Style="{DynamicResource {local:ThemeKey Button}}"
-                                    AutomationProperties.Name="Add item" ToolTip="Add item (Ctrl+N)"/>
-                            <Button x:Name="PART_Remove" Content="Remove" Margin="0,0,6,0" Style="{DynamicResource {local:ThemeKey Button}}"
-                                    AutomationProperties.Name="Remove item" ToolTip="Remove item (Delete)"/>
+                            <Button x:Name="PART_Add" Content="{local:ControlString Add}" Margin="0,0,6,0" Style="{DynamicResource {local:ThemeKey Button}}"
+                                    AutomationProperties.Name="{local:ControlString AddItem}" ToolTip="{local:ControlString AddItemTip}"/>
+                            <Button x:Name="PART_Remove" Content="{local:ControlString Remove}" Margin="0,0,6,0" Style="{DynamicResource {local:ThemeKey Button}}"
+                                    AutomationProperties.Name="{local:ControlString RemoveItem}" ToolTip="{local:ControlString RemoveItemTip}"/>
                             <Button x:Name="PART_Up" Content="↑" Margin="0,0,6,0" Style="{DynamicResource {local:ThemeKey IconButton}}"
-                                    AutomationProperties.Name="Move up" ToolTip="Move up (Alt+Up)"/>
+                                    AutomationProperties.Name="{local:ControlString MoveUp}" ToolTip="{local:ControlString MoveUpTip}"/>
                             <Button x:Name="PART_Down" Content="↓" Style="{DynamicResource {local:ThemeKey IconButton}}"
-                                    AutomationProperties.Name="Move down" ToolTip="Move down (Alt+Down)"/>
+                                    AutomationProperties.Name="{local:ControlString MoveDown}" ToolTip="{local:ControlString MoveDownTip}"/>
                         </WrapPanel>
                     </Grid>
                 </ControlTemplate>

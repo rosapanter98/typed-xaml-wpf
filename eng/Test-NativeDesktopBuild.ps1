@@ -48,8 +48,8 @@ $archive = (Get-Item -LiteralPath $receipt.PackagePath).FullName
 $hash = (Get-FileHash -LiteralPath $archive).Hash
 if ($hash -cne $receipt.PackageSHA256) { throw 'The verified package archive changed.' }
 
-$guide = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/NativeDevelopment.md') -Raw
-$section = [regex]::Match($guide, '(?ms)^### Start with one typed view\r?\n.*?(?=^#{1,3} |\z)')
+$guide = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/Quickstart.md') -Raw
+$section = [regex]::Match($guide, '(?ms)^## Start with one typed view\r?\n.*?(?=^#{1,2} |\z)')
 $xaml = [regex]::Match($section.Value, '(?ms)^~~~xml\r?\n(?<code>.*?)^~~~[ \t]*\r?$').Groups['code'].Value
 $code = [regex]::Match($section.Value, '(?ms)^~~~csharp\r?\n(?<code>.*?)^~~~[ \t]*\r?$').Groups['code'].Value
 if (!$xaml -or !$code) { throw 'The documented one-view quickstart must supply XAML and C#.' }

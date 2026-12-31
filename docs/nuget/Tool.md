@@ -1,125 +1,142 @@
 # Typed XAML for WPF CLI
 
-Find broken bindings in an SDK-style C# WPF app and preview which bindings
-you can convert to [Typed XAML](https://www.nuget.org/packages/TypedXaml.Wpf).
-You can analyze an existing WPF project before adding the library.
+Find broken bindings in an SDK-style C# WPF app and preview conversions
+to [Typed XAML](https://www.nuget.org/packages/TypedXaml.Wpf). You can
+check an existing WPF project before adding the library.
 
-On Windows, run these commands from your repository with the .NET 10 or 11 SDK.
-Replace `MyApp.csproj` with your project path.
+## Start with an existing app
+
+On Windows, use the .NET 10 or 11 SDK. Replace `MyApp.csproj` with your
+project path. If the tool is already installed, use `dotnet tool update`
+in place of `dotnet tool install`. Match the CLI and library versions
+for Typed XAML projects.
 
 ~~~powershell
-dotnet tool install --global TypedXaml.Wpf.Tool --version 3.10.0
-dotnet typed-xaml doctor .\MyApp.sln
-dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
-dotnet typed-xaml analyze .\MyApp.sln --write-baseline bindings.json
-dotnet typed-xaml analyze .\MyApp.sln --baseline bindings.json --fail-on-new-broken
-dotnet typed-xaml analyze .\MyApp.sln --summary --json
-dotnet typed-xaml analyze .\MyApp.sln --perf
-dotnet typed-xaml analyze .\MyApp.sln --perf --json
-dotnet typed-xaml analyze .\MyApp.sln --perf --verify
-dotnet typed-xaml analyze .\MyApp.csproj --perf --verify
-dotnet typed-xaml analyze .\MyApp.sln --perf --fix
-dotnet typed-xaml analyze .\MyApp.sln --perf --fix --apply
-dotnet typed-xaml migrate .\MyApp.csproj
-dotnet typed-xaml fix .\MyApp.csproj --json
-dotnet typed-xaml watch .\MyApp.csproj
-dotnet typed-xaml verify .\MyApp.csproj --scenario MyApp.Checks.Rename
-dotnet typed-xaml explain .\save.json
+dotnet tool install --global TypedXaml.Wpf.Tool --version 3.11.0
+dotnet typed-xaml --help
+dotnet typed-xaml doctor .\MyApp.csproj
+dotnet typed-xaml analyze .\MyApp.csproj --summary
 ~~~
 
-`doctor` inspects WPF projects and solutions for `<UseWPF>`, package/tool version
-alignment, retired `SourceGen` settings, and active `Compact`/`HotReload` options.
-It returns exit code `1` if it finds issues and supports `--json`.
+`doctor` reads settings without building. It checks `UseWPF`, package
+versions and retired `SourceGen` settings. It also lists compact syntax
+and Hot Reload options. Issues return exit code `1`.
 
-`analyze` reports valid, broken, convertible and unverified bindings (including
-read-only code-behind `DataContext` inference). Pass `--summary`, `--broken-only`,
-`--fail-on-broken`, or `--json` for CI checks.
+`analyze` builds the project and reports valid, broken, convertible and
+unverified bindings. It can infer some `DataContext` types from code-behind.
+Use trusted projects for commands that run MSBuild. Both commands accept
+`.sln` and `.slnx` files and support `--json`. Use
+`dotnet typed-xaml analyze --help` for supported combinations.
 
-To adopt the check in an existing project, capture a baseline once with
-`--write-baseline`, review it and use `--baseline` with `--fail-on-new-broken`
-in CI. The tool matches each project and framework independently, even after
-lines move. It never overwrites an existing baseline.
+## Check bindings in CI
 
-Use [verify](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md#verify-a-wpf-interaction)
-to build a trusted WPF application with direct bindings off and on. Both
-processes run your named scenario in place of normal startup. Use explicit
-assertions and isolated test data. A comparison requires an exercised
-direct binding. Use [explain](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md#explain-a-control)
-to inspect a saved Debug control capture without starting the app.
+To fail on any broken binding, run
+`dotnet typed-xaml analyze MyApp.sln --broken-only --fail-on-broken`.
 
-Run `dotnet typed-xaml profile bindings.json` to inspect a local Debug
-capture. Use `--sort failures` or `--sort notifications --top 10` to find
-the relevant binding locations. Unmeasured WPF sites have no counters.
-Compare two captures with
-`dotnet typed-xaml profile after.json --compare before.json --sort evaluations`.
-The report shows signed changes from before to after. It adjusts for each
-capture's clock frequency and keeps unobserved or ambiguous sites out of
-the deltas. Add `--json` for individual site and dispatcher counters.
+To flag only new failures, create a baseline once. Review it and check it
+into source control. The CLI refuses to overwrite an existing baseline.
 
-Run `dotnet typed-xaml watch MyApp.csproj` to launch a trusted single-target
-.NET 10 WPF executable in Debug. Save an eligible one-way `TextBlock.Text`
-expression to update the running view. Wait for `Expression update applied.`
-to confirm the runtime received it. Invalid expressions leave the last good
-evaluator in place. Changed inputs and other structural edits need a rebuild.
-Use `--session <new-absolute-directory>` outside the project to keep the
-temporary sources and builds. Press Ctrl+C to stop.
+~~~powershell
+dotnet typed-xaml analyze MyApp.sln --write-baseline binding-baseline.json
+~~~
 
-Run `analyze --perf` with a project, solution, folder or XAML file for a static
-review without building the app. Add `--json` for findings by file and rule.
-Use `--verify` separately on a trusted project or solution to build it and
-lower `PERF002` to `Info` only for compiler-confirmed direct triggers across
-all checked configurations and frameworks.
-Add `--fix` to preview changes to disabled virtualization settings on
-`ListBox`, `ListView` and `DataGrid` (`PERF001`) and simple path bindings
-in typed data templates (`PERF005`). Plain `ItemsControl` findings require
-manual review. Converting bindings requires a project that compiles Typed
-XAML. With `--fix --json`, the report includes a `fixes` array. Review the
-preview, add `--apply` to write the changes, then build and test the views.
+In CI, compare against the reviewed baseline. The tool matches each
+project and target framework independently, even after lines move.
 
-- `PERF001` checks list and grid virtualization. It follows `ItemsPanel` references
-  through visible dictionaries in the same file, including inline merges.
-  Static references see prior entries. Dynamic references can use local
-  style resources. External dictionaries and the runtime host of a reusable
-  template can leave a reference unresolved.
-- Inside data templates, `PERF002` flags `DataTrigger` and `MultiDataTrigger`,
-  `PERF003` flags `DynamicResource`, `PERF004` flags `MultiBinding`, `PriorityBinding`
-  and converters, and `PERF005` flags uncompiled bindings.
+~~~powershell
+dotnet typed-xaml analyze MyApp.sln --baseline binding-baseline.json --fail-on-new-broken --json
+~~~
 
-Use findings to choose what to measure. For example, check whether a
-`PriorityBinding` relies on asynchronous fallback before replacing it.
+## Preview changes
 
-For a **trusted** Windows project or solution, `--perf --verify` runs
-builds to check the compiler's trigger decisions. It marks `PERF002` as
-informational only when the trigger compiles directly across the checked
-configurations and frameworks. Missing or stale evidence keeps the warning.
-Run this separately from `--fix`.
+~~~powershell
+dotnet typed-xaml migrate MyApp.csproj
+dotnet typed-xaml fix MyApp.csproj --json
+dotnet typed-xaml expand .\Views\Editor.xaml --project MyApp.csproj
+~~~
 
-Use `analyze MyApp.csproj --compact-preview` to check for naming conflicts
-before adopting 2.0 defaults. Preview a project change with
-`dotnet typed-xaml opt-out MyApp.csproj`. Add `--properties` or `--extensions`
-for a narrower edit. Only `--apply` writes the change and rebuilds the project.
-If verification fails, the CLI restores the project file.
+- `migrate` previews conversions. Repeat `--file` to limit edits to specific pages.
+- `fix` reports build diagnostics and previews spelling repairs on Native pages.
+- `expand` prints prepared markup and generated C# for a Native page. Use
+  `--json` for per-framework output, including `hotReloadCSharp` when generated.
+- `analyze MyApp.csproj --compact-preview` checks for naming conflicts.
+  `opt-out` previews disabling compact properties, extensions or both.
+- `eject` previews a stock WPF export. It omits the Hot Reload helper.
 
-`migrate` previews the changes. Review the preview before running
-`dotnet typed-xaml migrate .\MyApp.csproj --apply` to edit files.
+If you installed the package first, `migrate` only edits bindings on
+pages already compiled by Native. A design-time `d:DataContext` can prove
+a path is convertible while the page still needs a runtime type. If the
+runtime model matches, add the suggested `Scope.DataType` alongside
+`d:DataContext`. Use the prefix mapped to `urn:typed-xaml` and preview again.
 
-`fix` reports build warnings and errors and previews verified spelling
-repairs on Native pages. Add `--apply` to write the edits and rebuild.
-A failed verification rolls the edits back.
+Review the preview before adding `--apply` to `migrate`, `fix`, `opt-out`
+or `eject`. See [migration, rename previews and returning to stock WPF](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md).
 
-For a Native project, `dotnet typed-xaml expand .\Views\Editor.xaml`
-prints the prepared WPF markup and generated C# without editing the source.
-Add `--json` for one result per target framework. `hotReloadCSharp`
-includes the Hot Reload helper when the project generates one. `eject` omits
-that helper from the exported WPF project. Run these commands on trusted
-projects because they build the application.
+## Find performance issues
 
-Run `dotnet typed-xaml ai-rules --stdout` to review guidance for a coding assistant,
-including [grid editing](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/GridEditing.md),
-`tx:Match`, typed method arguments, localization, theme checks and direct
-bindings for eligible cells and template triggers.
-See the [output formats and file locations](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#3-ai-assistant-rules-cli) before writing a rules file.
+Run a static scan on a project, solution, folder or XAML file without building.
+With no path the CLI picks the only `.csproj` in the current directory,
+otherwise the only solution. Specify the path when using `--apply`.
 
-Use the same version of the CLI and the library for Native projects.
+~~~powershell
+dotnet typed-xaml analyze .\Views\Editor.xaml --perf
+dotnet typed-xaml analyze MyApp.sln --perf --fix --json
+~~~
 
-[Migration, rename previews and returning to stock WPF](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md)
+`--fix` previews repairs to disabled virtualization on `ListBox`, `ListView`
+and `DataGrid` (`PERF001`) and simple path bindings in typed templates
+(`PERF005`). Review the `fixes` array before adding `--apply`. Plain
+`ItemsControl` findings require manual review. Converting bindings requires
+a project that compiles Typed XAML.
+
+The scan also flags template triggers (`PERF002`), dynamic resources
+(`PERF003`), and converters, `MultiBinding` or `PriorityBinding` (`PERF004`).
+Check fallback behavior before changing bindings. The static scan cannot
+resolve every external resource or determine a template's runtime host.
+
+Run `dotnet typed-xaml analyze MyApp.sln --perf --verify` separately from
+`--fix`. It builds trusted projects and lowers `PERF002` to informational
+only when the compiler confirms direct triggers across all checked
+configurations and frameworks.
+
+## Check or reload expressions
+
+For a trusted single-target .NET 10 WPF executable, run
+`dotnet typed-xaml watch MyApp.csproj --check` to build once and list
+eligible expressions without starting the app. Omit `--check` to launch
+in Debug. Save a supported `TextBlock.Text` expression and wait for
+`Expression update applied.` Press Ctrl+C to stop.
+See [supported edits and session options](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/ExpressionHotReload.md).
+
+## Verify an interaction and read captures
+
+[Add a scenario](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md#verify-a-wpf-interaction)
+to a trusted .NET 8+ WPF app. For example, if `MyApp.Checks.Rename` exists,
+run this from the directory above the project. Choose a new capture directory
+outside the app and its referenced projects.
+
+~~~powershell
+dotnet typed-xaml verify MyApp/MyApp.csproj --scenario MyApp.Checks.Rename --capture ./profiles
+dotnet typed-xaml profile ./profiles/001-direct.json --sort failures --top 10
+~~~
+
+`verify` builds twice with direct bindings off and on. Repeat `--scenario`
+to reuse the builds. Each scenario runs in fresh processes in place of normal
+startup and needs explicit assertions, disposable data and at least one
+exercised direct binding. If you use NuGet lock files, restore the project
+before running `verify` or `watch`.
+
+- `profile` reads [binding counters](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md).
+  Use `--sort skipped` to inspect inactive expression and trigger inputs.
+  WPF sites have no runtime counters.
+- `dotnet typed-xaml profile after.json --compare before.json --sort evaluations`
+  shows changes from before to after. Add `--json` for site and dispatcher counters.
+- `dotnet typed-xaml explain save.json` reads a [single control capture](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingProfiler.md#explain-a-control)
+  without launching the app.
+
+## Share coding guidance
+
+Run `dotnet typed-xaml ai-rules --stdout` to review guidance for a coding
+assistant. Use `--format agents`, `copilot`, `cursor` or `llms` to create
+a file. Existing instructions are never overwritten.
+See the [output formats and file locations](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#3-ai-assistant-rules-cli).

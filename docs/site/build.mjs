@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import Slugger from 'github-slugger'
 import MarkdownIt from 'markdown-it'
@@ -19,8 +19,8 @@ const gallery = [
   'vsix-showcase.jpg'
 ]
 const tutorials = [
-  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.10',
-    description: 'Check computed properties, use generic controls, verify interactions and page large WPF grids with TypedXaml.Wpf 3.10.' },
+  { source: 'docs/Upgrade3.md', file: 'upgrade-3.html', label: 'Upgrade to 3.11',
+    description: 'Use typed search, retry a refresh after saving, check Hot Reload eligibility and verify multiple WPF interactions.' },
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
   { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',
@@ -48,7 +48,7 @@ const tutorials = [
   { source: 'docs/Layout.md', file: 'layout.html', label: 'Responsive layout',
     description: 'Wrap items automatically with ResponsiveWrapPanel and hide secondary controls with HideBelow.' },
   { source: 'docs/EditorCompatibility.md', file: 'compact-settings.html', label: 'Visual Studio settings',
-    description: 'Use Quick Actions in Visual Studio 2026 to review and undo compact XAML settings.' },
+    description: 'Try completion, Go to Definition and Quick Actions in Visual Studio. Check which XAML edits support Hot Reload.' },
   { source: 'docs/Components.md', file: 'components.html', label: 'WPF components',
     description: 'Generate WPF dependency properties, attached properties and view templates in the application assembly.' },
   { source: 'docs/ControlFlow.md', file: 'control-flow.html', label: 'Conditional and repeated content',
@@ -222,6 +222,9 @@ function highlightCode(code, lang) {
 // The checked-in guides use native details/summary for collapsible examples.
 const markdown = new MarkdownIt({ html: true, highlight: highlightCode })
 const escape = markdown.utils.escapeHtml
+const headingLabel = token => token.children.map(child =>
+  child.type === 'text' || child.type === 'code_inline' ? child.content : '').join('')
+
 const rendered = [...guides, ...tutorials].map(guide => {
   let tokens = markdown.parse(readFileSync(join(source, guide.source), 'utf8'), {})
   if (guide.section) {
@@ -237,14 +240,22 @@ const rendered = [...guides, ...tutorials].map(guide => {
 
   const anchors = new Slugger()
   const headings = new Set()
+  const sections = []
   let title
   for (const [index, token] of tokens.entries()) {
-    if (token.type !== 'heading_open') continue
-    const label = tokens[index + 1].children.map(child =>
-      child.type === 'text' || child.type === 'code_inline' ? child.content : '').join('')
+    if (token.type !== 'heading_open') {
+      // Index what the reader sees, including XAML members, without link URLs or HTML.
+      if (sections.length && (token.type === 'inline' || token.type === 'fence')) {
+        const text = token.children?.map(child => child.content).join(' ') ?? token.content
+        sections.at(-1).words.push(text)
+      }
+      continue
+    }
+    const label = headingLabel(tokens[index + 1])
     const id = anchors.slug(label)
     token.attrSet('id', id)
     headings.add(id)
+    sections.push({ id, label, words: [] })
     if (token.tag === 'h1') {
       if (title) throw new Error(`Multiple main headings in ${guide.source}`)
       title = { label, id }
@@ -252,11 +263,12 @@ const rendered = [...guides, ...tutorials].map(guide => {
     }
   }
   if (!title) throw new Error(`Missing main heading in ${guide.source}`)
-  return { ...guide, tokens, title, headings }
+  return { ...guide, tokens, title, headings, sections }
 })
 const bySource = new Map(rendered.map(page => [page.source, page]))
 
 function guideLink(link, page) {
+  if (link.startsWith(site)) return link.slice(site.length) || 'index.html'
   const repositoryLink = link.startsWith(blob)
   if (!repositoryLink && (/^[a-z][a-z\d+.-]*:|^\/\//i.test(link))) return link
 
@@ -287,16 +299,43 @@ markdown.renderer.rules.th_open = (tokens, index, options, page, renderer) => {
   return renderer.renderToken(tokens, index, options)
 }
 
+const renderFence = markdown.renderer.rules.fence
+const languages = new Map([
+  ['xml', 'XAML'], ['xaml', 'XAML'], ['csharp', 'C#'], ['cs', 'C#'],
+  ['powershell', 'PowerShell'], ['pwsh', 'PowerShell'], ['json', 'JSON'],
+  ['sh', 'Shell'], ['bash', 'Shell']
+])
+markdown.renderer.rules.fence = (tokens, index, options, page, renderer) => {
+  const lang = tokens[index].info.trim().toLowerCase()
+  const label = lang === 'xml' && /<(?:Project|PropertyGroup|ItemGroup)\b/.test(tokens[index].content)
+    ? 'MSBuild' : languages.get(lang)
+  const code = renderFence(tokens, index, options, page, renderer).replace('<pre>', '<pre tabindex="0">')
+  if (!label) return code
+  const id = 'sample-' + index
+  return `<figure class="panel guide-snippet">
+  <figcaption class="panel-header">
+    <span>${label}</span>
+    <span class="copy-control">
+      <button type="button" command="--copy" commandfor="${id}" aria-label="Copy ${label} example" hidden>Copy</button>
+      <span class="copy-status" role="status"></span>
+    </span>
+  </figcaption>
+  ${code.replace('<code ', `<code id="${id}" `)}
+</figure>\n`
+}
+
 const sidebarGroups = [
-  { heading: 'Overview', files: ['index.html', 'getting-started.html', 'checkout.html', 'migration.html'] },
-  { heading: 'Reference', files: ['syntax.html', 'xaml.html', 'diagnostics.html', 'binding-profiler.html', 'expression-hot-reload.html', 'compatibility.html', 'comparison.html'] },
+  { heading: 'Get started', files: ['index.html', 'getting-started.html', 'checkout.html', 'migration.html', 'upgrade-3.html'] },
+  { heading: 'Reference', files: ['syntax.html', 'xaml.html', 'diagnostics.html', 'compatibility.html'] },
   { heading: 'Controls', collapsible: true, files: ['controls.html', 'inputs.html', 'specialized.html', 'layout.html', 'feedback.html'] },
-  { heading: 'Data and editing', collapsible: true, files: ['editing-forms.html', 'grid-editing.html', 'grid-paste.html', 'collections.html', 'details.html', 'async-state.html'] },
-  { heading: 'Upgrades & Components', collapsible: true, files: ['upgrade-3.html', 'upgrade-2.html', 'forms.html', 'components.html', 'control-flow.html', 'compact-settings.html'] },
+  { heading: 'Data and editing', collapsible: true, files: ['editing-forms.html', 'grid-editing.html', 'grid-paste.html', 'large-data.html', 'collections.html', 'details.html', 'async-state.html'] },
+  { heading: 'Tools and performance', collapsible: true, files: ['binding-profiler.html', 'expression-hot-reload.html', 'compact-settings.html', 'comparison.html', 'setup.html'] },
+  { heading: 'Earlier versions', collapsible: true, files: ['upgrade-2.html', 'sourcegen.html'] },
   {
-    heading: 'Guides',
+    heading: 'XAML and components',
     collapsible: true,
     files: [
+      'forms.html', 'components.html', 'control-flow.html',
       'strongly-typed-bindings-wpf.html',
       'x-datatype-wpf.html',
       'wpf-compiled-bindings.html',
@@ -311,11 +350,17 @@ const pageLabels = new Map([
   ...guides.map(item => [item.file, item.label]),
   ...tutorials.map(item => [item.file, item.label]),
   ['getting-started.html', 'Quickstart'],
-  ['comparison.html', 'Binding comparison'],
+  ['comparison.html', 'Benchmarks and comparison'],
+  ['checkout.html', 'Checkout example'],
 ])
 
+const menuFiles = sidebarGroups.flatMap(group => group.files)
+for (const file of pageLabels.keys()) {
+  if (menuFiles.filter(item => item === file).length !== 1) throw new Error(`Expected one navigation entry for ${file}`)
+}
+
 function renderSidebar(currentFile) {
-  return sidebarGroups.map(group => {
+  const groups = sidebarGroups.map(group => {
     const items = group.files.map(file =>
       `<li><a href="${file}"${file === currentFile ? ' aria-current="page"' : ''}>${escape(pageLabels.get(file))}</a></li>`
     ).join('\n          ')
@@ -335,6 +380,22 @@ function renderSidebar(currentFile) {
         </ul>
       </section>`
   }).join('\n      ')
+  return `<search class="doc-search" hidden>
+        <label for="guide-query">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+            <circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/>
+          </svg>
+          <input type="search" id="guide-query" placeholder="Search docs" aria-label="Search docs" aria-controls="guide-matches"
+                 maxlength="512" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </label>
+        <p role="status"></p>
+        <ul id="guide-matches"></ul>
+      </search>
+      <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="guide-nav" hidden>Guides</button>
+      <nav id="guide-nav" aria-label="Guides">
+        ${groups}
+      </nav>`
 }
 
 function document(page) {
@@ -400,9 +461,16 @@ ${markdown.renderer.render(page.tokens, markdown.options, page)}      </article>
 `
 }
 
+// Include the gallery in search without maintaining a second list of its examples.
+const examples = []
+function visibleText(node) {
+  return node.nodeName === '#text' ? node.value : (node.childNodes ?? []).map(visibleText).join('')
+}
+
 function inspectHtml(html, name) {
   const ids = new Set()
   const links = []
+  const references = []
   function visit(node) {
     for (const { name: attribute, value } of node.attrs ?? []) {
       if (attribute === 'id') {
@@ -410,10 +478,22 @@ function inspectHtml(html, name) {
         ids.add(value)
       }
       if (attribute === 'href' || attribute === 'src') links.push(value)
+      if (['aria-controls', 'aria-describedby', 'aria-labelledby', 'commandfor', 'for'].includes(attribute)) {
+        references.push(...value.split(/\s+/))
+      }
+    }
+    if (name === 'index.html' && node.tagName === 'section' && node.attrs.some(a => a.name === 'class' && a.value === 'example')) {
+      const id = node.attrs.find(a => a.name === 'id')?.value
+      const heading = node.childNodes.find(child => child.tagName === 'h2')
+      if (!heading || !id) throw new Error('Gallery examples need a heading and an id')
+      examples.push({ id, label: visibleText(heading), words: [visibleText(node)] })
     }
     for (const child of node.childNodes ?? []) visit(child)
   }
   visit(parse(html))
+  for (const id of references) {
+    if (!ids.has(id)) throw new Error(`Missing target #${id} in ${name}`)
+  }
   return { ids, links }
 }
 
@@ -426,12 +506,36 @@ if (!indexTemplate.includes('<!-- SIDEBAR -->')) {
 pages.set('index.html', indexTemplate.replace('<!-- SIDEBAR -->', renderSidebar('index.html')))
 const html = new Map(pages)
 const inspected = new Map([...html].map(([name, body]) => [name, inspectHtml(body, name)]))
-const assets = new Set([...gallery, ...pages.keys(), 'llms.txt', 'robots.txt', 'sitemap.xml'])
+const assets = new Set(['topics.js', ...gallery, ...pages.keys(), 'llms.txt', 'robots.txt', 'sitemap.xml'])
 const sitePath = new URL(site).pathname
+// A guide may link to a heading in a repository-only document, or outside
+// the excerpt published on Pages. Check those links against the full source.
+const listings = new MarkdownIt({ html: true })
+const repositoryAnchors = new Map()
+function hasRepositoryTarget(target) {
+  const file = decodeURIComponent(target.pathname.slice(new URL(blob).pathname.length))
+  const path = join(source, file)
+  if (!existsSync(path)) return false
+  if (!target.hash || !file.endsWith('.md')) return true
+  if (!repositoryAnchors.has(file)) {
+    const tokens = listings.parse(readFileSync(path, 'utf8'), {})
+    const anchors = new Slugger()
+    const ids = inspectHtml(listings.renderer.render(tokens, listings.options, {}), file).ids
+    for (const [i, token] of tokens.entries()) {
+      if (token.type === 'heading_open') ids.add(anchors.slug(headingLabel(tokens[i + 1])))
+    }
+    repositoryAnchors.set(file, ids)
+  }
+  return repositoryAnchors.get(file).has(decodeURIComponent(target.hash.slice(1)))
+}
+
 function checkPagesLinks(name, links, base) {
   for (const link of links) {
     if (!base && !URL.canParse(link)) throw new Error(`Use an absolute URL in ${name}: ${link}`)
     const target = new URL(link, base)
+    if (target.href.startsWith(blob) && !hasRepositoryTarget(target)) {
+      throw new Error(`Broken repository link from ${name}: ${link}`)
+    }
     if (target.origin !== new URL(site).origin) continue
     const file = decodeURIComponent(target.pathname.slice(sitePath.length)) || 'index.html'
     const fragment = decodeURIComponent(target.hash.slice(1))
@@ -444,8 +548,12 @@ function checkPagesLinks(name, links, base) {
 
 for (const [name, { links }] of inspected) checkPagesLinks(name, links, site + name)
 
+for (const name of ['README.md', 'CHANGELOG.md', 'docs/NativeDevelopment.md', 'docs/NativePublication.md', 'docs/Roadmap.md']) {
+  const document = listings.render(readFileSync(join(source, name), 'utf8'))
+  checkPagesLinks(name, inspectHtml(document, name).links, blob + name)
+}
+
 // NuGet strips relative links. The Marketplace also references images hosted on Pages.
-const listings = new MarkdownIt({ html: true })
 for (const name of ['docs/nuget/README.md', 'docs/nuget/Tool.md', 'docs/nuget/VsixOverview.md', 'docs/Controls.md']) {
   const listing = listings.render(readFileSync(join(source, name), 'utf8'))
   checkPagesLinks(name, inspectHtml(listing, name).links)
@@ -457,6 +565,23 @@ mkdirSync(output)
 const verification = 'google8f04938b5b676ab7.html'
 for (const asset of [...gallery, verification]) copyFileSync(join(galleryRoot, asset), join(output, asset))
 for (const [name, body] of pages) writeFileSync(join(output, name), body)
+
+// A static script also works when opening the built guides directly from disk.
+// Retain each word once per section so examples can be searched without storing their text.
+const searchable = [...rendered, { file: 'index.html', sections: examples }]
+const topics = searchable.flatMap(page => page.sections.map(({ id, label, words }, index) => {
+  if (!inspected.get(page.file).ids.has(id)) throw new Error(`Missing search target ${page.file}#${id}`)
+  const body = [index === 0 ? page.description : '', ...words].join(' ').toLowerCase()
+  // Keep qualified names intact so tx:For doesn't also match tx:Form.
+  const terms = body.match(/[\p{L}\p{N}]+(?:[.:][\p{L}\p{N}]+)*(?:\+[\p{L}\p{N}.]+)?/gu) ?? []
+  // The shared compiler reference groups related IDs in ranges such as TX0810–TX0830.
+  for (const [, prefix, start, end] of body.matchAll(/\b(tx|axsg)(\d{4})–\1(\d{4})\b/g)) {
+    for (let n = Number(start) + 1; n < Number(end); n++) terms.push(prefix + String(n).padStart(4, '0'))
+  }
+  const unique = [...new Set(terms.filter(word => word.length > 1 && /\p{L}/u.test(word)))]
+  return [page.file + '#' + id, pageLabels.get(page.file), label, unique.join(' ')]
+}))
+writeFileSync(join(output, 'topics.js'), `const guideTopics = ${JSON.stringify(topics)}\n`)
 
 // Keep the machine-readable entry points in sync with the published guides.
 const urls = [...html.keys()].map(file => site + (file === 'index.html' ? '' : file))

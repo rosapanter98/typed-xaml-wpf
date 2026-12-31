@@ -130,8 +130,10 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 constantEvidence = constants.Snapshot;
             }
             var manifest = CreateManifest(referencedResources, constantEvidence);
+            if (Log.HasLoggedErrors) return false;
             var peerHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var signature = InputSignature(manifest, launch, snapshotHashes, peerHashes, out var sharedInputs);
+            var signature = InputSignature(manifest, launch, snapshotHashes, peerHashes, out var fingerprints);
+            var sharedInputs = fingerprints?.SharedInputs ?? string.Empty;
             profile?.InputsReady();
             bool repair;
             NativePublication? publication;
@@ -151,7 +153,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     SetOutputs(publication);
                 }
             }
-            profile?.Checked(PreparationSkipped, repair, publication, sharedInputs);
+            profile?.Checked(PreparationSkipped, repair, publication, fingerprints);
             if (!PreparationSkipped)
             {
                 staging = store.NewStagingDirectory();
@@ -170,14 +172,17 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     var warnings = new List<BuildWarningEventArgs>();
                     // Only the previous verified publication knows which generators ran.
                     // Keep SDK, Toolkit, peer-free and explicit workers isolated.
+                    // A source-only edit can reuse this process but WriteCompilerRequest
+                    // still requires the complete shared inputs before reusing any page.
                     var prior = publication?.Document.DocumentElement;
                     string? automaticScope = null;
+                    var workerInputs = fingerprints!.WorkerInputs;
                     if (AutomaticCompilerReuse && !ReuseCompilerProcess && prior != null &&
-                        prior.GetAttribute("SharedInputs") == sharedInputs)
+                        prior.GetAttribute("WorkerInputs") == workerInputs)
                     {
-                        if (prior.GetAttribute("PeerFree") == "true") automaticScope = "peer-free";
-                        else if (prior.GetAttribute("ToolkitReuse") == "true") automaticScope = sharedInputs;
-                        else if (CheckSdkGenerators && prior.GetAttribute("SdkReuse") == "true") automaticScope = "sdk:" + sharedInputs;
+                        if (prior.GetAttribute("PeerFree") == "true") automaticScope = "peer-free:" + workerInputs;
+                        else if (prior.GetAttribute("ToolkitReuse") == "true") automaticScope = "toolkit:" + workerInputs;
+                        else if (CheckSdkGenerators && prior.GetAttribute("SdkReuse") == "true") automaticScope = "sdk:" + workerInputs;
                         else if (prior.GetAttribute("ReuseBlockedBy") is { Length: > 0 } blocker)
                             Log.LogMessage(MessageImportance.Low, "Typed XAML starts a new compiler process because {0} is not known to be safe to reuse. " +
                                 "Set TypedXamlReuseCompilerProcess to true to allow it.", blocker);
@@ -187,7 +192,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     profile?.CompilerFinished();
                     candidate = LoadXml(Path.Combine(candidateRoot, "outputs.xml"));
                     RecordWarnings(candidate, warnings);
-                    candidate.DocumentElement!.SetAttribute("SharedInputs", sharedInputs);
+                    fingerprints.Stamp(candidate.DocumentElement!);
                 }
                 // Reject incomplete candidates before installing any immutable files. Build
                 // MSBuild items only from the final publication, never from private staging.
@@ -206,7 +211,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     Log.LogMessage(MessageImportance.Low, "Typed XAML reused {0} of {1} prepared pages.", reused.Count, Pages.Length);
                 }
                 using var mutation = store.AcquireMutation(ThrowIfCancelled);
-                var prepared = store.Prepare(manifest, signature, candidate, candidateRoot, staging, publication, sharedInputs);
+                var prepared = store.Prepare(manifest, signature, candidate, candidateRoot, staging, publication, fingerprints?.WorkerInputs);
                 SetOutputs(prepared);
                 lock (gate)
                 {
@@ -284,78 +289,85 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     private static void WriteCompilerRequest(string outputPath, XmlDocument manifest, ITaskItem[] referencedResources, string constantEvidence,
         Dictionary<string, string> snapshotHashes, Dictionary<string, string> peerHashes, string sharedInputs, NativePublication? previous)
     {
-        var request = (XmlDocument)manifest.CloneNode(deep: true);
-        // Forward the complete non-page input signature, including reference contents.
-        // Individual reference snapshots are not part of the compiler request.
-        request.DocumentElement!.SetAttribute("SharedInputs", NativeInputFile.SnapshotNamespace, sharedInputs);
+        // Overlay private snapshot attributes as we stream the request. The retained
+        // manifest stays untouched, including custom AdditionalFiles metadata.
+        const string ns = NativeInputFile.SnapshotNamespace;
+        using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        using var writer = new XmlTextWriter(new StreamWriter(output, new UTF8Encoding(false), 16384));
+        var root = manifest.DocumentElement!;
+        Start(root);
+        writer.WriteAttributeString("xmlns", "snapshot", null, ns);
+        writer.WriteAttributeString("snapshot", "SharedInputs", ns, sharedInputs);
+        if (constantEvidence.Length != 0)
+            writer.WriteAttributeString("snapshot", "ResourceConstantFingerprints", ns, constantEvidence);
+
         var prior = previous?.Document.DocumentElement;
+        Dictionary<string, XmlElement>? pages = null;
         // Keep diagnostic ordering and warning promotion in the compiler's
         // normal page pass. Informational coverage can follow unchanged pages.
         if (previous is not null && prior is not null && prior.GetAttribute("SharedInputs") == sharedInputs &&
             prior.HasAttribute("BindingContext") && !previous.HasBlockingWarnings)
         {
-            var pages = new Dictionary<string, XmlElement>(StringComparer.OrdinalIgnoreCase);
+            pages = new Dictionary<string, XmlElement>(StringComparer.OrdinalIgnoreCase);
             foreach (var page in previous.Outputs.Where(entry => entry.Name == "Page"))
             {
                 var orig = page.GetAttribute("OriginalPath");
                 if (!previous.NeedsWarningCheck(orig) && !pages.ContainsKey(orig)) pages.Add(orig, page);
             }
-            request.DocumentElement!.SetAttribute("PreviousBindingContext", NativeInputFile.SnapshotNamespace,
-                prior.GetAttribute("BindingContext"));
-            foreach (XmlElement item in request.SelectNodes("/NativeCompilation/Pages/Item")!)
+            writer.WriteAttributeString("snapshot", "PreviousBindingContext", ns, prior.GetAttribute("BindingContext"));
+        }
+
+        foreach (XmlElement section in root)
+        {
+            var catalog = section.Name == "ReferencedResourcePages";
+            if (!catalog && !HasSnapshot(section.Name))
             {
+                section.WriteTo(writer);
+                continue;
+            }
+            Start(section);
+            var index = 0;
+            foreach (XmlElement item in section)
+            {
+                Start(item);
                 var path = item.GetAttribute("Path");
-                if (pages.TryGetValue(path, out var page) && snapshotHashes.TryGetValue(path, out var digest) &&
-                    page.GetAttribute("InputHash") == digest)
-                    item.SetAttribute("PreviousSupport", NativeInputFile.SnapshotNamespace, page.GetAttribute("BindingSupport"));
+                if (catalog)
+                    writer.WriteAttributeString("CatalogContent", referencedResources[index++].GetMetadata("CatalogContent"));
+                else if (snapshotHashes.TryGetValue(path, out var digest))
+                {
+                    if (section.Name == "Pages" && pages is not null && pages.TryGetValue(path, out var page) &&
+                        page.GetAttribute("InputHash") == digest)
+                        writer.WriteAttributeString("snapshot", "PreviousSupport", ns, page.GetAttribute("BindingSupport"));
+                    writer.WriteAttributeString("snapshot", NativeInputFile.SnapshotHashAttribute, ns, digest);
+                }
+                item.WriteContentTo(writer);
+                writer.WriteEndElement();
             }
+            writer.WriteEndElement();
         }
 
-        else if (previous is not null)
-        {
-            // A changed compilation still needs every semantic check. Supply only
-            // output fingerprints so identical results need not be staged again.
+        // A changed compilation still needs every semantic check. Supply only
+        // output fingerprints so identical results need not be staged again.
+        if (previous is not null && pages is null)
             foreach (var entry in previous.Objects)
-            {
-                var file = request.CreateElement("PreviousObject", NativeInputFile.SnapshotNamespace);
-                file.SetAttribute("Path", entry.Key);
-                file.SetAttribute("SHA256", entry.Value.Digest);
-                request.DocumentElement!.AppendChild(file);
-            }
-        }
-
-        // Keep the analyzer probe set private to this request, including sibling DLLs.
+                WriteFile("PreviousObject", entry.Key, entry.Value.Digest);
         foreach (var peer in peerHashes)
+            WriteFile("PeerFile", peer.Key, peer.Value);
+        writer.WriteEndElement();
+
+        void Start(XmlElement element)
         {
-            var file = request.CreateElement("PeerFile", NativeInputFile.SnapshotNamespace);
-            file.SetAttribute("Path", peer.Key);
-            file.SetAttribute("SHA256", peer.Value);
-            request.DocumentElement!.AppendChild(file);
+            writer.WriteStartElement(element.Name);
+            foreach (XmlAttribute attribute in element.Attributes) attribute.WriteTo(writer);
         }
 
-        // Tie preparation to the text bytes already hashed into the signature.
-        // These digests belong to this private request, not to the retained context.
-        foreach (XmlElement group in request.DocumentElement!)
+        void WriteFile(string name, string path, string digest)
         {
-            if (!HasSnapshot(group.Name)) continue;
-            foreach (XmlElement item in group)
-                if (snapshotHashes.TryGetValue(item.GetAttribute("Path"), out var digest))
-                    item.SetAttribute(NativeInputFile.SnapshotHashAttribute, NativeInputFile.SnapshotNamespace, digest);
+            writer.WriteStartElement("snapshot", name, ns);
+            writer.WriteAttributeString("Path", path);
+            writer.WriteAttributeString("SHA256", digest);
+            writer.WriteEndElement();
         }
-
-        // Runtime constants and BAML are observations of the current resolved implementation.
-        // A later standalone replay of the retained manifest cannot reuse that observation.
-        if (constantEvidence.Length != 0)
-            request.DocumentElement!.SetAttribute("ResourceConstantFingerprints", NativeInputFile.SnapshotNamespace, constantEvidence);
-        // Pass referenced resource snapshots without asking the compiler to reopen them.
-        var entries = request.SelectNodes("/NativeCompilation/ReferencedResourcePages/Item")!;
-        for (int i = 0; i < referencedResources.Length; i++)
-            ((XmlElement)entries[i]!).SetAttribute("CatalogContent", referencedResources[i].GetMetadata("CatalogContent"));
-        // Each request lives in a new private staging directory. Stream it
-        // directly instead of building a second UTF-16 copy for comparison.
-        using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-        using var writer = new XmlTextWriter(new StreamWriter(output, new UTF8Encoding(false), 16384));
-        request.WriteTo(writer);
     }
 
     private XmlDocument CreateManifest(ITaskItem[] referencedResources, string constantEvidence)
@@ -405,7 +417,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         Add("Analyzers", Analyzers);
         Add("AdditionalFiles", AdditionalFiles, "SourceItemGroup", "TargetPath");
         Add("AnalyzerConfigs", AnalyzerConfigs);
-        Add("Pages", Pages, "TargetPath", "SourceItemGroup", "PhysicalTargetPath", "NamespaceOnly");
+        Add("Pages", Pages, "TargetPath", "SourceItemGroup", "PhysicalTargetPath", "NamespaceOnly", "TypedXamlActiveBranches");
         Add("ContextPages", ContextPages, "TargetPath", "SourceItemGroup", "PhysicalTargetPath", "NamespaceOnly");
         if (referencedResources.Length != 0)
             Add("ReferencedResourcePages", referencedResources, "TargetPath", "AssemblyName", "AssemblyIdentity", "CatalogDigest");
@@ -441,7 +453,14 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                         "NamespaceOnly" => "WxsgNamespaceOnly",
                         _ => key
                     } : key;
-                    entry.SetAttribute(key, item.GetMetadata(sourceKey));
+                    var value = item.GetMetadata(sourceKey);
+                    // MSBuild conditions consider "off" equal to "false".
+                    // Use the same Boolean grammar as the compiler and editor.
+                    if (name == "Pages" && key == "TypedXamlActiveBranches" && value.Length != 0 &&
+                        !bool.TryParse(value, out _))
+                        Log.LogError(null, "TX0304", null, null, 0, 0, 0, 0,
+                            "TypedXamlActiveBranches on '{0}' must be true or false.", item.ItemSpec);
+                    entry.SetAttribute(key, value);
                 }
                 group.AppendChild(entry);
             }
@@ -457,15 +476,16 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         (string.IsNullOrWhiteSpace(SkipGenerators) || !SkipGenerators.Split(',').Any(item => item.Trim() == "*"));
 
     private string InputSignature(XmlDocument manifest, NativeCompilerLaunch? launch,
-        Dictionary<string, string> snapshotHashes, Dictionary<string, string> peerHashes, out string sharedInputs)
+        Dictionary<string, string> snapshotHashes, Dictionary<string, string> peerHashes, out NativeInputSignatures? fingerprints)
     {
-        sharedInputs = string.Empty;
+        fingerprints = null;
         using var hash = SHA256.Create();
         // An empty publication forwards the declared parent context to WPF. The
         // temporary and final SDK compilers already track the actual file contents.
         if (launch is null)
             return HashText(hash, "native-empty-inputs-v1\n" + manifest.OuterXml);
 
+        fingerprints = new NativeInputSignatures(manifest.DocumentElement!, launch.Identity);
         // The compiler does not load peer generators for a resource-only audit.
         // Keep their identities in the forwarded manifest for the real WPF build.
         var preparePeers = Pages.Length != 0;
@@ -480,10 +500,12 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // so apply stamp requirements after collecting all project text paths.
         foreach (XmlElement group in manifest.DocumentElement!)
         {
+            var category = fingerprints.AddSection(group);
             if (group.Name == "ReferencedResourcePages") continue;
             foreach (XmlElement item in group)
             {
                 var path = item.GetAttribute("Path");
+                fingerprints.Register(category, path);
                 if (preparePeers || group.Name != "Analyzers") paths.Add(path);
                 if (group.Name is "References" or "Analyzers") stamped.Add(path);
                 if (group.Name == "References") contentPaths.Add(path);
@@ -535,12 +557,14 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         }
         contentPaths.UnionWith(peerHashes.Keys);
         var projectConfig = Path.Combine(ProjectDirectory, "xaml-sourcegen.config.json");
+        fingerprints.Configuration(projectConfig);
         paths.Add(projectConfig);
         // Project text inputs and reference assemblies can change without changing file length or timestamp.
         contentPaths.Add(projectConfig);
         if (!string.IsNullOrWhiteSpace(RuleSet))
         {
             var ruleSetPath = FullPath(RuleSet);
+            fingerprints.Configuration(ruleSetPath);
             paths.Add(ruleSetPath);
             contentPaths.Add(ruleSetPath);
         }
@@ -548,8 +572,6 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // Page order, paths and metadata are shared. Only the contents of a selected page
         // may vary independently, and the compiler must also prove its semantic context.
         var selected = new HashSet<string>(Pages.Select(page => FullPath(page.ItemSpec)), StringComparer.OrdinalIgnoreCase);
-        var pageInputs = new StringBuilder();
-        var commonInputs = new StringBuilder(manifest.OuterXml).Append('\n').Append(launch.Identity);
         // Workers only read the captured metadata and existing snapshots. Fold the
         // results in the original sorted order after all parallel reads have joined.
         (string Path, string Metadata, string? Digest) ReadSignature(string path)
@@ -583,14 +605,11 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         Array.Sort(orderedPaths, StringComparer.OrdinalIgnoreCase);
         foreach (var (path, metadata, digest) in NativeFileBatch.Process(orderedPaths, ReadSignature))
         {
-            var text = selected.Contains(path) ? pageInputs : commonInputs;
-            text.Append('\n').Append(path).Append('|').Append(metadata);
+            fingerprints.Add(path, metadata, digest, selected.Contains(path));
             if (snapshotPaths.Contains(path)) snapshotHashes[path] = digest ?? NativeInputFile.MissingSnapshot;
             if (peerHashes.ContainsKey(path)) peerHashes[path] = digest ?? NativeInputFile.MissingSnapshot;
-            if (digest != null) text.Append('|').Append(digest);
         }
-        sharedInputs = HashText(hash, commonInputs.ToString());
-        return HashText(hash, sharedInputs + pageInputs);
+        return fingerprints.Finish(hash);
     }
 
     private static string HashText(SHA256 hash, string text) =>
@@ -799,7 +818,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     private static XmlDocument LoadXml(string path)
     {
         var xml = new XmlDocument { XmlResolver = null };
-        using var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        // This is a local candidate path, including any literal URI characters.
+        using var file = File.OpenRead(path);
+        using var reader = XmlReader.Create(file, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
         xml.Load(reader);
         return xml;
     }

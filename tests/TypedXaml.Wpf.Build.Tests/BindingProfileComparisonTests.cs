@@ -44,6 +44,73 @@ public sealed partial class BindingProfileTests
         finally { File.Delete(path); }
     }
 
+    private static string BranchSnapshot(bool enabled, int skipped, bool trigger = false)
+    {
+        var branch = JsonSerializer.SerializeToNode(Entry('a', 7, engine: trigger ? "direct-trigger" : "direct"))!.AsObject();
+        branch["member"] = trigger ? "IsLive, IsDelayed" : "expression";
+        if (trigger) branch["target"] = "MultiDataTrigger.FontWeight";
+        branch["branchSignals"] = 9;
+        branch["skippedSignals"] = skipped;
+        branch["activeBranches"] = enabled;
+        var unseen = JsonSerializer.SerializeToNode(Entry('b', 12, evaluations: 0, ticks: 0))!.AsObject();
+        unseen["writes"] = 0;
+        return Snapshot([branch, unseen, Entry('c', 22, engine: "wpf")]).Replace("\"schemaVersion\":2", "\"schemaVersion\":3");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_measured_inactive_signals_recommend_active_tracking_and_unvisited_sites_stay_distinct(bool trigger)
+    {
+        var off = BranchSnapshot(false, 6, trigger);
+        var on = BranchSnapshot(true, 6, trigger);
+        var report = await Report(off, "--json", "--sort", "skipped");
+        Assert.True(report.ExitCode == 0, report.Stderr);
+        using var json = JsonDocument.Parse(report.Stdout);
+        var summary = json.RootElement.GetProperty("summary");
+        Assert.Equal(1, summary.GetProperty("measured").GetInt32());
+        Assert.Equal(1, summary.GetProperty("untouched").GetInt32());
+        Assert.Equal(1, summary.GetProperty("unobserved").GetInt32());
+        Assert.Equal(6, summary.GetProperty("potentialSkips").GetInt32());
+        Assert.Equal(JsonValueKind.Null, summary.GetProperty("actualSkips").ValueKind);
+        var rows = json.RootElement.GetProperty("bindings");
+        Assert.Equal("try-active-branches", rows[0].GetProperty("recommendation").GetString());
+        Assert.Equal("untouched", rows[1].GetProperty("status").GetString());
+        Assert.Equal("unobserved", rows[2].GetProperty("status").GetString());
+        var human = await Report(off);
+        Assert.Contains("6/9 potential skips", human.Stdout);
+        Assert.Contains("TypedXamlActiveBranches=true", human.Stdout);
+        Assert.DoesNotContain("TypedXamlActiveBranches", (await Report(on)).Stdout);
+        Assert.DoesNotContain("TypedXamlActiveBranches", (await Report(BranchSnapshot(false, 0, trigger))).Stdout);
+        var change = await Compare(off, on, "--json", "--sort", "source");
+        Assert.True(change.ExitCode == 0, change.Stderr);
+        using var compare = JsonDocument.Parse(change.Stdout);
+        Assert.Equal(2, compare.RootElement.GetProperty("summary").GetProperty("comparablePairs").GetInt32());
+        Assert.Equal(1, compare.RootElement.GetProperty("summary").GetProperty("measuredPairs").GetInt32());
+        var pair = compare.RootElement.GetProperty("bindings")[0];
+        Assert.Equal(JsonValueKind.Null, pair.GetProperty("delta").GetProperty("skippedSignals").ValueKind);
+        Assert.Equal(6, pair.GetProperty("after").GetProperty("skippedSignals").GetInt32());
+        Assert.Equal(JsonValueKind.Null, pair.GetProperty("after").GetProperty("recommendation").ValueKind);
+    }
+
+    [Theory]
+    [InlineData("\"branchSignals\":9", "\"branchSignals\":0")]
+    [InlineData("\"branchSignals\":9", "\"branchSignals\":5")]
+    [InlineData("\"skippedSignals\":6", "\"skippedSignals\":-1")]
+    [InlineData("\"activeBranches\":false", "\"activeBranches\":null")]
+    [InlineData(",\"activeBranches\":false", "")]
+    [InlineData("\"schemaVersion\":3", "\"schemaVersion\":2")]
+    [InlineData("\"expression\"", "\"Quantity\"")]
+    public async Task Inconsistent_branch_metadata_is_never_an_optimization_recommendation(string before, string after)
+    {
+        var profile = BranchSnapshot(false, 6);
+        var invalid = profile.Replace(before, after);
+        Assert.NotEqual(profile, invalid);
+        var report = await Report(invalid, "--json");
+        Assert.Equal(1, report.ExitCode);
+        Assert.Empty(report.Stdout);
+    }
+
     [Fact]
     public async Task Comparison_preserves_signed_changes_across_clocks_moved_lines_and_engine_changes()
     {

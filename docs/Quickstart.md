@@ -1,21 +1,125 @@
 # Quickstart
 
-**TypedXaml.Wpf** checks WPF bindings at build time and compiles into your app with **no extra runtime DLLs**. Works with C# WPF projects on Windows (.NET 8+ SDK).
+Build a WPF window that checks a binding at compile time. Type into a text
+box to change a label, then introduce a typo to see exactly where the build
+fails. Use Windows and the .NET 10 or 11 SDK for this walkthrough.
+The [build host minimum](WpfCompatibility.md#build-hosts) is the .NET 8 SDK.
 
-## 1. Create a WPF project and install the packages
+[Use an existing project](#use-typed-xaml-in-an-existing-app) · [Use the MVVM Toolkit](#use-the-mvvm-toolkit)
 
-```powershell
+<a id="create-a-project"></a>
+
+## Create a project and install the package
+
+Run these commands in a terminal. The core package adds no runtime DLLs.
+
+~~~powershell
+dotnet new wpf -n NameDemo
+Set-Location NameDemo
+dotnet add package TypedXaml.Wpf
+~~~
+
+## Start with one typed view
+
+Replace `MainWindow.xaml`. The `tx:Scope.DataType` attribute tells the
+compiler which type owns `Name`. WPF still gets the instance from
+`DataContext`.
+
+~~~xml
+<Window x:Class="NameDemo.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NameDemo"
+        xmlns:tx="urn:typed-xaml"
+        tx:Scope.DataType="local:NameEditor"
+        Title="Name demo" Width="320" Height="160">
+    <StackPanel Margin="16" tx:StackPanel.Spacing="8">
+        <TextBox Text="{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock Text="{tx:Expression Code='Name.Length is > 0 ? &quot;Ready&quot; : &quot;Enter a name&quot;'}" />
+    </StackPanel>
+</Window>
+~~~
+
+Replace `MainWindow.xaml.cs` with the window and its view model.
+
+~~~csharp
+using System.ComponentModel;
+using System.Windows;
+
+namespace NameDemo;
+
+public partial class MainWindow : Window
+{
+    public MainWindow()
+    {
+        InitializeComponent();
+        DataContext = new NameEditor();
+    }
+}
+
+public sealed class NameEditor : INotifyPropertyChanged
+{
+    private string name = "";
+
+    public string Name
+    {
+        get => name;
+        set
+        {
+            if (name == value) return;
+            name = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+~~~
+
+## Check the result
+
+1. Run `dotnet run`. The label starts at **Enter a name**. Type a letter
+   and it changes to **Ready**. Delete the letter to reset it.
+2. Close the window. Change `tx:Bind Name` to `tx:Bind Naem` in the
+   text box and run `dotnet build`.
+3. The build reports [TX0215](Diagnostics.md#tx0215) in `MainWindow.xaml`.
+   Restore `Name` and rebuild.
+
+The text box writes to the model on each keystroke because it uses
+`UpdateSourceTrigger=PropertyChanged`. The model raises `PropertyChanged`
+so the label can update. If your label stays blank, check the runtime
+`DataContext` first.
+
+## Use Typed XAML in an existing app
+
+Run `dotnet add package TypedXaml.Wpf` in the C# WPF project directory.
+Keep your existing window class and `DataContext`.
+
+1. Add `xmlns:tx="urn:typed-xaml"` and the namespace for your model,
+   for example `xmlns:vm="clr-namespace:MyApp.ViewModels"`.
+2. Add `tx:Scope.DataType="vm:OrderViewModel"` to the window or a panel.
+   Use your model's type name. With 3.11, you can also
+   [infer the type from the window constructor](DataType.md#infer-the-root-type-from-a-constructor).
+3. Change one `{Binding OrderNumber}` to `{tx:Bind OrderNumber}`.
+   Keep any mode, update trigger and validation settings you already use.
+   Run `dotnet build`. Other bindings can stay as they are.
+
+The [migration guide](Migration.md) shows how to preview conversions and
+find broken paths. See [WPF compatibility](WpfCompatibility.md) for supported projects.
+
+## Use the MVVM Toolkit
+
+This optional example uses `[ObservableProperty]` to generate notifications.
+Start in a **new directory** so the project sits outside `NameDemo`.
+
+~~~powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
 dotnet add package TypedXaml.Wpf
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
-```
+~~~
 
-Typed XAML automatically discovers views that declare `xmlns:tx="urn:typed-xaml"` (or use 2.0 compact syntax) — no `.csproj` edits required. `CommunityToolkit.Mvvm` is optional and only used here for observable properties.
-
-## 2. Replace the window and run it
-
-In `MainWindow.xaml`, `tx:Scope.DataType` tells the compiler which view model to check while WPF reads the runtime `DataContext` as usual.
+Replace `MainWindow.xaml` in `CheckoutDemo`.
 
 ```xml
 <Window x:Class="CheckoutDemo.MainWindow"
@@ -33,7 +137,7 @@ In `MainWindow.xaml`, `tx:Scope.DataType` tells the compiler which view model to
 </Window>
 ```
 
-Replace `MainWindow.xaml.cs` with the following:
+Replace `MainWindow.xaml.cs` with this code.
 
 ```csharp
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -62,35 +166,35 @@ public sealed partial class CheckoutViewModel : ObservableObject
 }
 ```
 
-Run `dotnet run`. Edit the title or click **Clear** — the button disables automatically when `ItemCount` reaches `0`.
-
-To see the build-time check, change `EditorTitle` to `EditorTtile` in `MainWindow.xaml` and run `dotnet build`. You’ll get `TX0215` pointing directly at the XAML attribute.
-
-## Use Typed XAML in an existing app
-
-Install just `TypedXaml.Wpf` — existing views and ordinary `{Binding}` keep working untouched. Add `xmlns:tx="urn:typed-xaml"` and `tx:Scope.DataType` to one view at a time.
-
-- [2.0 compact syntax defaults](Upgrade2.md) — omit `tx:` prefixes (`Spacing="8"`, `{Bind Name}`, `<Column Bind="Equipment" />`).
-- [Syntax index](README.md) · [XAML reference](SimpleXaml.md) · [Diagnostics](Diagnostics.md) · [WPF compatibility](WpfCompatibility.md)
-- Migrating from `XamlToCSharpGenerator.Generator.WPF`? Replace that package reference with `TypedXaml.Wpf`.
+Run `dotnet run`. Choose **Clear**. The item count drops to zero, the
+label changes to **No items**, and the button disables. The command's
+`When` condition and the label both read the generated `ItemCount` property.
 
 ## Try the checkout demo
 
-Equipment Checkout is a standalone sample in this repository with side-by-side stock WPF and Typed XAML views sharing the same ViewModel:
+For a working search box and row commands, use the
+[annotated checkout window](CheckoutView.md) in `CheckoutDemo`.
 
-```powershell
+For the full sample, install the .NET 11 SDK. From the repository root,
+switch to the sample directory so `dotnet` picks up its SDK settings.
+
+~~~powershell
 Set-Location samples/EquipmentCheckout
 dotnet run
-```
+~~~
 
-[Equipment Checkout sample](../samples/EquipmentCheckout) · [Stock WPF XAML](../samples/EquipmentCheckout/Views/StockEditor.xaml) · [Typed XAML](../samples/EquipmentCheckout/Views/CompiledEditor.xaml)
+The [SQLite sample](../samples/EquipmentCheckout) has a
+[stock WPF editor](../samples/EquipmentCheckout/Views/StockEditor.xaml) and a
+[typed editor](../samples/EquipmentCheckout/Views/CompiledEditor.xaml) for the same data.
 
 ## Optional tools
 
-[Install the CLI and Visual Studio extension](Migration.md#install-the-cli-and-visual-studio-extension) for binding audits (`dotnet typed-xaml analyze`), `F12` Go to Definition between XAML and C#, `Ctrl+Space` path completion, and `Ctrl+.` typo fixes.
+The [CLI and Visual Studio extension](Migration.md#install-the-cli-and-visual-studio-extension)
+add binding audits, completion and navigation between XAML and C#.
 
 ## For coding agents
 
-Point your assistant at the [syntax index](README.md) or [llms.txt](https://rosapanter98.github.io/typed-xaml-wpf/llms.txt). Example prompt for an existing view:
-
-> Read the Typed XAML syntax index. Convert the search box and results list in this view. Check the actual view-model types, keep the existing update timing and validation, and build the WPF project. Show me the XAML diff.
+Share the [syntax index](README.md) or
+[llms.txt](https://rosapanter98.github.io/typed-xaml-wpf/llms.txt).
+Ask the assistant to check the model type, preserve validation and update
+timing, and build the project after converting one view.

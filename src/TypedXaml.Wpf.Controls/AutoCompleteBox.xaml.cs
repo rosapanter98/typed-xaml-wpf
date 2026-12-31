@@ -23,6 +23,9 @@ public sealed partial class AutoCompleteBox : Control
     [DependencyProperty("")]
     public partial string DisplayMemberPath { get; set; }
 
+    [DependencyProperty, EditorBrowsable(EditorBrowsableState.Never)]
+    public partial SuggestionDisplay? CompiledDisplayMember { get; set; }
+
     [DependencyProperty]
     public partial Func<string, CancellationToken, Task<IEnumerable>>? SuggestAsync { get; set; }
 
@@ -30,6 +33,7 @@ public sealed partial class AutoCompleteBox : Control
     public partial int Delay { get; set; }
 
     [DependencyProperty] public partial bool IsDropDownOpen { get; set; }
+    [DependencyProperty] public partial SuggestionState SearchState { get; private set; }
 
     [Part]
     [PartEvent(nameof(TextBox.PreviewKeyDown), nameof(InputKey))]
@@ -40,23 +44,41 @@ public sealed partial class AutoCompleteBox : Control
     private partial ListBox? Results { get; }
 
     [Part] private partial Popup? DropDown { get; }
+    [Part] private partial TextBlock? Status { get; }
 
     private static bool ValidDelay(int value) => value >= 0;
 
     public event EventHandler<Exception>? SuggestionFailed;
     public IReadOnlyList<object> Suggestions { get; private set; } = [];
 
-    private CancellationTokenSource? _pending;
+    private readonly SuggestionSearch search;
     private bool _synchronizing;
+    private bool hidingPopup;
+    private bool detaching;
     private bool showingAll;
 
-    public AutoCompleteBox() => Unloaded += (_, _) => Dismiss();
+    public AutoCompleteBox()
+    {
+        search = new(Publish);
+        Unloaded += (_, _) => DetachSearch();
+    }
 
-    partial void OnPartsDetaching() => Dismiss();
+    partial void OnPartsDetaching() => DetachSearch();
+
+    private void DetachSearch()
+    {
+        // Cancellation callbacks can write Text. Do not launch a replacement
+        // request during teardown, even when the provider completes inline.
+        if (detaching) return;
+        detaching = true;
+        try { Dismiss(); }
+        finally { detaching = false; }
+    }
 
     partial void OnPartsApplied()
     {
         Input?.SetCurrentValue(TextBox.TextProperty, Text ?? "");
+        SuggestionSearch.ShowStatus(Status, SearchState);
         if (Results == null) return;
         Results.SetCurrentValue(ItemsControl.DisplayMemberPathProperty, DisplayMemberPath ?? "");
         Results.SetCurrentValue(ItemsControl.ItemsSourceProperty, Suggestions);
@@ -74,7 +96,15 @@ public sealed partial class AutoCompleteBox : Control
 
     partial void OnIsDropDownOpenChanged(bool value)
     {
-        if (!value) Dismiss();
+        if (!value && !hidingPopup) Dismiss();
+    }
+
+    private void HidePopup()
+    {
+        if (!IsDropDownOpen) return;
+        hidingPopup = true;
+        try { SetCurrentValue(IsDropDownOpenProperty, false); }
+        finally { hidingPopup = false; }
     }
 
     partial void OnTextChanged(string value)
@@ -97,10 +127,9 @@ public sealed partial class AutoCompleteBox : Control
 
     private void SelectionChanged()
     {
-        if (_synchronizing) return;
-        Dismiss();
+        if (_synchronizing || !Dismiss()) return;
         _synchronizing = true;
-        try { SetCurrentValue(TextProperty, ItemText.Get(SelectedItem, DisplayMemberPath)); }
+        try { SetCurrentValue(TextProperty, ItemText.Get(SelectedItem, DisplayMemberPath, CompiledDisplayMember)); }
         finally { _synchronizing = false; }
         if (Input != null) Input.CaretIndex = Input.Text.Length;
     }
@@ -133,57 +162,48 @@ public sealed partial class AutoCompleteBox : Control
         if (SuggestAsync == null && SelectedItem == null) Search(showingAll);
     }
 
-    private void Dismiss()
+    private bool Dismiss()
     {
         showingAll = false;
-        _pending?.Cancel();
-        _pending = null;
-        SetCurrentValue(IsDropDownOpenProperty, false);
-        Suggestions = [];
-        Results?.SetCurrentValue(ItemsControl.ItemsSourceProperty, Suggestions);
+        if (!search.Cancel()) return false;
+        var revision = search.Revision;
+        Publish(SuggestionState.Idle, [], null);
+        return revision == search.Revision;
     }
 
-    private async void Search(bool showAll = false)
+    private void Search(bool showAll = false)
     {
-        Dismiss();
+        if (detaching) return;
         showingAll = showAll;
         var query = Text ?? "";
-        if (!showAll && string.IsNullOrWhiteSpace(query)) return;
-        using var request = new CancellationTokenSource();
-        _pending = request;
-        try
+        if (!showAll && string.IsNullOrWhiteSpace(query))
         {
-            IEnumerable matches;
-            if (SuggestAsync is { } provider)
-            {
-                await Task.Delay(Delay, request.Token);
-                matches = await provider(query, request.Token);
-            }
-            else
-            {
-                matches = (ItemsSource?.OfType<object>() ?? []).Where(item =>
-                    ItemText.Get(item, DisplayMemberPath).Contains(query, StringComparison.CurrentCultureIgnoreCase));
-            }
-            if (request.IsCancellationRequested) return;
-            var items = matches?.OfType<object>().ToArray() ?? [];
-            if (request.IsCancellationRequested) return;
-            Suggestions = items;
-            if (Results == null) return;
-            Results.SetCurrentValue(ItemsControl.ItemsSourceProperty, items);
-            if (items.Length > 0 && Input?.IsKeyboardFocused == true)
-            {
-                Results.SetCurrentValue(Selector.SelectedIndexProperty, 0);
-                SetCurrentValue(IsDropDownOpenProperty, true);
-            }
+            Dismiss();
+            return;
         }
-        catch (Exception error)
+        search.Start(query, ItemsSource, DisplayMemberPath, CompiledDisplayMember, SuggestAsync, Delay);
+    }
+
+    private void Publish(SuggestionState state, IReadOnlyList<object> items, Exception? error)
+    {
+        // A state or result binding can synchronously start a different query.
+        var revision = search.Revision;
+        Suggestions = items;
+        SearchState = state;
+        if (revision != search.Revision) return;
+        Results?.SetCurrentValue(ItemsControl.ItemsSourceProperty, items);
+        if (revision != search.Revision) return;
+        // Old templates have no status region. Hide an empty popup without
+        // canceling the request that will eventually populate it.
+        if (state == SuggestionState.Idle || items.Count == 0 && Status == null) HidePopup();
+        else if (Input?.IsKeyboardFocused == true && Results != null)
         {
-            if (!request.IsCancellationRequested) SuggestionFailed?.Invoke(this, error);
+            if (items.Count > 0) Results.SetCurrentValue(Selector.SelectedIndexProperty, 0);
+            if (revision == search.Revision) SetCurrentValue(IsDropDownOpenProperty, true);
         }
-        finally
-        {
-            if (_pending == request) _pending = null;
-        }
+        if (revision != search.Revision) return;
+        SuggestionSearch.ShowStatus(Status, state);
+        if (error != null) SuggestionFailed?.Invoke(this, error);
     }
 
     private void Choose(object item)
@@ -208,7 +228,7 @@ public sealed partial class AutoCompleteBox : Control
     {
         switch (args.Key)
         {
-            case Key.Escape when IsDropDownOpen || _pending != null:
+            case Key.Escape when IsDropDownOpen || search.IsPending:
                 Dismiss();
                 break;
             case Key.Enter when IsDropDownOpen && Results?.SelectedItem != null:
@@ -225,19 +245,5 @@ public sealed partial class AutoCompleteBox : Control
             default: return;
         }
         args.Handled = true;
-    }
-}
-
-internal static class ItemText
-{
-    public static string Get(object? item, string? path)
-    {
-        if (!string.IsNullOrWhiteSpace(path))
-            foreach (string part in path.Split('.'))
-            {
-                if (item is null) return "";
-                item = TypeDescriptor.GetProperties(item)[part]?.GetValue(item);
-            }
-        return item?.ToString() ?? "";
     }
 }

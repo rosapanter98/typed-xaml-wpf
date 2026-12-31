@@ -1,8 +1,16 @@
 # Conditional and repeated content
 
-These control-flow forms require a class-backed WPF view. Use the
-`urn:typed-xaml` namespace for `tx`. The examples keep explicit prefixes so
-they also work when compact syntax is off.
+Use these directives inside a view with `x:Class` and
+`xmlns:tx="urn:typed-xaml"`. Give each branch one visual child. A panel
+can group several controls.
+
+| What changes? | Use |
+| --- | --- |
+| A Boolean condition | [`tx:If` or `tx:Load`](#create-a-subtree-only-when-needed) |
+| The items in a collection | [`tx:For`](#repeat-a-visual-for-each-item) |
+| An enum or scalar value | [`tx:Switch`](#switch-on-an-enum-string-or-value) |
+| The CLR type of an object | [`tx:Match`](#match-on-a-runtime-type) |
+| A task's status or result | [`tx:Await`](#await-a-taskt-directly-in-xaml) |
 
 ## Create a subtree only when needed
 
@@ -17,13 +25,9 @@ they also work when compact syntax is off.
 </tx:If>
 ```
 
-`<tx:Else>` is optional. When omitted, the host collapses and destroys its
-template while the condition is false. When `<tx:Else>` is present, the host
-stays visible and swaps cleanly between the two typed `ControlTemplate`s.
-
-Bind one public Boolean property on a notifying model, or combine conditions
-with a Boolean expression in 3.8. The expression must return `bool`. Handle
-`bool?` explicitly, for example with `IsReady == true`.
+When the condition is false, the host shows `tx:Else` if present and
+collapses otherwise. Bind a public Boolean property on a notifying model
+or use an expression that returns `bool`. For `bool?`, write `IsReady == true`.
 
 ```xml
 <tx:If When="{= HasSelection &amp;&amp; !IsBusy}">
@@ -31,9 +35,8 @@ with a Boolean expression in 3.8. The expression must return `bool`. Handle
 </tx:If>
 ```
 
-Both conditions stay live even if the view defaults to one-time bindings.
-The child inherits the view's data context. Use a panel to group several
-children.
+The condition stays live even if the view defaults to one-time bindings.
+The child inherits the view's data context.
 
 When the expression shares the view's data context, optional
 [active branch tracking](Upgrade3.md#skip-updates-from-inactive-branches)
@@ -49,12 +52,10 @@ You can put `tx:Load` directly on the visual instead.
 </Border>
 ```
 
-Both forms compile to a WPF `ContentControl` and a triggered
-`ControlTemplate`. The host remains in the parent panel. When the condition
-is false, WPF collapses the host and removes the template. The next true
-condition creates new visuals. Store edits in the model if they should
-survive. Use `Visibility` when local control state needs to survive
-hiding. Restore keyboard focus separately.
+Both forms use a WPF `ContentControl` that stays in the parent panel.
+Changing the condition removes the old template's visuals. Store edits in
+the model or use `Visibility` to keep the controls alive. Restore keyboard
+focus separately.
 
 - The template has its own name scope. The view cannot use fields for
   named children inside it. Keep references local to the template.
@@ -70,7 +71,7 @@ hiding. Restore keyboard focus separately.
 
 By default, a two-way `TextBox.Text` binding updates its source when the
 editor loses focus. If the condition changes while someone is typing,
-the template can disappear before that update. In 3.9,
+the template can disappear before that update.
 [TX0246](Diagnostics.md#tx0246) points to the affected text binding.
 
 If the model accepts partial input, update it as the user types.
@@ -99,7 +100,14 @@ the commit. The compiler leaves the binding's update timing unchanged.
 </tx:If>
 ```
 
-`<tx:Empty>` is optional and binds to the outer model when the collection has no items.
+`Loans` belongs to the outer model. `Borrower` belongs to each loan.
+The optional `tx:Empty` branch uses the outer model when the collection
+has no items.
+
+WPF observes inserts and removals from `ObservableCollection<T>`. Use
+notifying rows for live edits. The generated `ItemsControl` provides no
+selection or automatic virtualization. For a large collection, use a
+[virtualized list](SimpleXaml.md#virtualize-grouped-lists).
 
 ## Switch on an enum, string, or value
 
@@ -117,7 +125,9 @@ the commit. The compiler leaves the binding's update timing unchanged.
 </tx:Switch>
 ```
 
-When `Value` binds to an enum, every `<tx:Case Is="...">` is validated against the enum's members at compile time (`TX0218`). `<tx:Default>` is optional; without it, unmatched values collapse the host.
+For an enum, use a member name in `Is`. An unknown name produces
+[TX0218](Diagnostics.md#tx0218). An unmatched value shows `tx:Default` if
+present and collapses the host otherwise.
 
 ### Check for missing enum cases (3.8)
 
@@ -150,9 +160,8 @@ cases. Switches without the opt-in keep their existing behavior.
 
 ## Match on a runtime type
 
-Use `<tx:Match>` to switch views based on the runtime CLR type of a bound
-property—for example, a polymorphic navigation `Page` or discriminated
-view-model hierarchy.
+Use `tx:Match` when `CurrentPage` can hold several view-model types.
+Declare `vm` as the namespace containing those types.
 
 ```xml
 <tx:Match Value="{tx:Bind CurrentPage}">
@@ -168,39 +177,20 @@ view-model hierarchy.
 </tx:Match>
 ```
 
-Each `<tx:When Type="...">` branch matches with C# `is` checks in declaration
-order and requires exactly one visual child:
+The first matching `tx:When` wins. Bindings in that branch use the matched
+type, so `OrderNumber` must belong to `OrderDetailViewModel`. A null or
+unmatched value shows `tx:Default` with the outer model, or clears the
+host if there is no default.
 
-- **Automatic type narrowing:** Inside each `<tx:When Type="...">` branch, the
-  compiler sets the branch's `DataContext` type to `Type`, so every `{tx:Bind}`
-  or `{Bind}` inside it is compile-time checked against the matched type.
-- **Optional `<tx:Default>`:** Accepts one visual child and no attributes, and
-  inherits the **outer** `DataContext` type. When omitted, `null` or unmatched
-  values clear the host's content.
-- **Compile-time checks (`TX0218`):** Each `Type` must be a closed, non-static,
-  non-ref-struct type (match `T`, not `Nullable<T>`). The compiler reports
-  branch types that can never match the static type of `Value` (when no
-  converter is used), duplicate `<tx:When>` types, and unreachable branches
-  shadowed by an earlier broader base class or interface.
-- **In-place updates:** When `Value` changes to a new instance that hits the
-  same branch, the existing visual is reused and its `DataContext` is updated
-  in place without re-instantiating the template.
+Put derived types before their base class or interface. [TX0218](Diagnostics.md#tx0218)
+reports duplicate, unreachable and incompatible cases. Use a closed type
+that C# can test with `is`. For nullable values, match the underlying type.
 
-In 3.10, a match host can also keep one inactive display tree per eligible
-branch. A simple panel with bound text can be reused when you switch back.
-An editor, custom control or styled tree takes the regular WPF path.
-Switching to a different branch discards an editor. Unloading and reloading
-the active view with the same data context keeps it.
-
-Bind draft text to the record if it needs to follow a particular record.
-Switching between two records of the same type can keep the active control,
-and removing a parent can clear an inherited data context.
-
-`<tx:Match>` requires an inline child of a class-backed WPF view and compiles
-to a stock `ContentControl` with keyed `DataTemplate` resources (zero runtime
-DLLs). Use `<tx:Switch>` when matching enum or scalar values, and
-[`tx:Match.Cases`](SimpleXaml.md#show-a-different-template-for-each-state) when
-matching Boolean conditions on the same model.
+Switching records within one branch reuses the visual and updates its
+`DataContext`. Switching branches can preserve one simple display tree per
+branch, but discards editors. Bind draft text to the record so it survives
+either change. To choose a template using Boolean conditions on one model,
+use [`tx:Match.Cases`](SimpleXaml.md#show-a-different-template-for-each-state).
 
 ## Await a `Task<T>` directly in XAML
 
@@ -212,30 +202,39 @@ matching Boolean conditions on the same model.
     <tx:Error>
         <Button Content="Retry" Command="{tx:Call Reload()}" />
     </tx:Error>
+    <tx:Canceled>
+        <TextBlock Text="Order loading canceled." />
+    </tx:Canceled>
     <tx:Loaded>
         <TextBlock Text="{tx:Bind CustomerName}" />
     </tx:Loaded>
 </tx:Await>
 ```
 
-`<tx:Await>` observes any `Task<T>` property using the compiled `{tx:Async}` helper (zero runtime DLLs). `<tx:Loading>` and `<tx:Error>` are optional and bind to the outer model; `<tx:Loaded>` automatically infers its `DataContext` type as **`T`** so every binding inside it is compile-time checked against the awaited result.
+Expose a stored `Task<T>` property. You can also write `Task="LoadOrderTask"`.
+The generated status and result bindings can each read the property, so
+start the operation in your model and return the same task from the getter.
+Raise `PropertyChanged` when replacing the task. The view follows the new
+task and ignores the previous task's completion.
 
-`<tx:Error>` appears if the task faults or is cancelled. Without it, the host collapses in both cases.
+| Task state | Branch | Binding source |
+| --- | --- | --- |
+| Pending | `tx:Loading` | Outer model |
+| Succeeded | `tx:Loaded` (required) | Result of type `T` |
+| Faulted | `tx:Error` | Outer model |
+| Canceled | `tx:Canceled`, falling back to `tx:Error` | Outer model |
 
-`Loans` belongs to the outer model. `Borrower` belongs to each loan.
-The compiler uses the same item type inference as a WPF `ItemsControl`
-with an inline `DataTemplate`. WPF observes inserts and removals from
-`ObservableCollection<T>`. Use notifying rows for live edits. A simple
-`ItemsControl` does not provide selection or automatic virtualization.
-Use a [virtualized list](SimpleXaml.md#virtualize-grouped-lists) for a large
-collection.
+If no branch applies, the host collapses. The app owns cancellation and
+exception handling. For a single label or status value, use
+[`tx:Async`](SimpleXaml.md#show-an-async-result-and-command-state).
 
 ## Check bindings in Visual Studio
 
-In the 2.8 Quick Actions extension, use **List Members** inside a
+With the Quick Actions extension, use **List Members** inside a
 binding, hover over a property, or press **F12** to open its C# declaration.
 The condition on `tx:If` or `tx:Load` offers Boolean properties.
-`Each` uses the outer model. Bindings inside `tx:For` use the inferred row.
+`Each` and `tx:Empty` use the outer model. The item visual in `tx:For` uses
+the inferred row type.
 
 ```xml
 <tx:For Each="{tx:Bind Loans}">
@@ -250,10 +249,8 @@ Here `HasThumbnail` and `Thumbnail` belong to the loan. For the experimental
 explicitly on the direct WPF path. The extension needs a known model type
 and a valid phase directive. It leaves ordinary image completion to WPF.
 
-The headless editor tests check these lookups and diagnostics. The Designer
-schema describes the controls but does not reproduce creation, recycling or
-dispatcher timing. Rebuild and run the view after changing these directives.
-See [editor coverage](EditorCompatibility.md#editor-verification).
+Run the view to check creation, recycling and dispatcher timing. These
+behaviors are outside the [Designer preview](EditorCompatibility.md#editor-verification).
 
 ## Two-way function bindings
 

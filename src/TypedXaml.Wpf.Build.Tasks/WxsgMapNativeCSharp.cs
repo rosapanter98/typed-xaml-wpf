@@ -241,7 +241,7 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
         return sources;
     }
 
-    private static bool HasHookupShape(string text) =>
+    internal static bool HasHookupShape(string text) =>
         text.IndexOf("IComponentConnector.Connect(", StringComparison.Ordinal) >= 0 &&
         text.IndexOf("RoutedEventHandler(this.", StringComparison.Ordinal) >= 0;
 

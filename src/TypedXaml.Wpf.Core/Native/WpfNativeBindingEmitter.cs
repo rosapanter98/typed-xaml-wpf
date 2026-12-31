@@ -21,7 +21,7 @@ internal static class WpfNativeBindingEmitter
     private const string BindingParameter = "__wxsgBinding";
 
     internal readonly record struct MarkupBinding(string BaseType, ImmutableArray<string> Statements,
-        WpfNativeBindingSupport Support = WpfNativeBindingSupport.None);
+        WpfNativeBindingSupport Support = WpfNativeBindingSupport.None, bool InlineReader = false);
 
     internal static string ExtensionTypeName(string name, string baseType)
         => name + (baseType == MultiBindingType ? "MultiExtension" : "Extension");
@@ -29,14 +29,14 @@ internal static class WpfNativeBindingEmitter
     internal static string OwningViewSourceExtensionTypeName(string name) => name + "OwningViewSourceExtension";
 
     // Native XAML applies the compiler's binding initialization to the object created by BAML.
-    internal static bool TryLower(string valueExpression, CSharpParseOptions? parseOptions, string? sharedSupportOwner,
+    internal static bool TryLower(string valueExpression, CSharpParseOptions? parseOptions, PropertyDescriptorEmitter.SharedScope? shared,
         out MarkupBinding binding)
     {
         binding = default;
         var syntax = SyntaxFactory.ParseExpression(valueExpression, options: parseOptions);
         if (syntax.ContainsDiagnostics)
             return false;
-        if (TryLowerBindingFactory(syntax, sharedSupportOwner, out binding))
+        if (TryLowerBindingFactory(syntax, shared?.Owner, out binding))
             return true;
         if (syntax is not ObjectCreationExpressionSyntax creation)
             return false;
@@ -44,6 +44,9 @@ internal static class WpfNativeBindingEmitter
         var type = creation.Type.ToString();
         if (type is not (BindingType or MultiBindingType))
             return false;
+        if (type == BindingType && shared is { CanReadOutsideView: true } &&
+            TryLowerReader(creation, shared.Owner, out binding))
+            return true;
         var statements = ImmutableArray.CreateBuilder<string>();
         if (creation.ArgumentList is { Arguments.Count: > 0 } arguments)
         {
@@ -80,6 +83,41 @@ internal static class WpfNativeBindingEmitter
         }
 
         binding = new MarkupBinding(type, statements.ToImmutable());
+        return true;
+    }
+
+    // Keep the actual getter and its #line trivia at the authored site, but
+    // compile the repeated WPF path and descriptor setup once per assembly.
+    private static bool TryLowerReader(ObjectCreationExpressionSyntax creation, string owner, out MarkupBinding binding)
+    {
+        binding = default;
+        if (creation.ArgumentList != null || creation.Initializer?.Expressions is not { Count: 2 } assignments ||
+            assignments[0] is not AssignmentExpressionSyntax mode || !mode.IsKind(SyntaxKind.SimpleAssignmentExpression) ||
+            mode.Left.ToString() != "Mode")
+            return false;
+
+        const string prefix = "global::System.Windows.Data.BindingMode.";
+        var modeValue = mode.Right.ToString();
+        if (modeValue is not (prefix + "OneWay" or prefix + "Default" or prefix + "OneTime") ||
+            assignments[1] is not AssignmentExpressionSyntax path || !path.IsKind(SyntaxKind.SimpleAssignmentExpression) ||
+            path.Left.ToString() != "Path" ||
+            path.Right is not ObjectCreationExpressionSyntax { Initializer: null } propertyPath ||
+            propertyPath.Type.ToString() != "global::System.Windows.PropertyPath" ||
+            propertyPath.ArgumentList?.Arguments is not { Count: 2 } parameters || parameters[0].ToString() != "\"(0)\"" ||
+            parameters[1].Expression is not ObjectCreationExpressionSyntax { Initializer: null } descriptor ||
+            descriptor.Type is not QualifiedNameSyntax { Right: GenericNameSyntax generic } name ||
+            name.Left.ToString() != owner || generic.Identifier.ValueText != "__WXSG_ObservedProperty" ||
+            descriptor.ArgumentList?.Arguments is not { Count: 3 } args ||
+            args[0].Expression is not LiteralExpressionSyntax || args[2].NameColon?.Name.Identifier.ValueText != "location" ||
+            args[2].Expression is not LiteralExpressionSyntax ||
+            args[1].Expression is not SimpleLambdaExpressionSyntax
+                { Body: MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax source } } lambda ||
+            source.Identifier.ValueText != lambda.Parameter.Identifier.ValueText)
+            return false;
+
+        var modeArgument = modeValue == prefix + "OneWay" ? "" : ", mode: " + modeValue;
+        binding = new MarkupBinding(BindingType, ImmutableArray.Create(owner + ".Read" + generic.TypeArgumentList +
+            "(" + BindingParameter + ", " + args + modeArgument + ");"), InlineReader: true);
         return true;
     }
 
@@ -149,6 +187,14 @@ internal static class WpfNativeBindingEmitter
             builder.AppendLine("{");
         }
 
+        if (!includeLocalSupport && !includeOwningViewSource && profiler == null &&
+            markupBindings.All(binding => binding.InlineReader))
+        {
+            EmitReaderExtension(builder, indent, extensionTypeName, markupBindings);
+            if (hasNamespace) builder.AppendLine("}");
+            return builder.ToString();
+        }
+
         builder.AppendLine(indent + "partial class " + ownerName);
         builder.AppendLine(indent + "{");
         // Standalone preparations expose a factory for programmatic callers. In a
@@ -206,7 +252,7 @@ internal static class WpfNativeBindingEmitter
         }
         if (includeLocalSupport && bindings.Any(binding => binding.FrameworkPayload is not
                 { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.BindingKind or WpfCompiledBinding.TwoWayBindingKind
-                    or WpfNativeCommandCalls.BindingKind or WpfNativeFormHandlers.BindingKind }))
+                    or WpfNativeCommandCalls.BindingKind or WpfNativeFormHandlers.BindingKind or WpfNativeSuggestions.DisplayKind }))
         {
             builder.AppendLine();
             ExpressionBindingEmitter.EmitHelpers(builder, memberIndent);
@@ -280,5 +326,39 @@ internal static class WpfNativeBindingEmitter
         }
 
         return builder.ToString();
+    }
+
+    private static void EmitReaderExtension(StringBuilder builder, string indent, string name,
+        ImmutableArray<MarkupBinding> bindings)
+    {
+        // Retain the public, parameterless Binding subclass and its Id setter
+        // for both WPF markup passes. No partial view or bridge is needed.
+        builder.AppendLine(indent + "public sealed class " + ExtensionTypeName(name, BindingType) + " : " + BindingType);
+        builder.AppendLine(indent + "{");
+        builder.AppendLine(indent + "    private int id;");
+        builder.AppendLine(indent + "    public int Id");
+        builder.AppendLine(indent + "    {");
+        builder.AppendLine(indent + "        get => id;");
+        builder.AppendLine(indent + "        set");
+        builder.AppendLine(indent + "        {");
+        // Markup pass 2 resolves the extension and its public property. Keep
+        // their signatures identical, but compile user getters only in the app.
+        builder.AppendLine("#if !" + WpfNativeDirectBindingEmitter.TemporarySymbol);
+        builder.AppendLine(indent + "            var " + BindingParameter + " = this;");
+        builder.AppendLine(indent + "            switch (value)");
+        builder.AppendLine(indent + "            {");
+        for (int i = 0; i < bindings.Length; i++)
+        {
+            builder.AppendLine(indent + "                case " + i.ToString(CultureInfo.InvariantCulture) + ":");
+            builder.AppendLine(indent + "                    " + bindings[i].Statements[0]);
+            builder.AppendLine(indent + "                    break;");
+        }
+        builder.AppendLine(indent + "                default: throw new global::System.ArgumentOutOfRangeException(nameof(id), value, \"Unknown compiled binding id.\");");
+        builder.AppendLine(indent + "            }");
+        builder.AppendLine("#endif");
+        builder.AppendLine(indent + "            id = value;");
+        builder.AppendLine(indent + "        }");
+        builder.AppendLine(indent + "    }");
+        builder.AppendLine(indent + "}");
     }
 }

@@ -1,143 +1,151 @@
 # Typed XAML and standard WPF
 
-Native prepares selected XAML before the standard WPF markup build.
-Typed XAML has used Native exclusively since 1.0. Before upgrading, review
-[compact syntax in 2.0](Upgrade2.md) and [Controls defaults in 3.0](Upgrade3.md#4-control-defaults).
-In 3.0 WPF still handles bindings unless you opt into direct bindings.
+Typed XAML prepares selected pages before the WPF markup compiler runs.
+You can mix `{Binding}` and `{tx:Bind}` on the same page. The default
+binding engine is WPF. The core package compiles its helpers into your app.
+The optional `TypedXaml.Wpf.Controls` package adds a runtime assembly.
+
+| If you need to… | Use |
+| --- | --- |
+| Check one model property at build time | [Add a typed scope to an existing view](Quickstart.md#use-typed-xaml-in-an-existing-app) and change one binding. |
+| Assess an app before installing a package | [Analyze ordinary WPF bindings](Migration.md). |
+| Keep a legacy view completely on WPF | Set `TypedXamlCompile="false"` on its `Page` item and use standard WPF markup there. |
+| Inspect a property with `GetBindingExpression` or call `UpdateSource` manually | Keep an ordinary WPF binding on that property, especially if [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) are enabled. |
+| Check a package upgrade | Review [compact syntax defaults](Upgrade2.md) and the [3.x upgrade checklist](Upgrade3.md). |
+
+<a id="what-stays-compatible-in-1x"></a>
 
 ## What stays compatible within a major version
 
-Projects using the supported C# WPF build hosts can rely on the following
-across patch and minor releases. A breaking change to this contract requires
-a new major version and migration notes.
+A breaking change to these documented contracts requires a new major
+release and migration notes.
 
-| Surface | Commitment |
+| Surface | Contract |
 | --- | --- |
-| Package and XAML | `TypedXaml.Wpf`, the `urn:typed-xaml` namespace, and the documented [syntax and binding defaults](SimpleXaml.md). Your XML prefix is your choice. |
-| Shorthand | Both columns in the [syntax table](SimpleXaml.md#wpf-before-and-after) compile. Prefer the attached properties and named extensions for Visual Studio. Stock WPF editor support varies by spelling. |
+| Package and XAML | `TypedXaml.Wpf`, `urn:typed-xaml`, [syntax and binding defaults](SimpleXaml.md). Choose any XML prefix. |
+| Shorthand | Both [explicit and compact forms](SimpleXaml.md#wpf-before-and-after) compile with the appropriate settings. Editor support can vary by spelling. |
 | C# | The class requested by [`tx:ResourceKeys.Class`](SimpleXaml.md#use-resource-keys-from-c) and the public string constants for the same dictionary keys. |
-| Diagnostics | The meaning of existing [TX diagnostic IDs](Diagnostics.md). Wording, fixes and source spans can improve. |
-| CLI | The documented [commands and options](Migration.md), exit codes and preview-before-apply behavior. Human-readable reports can change. |
-
-## Project settings
-
-Install the package directly in each C# WPF project that uses it. Native is
-the only compiler. No backend or language setting is needed.
-
-| Supported MSBuild input | Purpose |
-| --- | --- |
-| `TypedXamlEnabled` | Set to `false` to opt out of Typed XAML. |
-| `TypedXamlDefaultCompile` | Choose `auto` (default), `true` or `false` for page selection. |
-| `TypedXamlCompile` | Override selection on a `Page` or `ApplicationDefinition` item. |
-| `TypedXamlGlobalXmlnsPrefixes` | Supply shared XAML prefixes. |
-| `TypedXamlCompact` | [Use compact views](NativeDevelopment.md#compact-project-preset) with short root model names, shared namespaces and shorthand. Enabled by default in [2.0](Upgrade2.md), off in 1.x. |
-| `TypedXamlImplicitExtensions` | New in 1.2. [Omit the prefix on Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible). Defaults to the compact preset. |
-| `TypedXamlImplicitProperties` | Since 1.1. [Enable prefix-free control properties, styles and templates](NativeDevelopment.md#control-properties-without-the-tx-prefix). Defaults to the compact preset. |
-| `TypedXamlValidateBindings`, `TypedXamlValidateResourceKeys` | Enable extra checks for ordinary bindings or resource keys. |
-| `TypedXamlDirectBindings` | Enable [direct display bindings](Upgrade3.md#1-opt-in-direct-bindings) for eligible targets. Off by default. |
-| `TypedXamlDirectTwoWayBindings` | Also enable experimental direct edits. Requires `TypedXamlDirectBindings`. Off by default. |
-| `TypedXamlDirectBindingsReport` | Request [TX0241](Diagnostics.md#tx0241) coverage and fallback reasons with direct bindings enabled. |
-| `TypedXamlEmitGeneratedFiles`, `TypedXamlMapDiagnostics` | Inspect generated output or control source mapping. |
-| `TypedXamlCompilerTimeoutSeconds`, `TypedXamlMappingTimeoutSeconds` | Set positive timeouts for preparation and generated C# mapping. |
-| `TypedXamlSkipGenerators` | Skip selected peer generators during XAML preparation. The regular C# build still runs them. |
-| `TypedXamlBuildProfile` | [Show page reuse, worker decisions and preparation times](NativeDevelopment.md#see-why-a-build-regenerated-pages) in the build log. Off by default. |
-| `TypedXamlBindingProfiler` | [Measure binding updates](BindingProfiler.md) in an opted-in Debug build. Off by default. |
-| `TypedXamlReadyToRun` | Allow the precompiled tool where available. Set to `false` to use the portable compiler. |
-
-See [upgrading project settings](Migration.md#upgrading-project-settings) for
-older names. [Compiler process reuse](NativeDevelopment.md#optional-compiler-process-reuse)
-is automatic for eligible local Windows edits without peer generators,
-supported CommunityToolkit.Mvvm 8.4.2 configurations and, since 3.9,
-supported generators in SDK 10 or 11 builds. Forcing reuse with
-unrecognized generators remains experimental.
-
-### Implementation details
-
-Avoid referencing generated helper types, even when WPF needs them to be
-public for BAML. The editor schema, analyzer and task assemblies, internal
-targets, intermediate files and cache formats can change. The core package adds
-no runtime DLL. The optional Controls package adds one assembly. The optional VSIX can evolve independently of
-the XAML compiler, including completion ordering, colors and preview behavior.
+| Diagnostics | The meaning of existing [TX IDs](Diagnostics.md). Wording, fixes and source locations can improve. |
+| CLI | Documented [commands, options, exit codes and previews](Migration.md). Parse `--json` output when available. Human-readable reports can change. |
 
 ### Build hosts
 
-The [compatibility matrix](NativeDevelopment.md#tested-compatibility) records
-tested SDKs, target frameworks and IDE versions. It distinguishes build
-support from editor coverage. The 1.x compatibility promise covers the
-documented minimum build requirements. Specific IDE builds listed as test
-results can change.
+Use an SDK-style C# WPF project on Windows with `<UseWPF>true</UseWPF>`.
+The minimum analyzer baseline is the .NET 8 SDK. Check the
+[tested hosts and target frameworks](NativeDevelopment.md#tested-compatibility)
+for .NET Framework, desktop MSBuild and SDK coverage. The build and the
+[optional Visual Studio extension](EditorCompatibility.md) have separate
+requirements. A tested IDE build is a snapshot of editor coverage.
+
+## Project settings
+
+Reference the compiler package directly in each WPF project that needs it.
+Native is the only backend. Omit backend and language settings. See
+[older setting names](Migration.md#upgrading-project-settings) when upgrading.
+
+To try exactly one page in an existing project, put the following in its
+`.csproj`. Use `Update` for a page already included by the SDK.
+
+~~~xml
+<PropertyGroup>
+  <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+</PropertyGroup>
+<ItemGroup>
+  <Page Update="Views\Orders.xaml" TypedXamlCompile="true" />
+</ItemGroup>
+~~~
+
+Other pages must still compile as ordinary WPF. Remove this project-wide
+restriction when you want automatic page selection again.
+
+| Input | Behavior |
+| --- | --- |
+| `TypedXamlEnabled` | Set to `false` to disable preparation across the project. Remove Typed XAML syntax first or [eject](Migration.md#eject-a-native-project). |
+| `TypedXamlDefaultCompile`, `TypedXamlCompile` | Default selection is `auto`. Use `true` or `false` project-wide, or override a `Page` or `ApplicationDefinition` item. |
+| `TypedXamlGlobalXmlnsPrefixes` | Supply shared namespace prefixes. |
+| `TypedXamlCompact` | [Compact views](NativeDevelopment.md#compact-project-preset) are enabled by default since 2.0. |
+| `TypedXamlImplicitProperties`, `TypedXamlImplicitExtensions` | Follow the compact preset unless explicitly set. Control short property and extension names separately. |
+| `TypedXamlValidateBindings`, `TypedXamlValidateResourceKeys`, `TypedXamlCheckTranslations` | Optional checks for ordinary bindings, resource keys and satellite translations. All default to `false`. |
+| `TypedXamlDirectBindings`, `TypedXamlDirectBindingsReport` | Opt into direct display updates. Add the report for [TX0241](Diagnostics.md#tx0241) decisions. |
+| `TypedXamlDirectTwoWayBindings`, `TypedXamlDirectRenderCells` | Separate opt-ins for eligible direct edits and [read-only cells](GridEditing.md#direct-display-cells). Both require direct bindings. |
+| `TypedXamlActiveBranches` | With direct bindings, [skip inactive inputs](Upgrade3.md#skip-updates-from-inactive-branches) for the project or individual pages. Off by default. |
+| `TypedXamlBatchWorkerText`, `TypedXamlSharedDispatcherQueue` | Optional [worker notification coalescing](Upgrade3.md#coalesce-worker-updates-across-views-in-35-experimental) with direct bindings. Review ordering before enabling either option. |
+| `TypedXamlBindingProfiler`, `TypedXamlBuildProfile` | Measure [runtime binding activity](BindingProfiler.md) in Debug or [build work](NativeDevelopment.md#see-why-a-build-regenerated-pages) in the MSBuild log. |
+| `TypedXamlEmitGeneratedFiles`, `TypedXamlMapDiagnostics` | Inspect generated output or control source mapping. |
+| `TypedXamlCompilerTimeoutSeconds`, `TypedXamlMappingTimeoutSeconds` | Positive timeouts for preparation and C# mapping. Defaults are 300 and 30 seconds. |
+| `TypedXamlSkipGenerators` | [Skip selected generators during preparation](NativeDevelopment.md#skip-peer-generators-in-native-preparation). The regular C# build still runs them. |
+| `TypedXamlReadyToRun` | Set to `false` to use the portable compiler even when the precompiled tool is available. |
+| `TypedXamlReuseCompilerProcess` | Eligible local builds can [reuse the compiler](NativeDevelopment.md#optional-compiler-process-reuse). Set to `false` to request a fresh process. Forcing reuse with unrecognized generators is experimental. |
+| `TypedXamlReuseMarkup` | Set to `false` to disable [compiled page reuse in eligible library builds](NativeDevelopment.md#reuse-compiled-markup-in-a-retained-msbuild-host). |
+| `TypedXamlMarkupReferenceAssembly` | Set to `false` if custom tooling inspects method bodies in WPF's temporary assembly. The final build always compiles the implementations. |
+
+### Implementation details
+
+Avoid depending on generated helper types, even when WPF needs them to be
+public for BAML. Internal targets, task assemblies, editor schema, intermediate
+files and caches can change. The symbol `__TYPEDXAML_WPF_MARKUP_PASS2`
+belongs to WPF's temporary compilation. Remove it from project defines
+and compiler response files.
 
 ## WPF feature coverage
 
-| WPF feature | How Typed XAML uses it |
+| Feature | What to keep in mind |
 | --- | --- |
-| `d:DataContext` and `Binding` | Keep `d:DataContext` for designer data. Add `tx:Scope.DataType` or `x:DataType` to declare the type for `tx:Bind`. Set the runtime `DataContext` as usual. A bad typed binding reports [TX0215](Diagnostics.md#tx0215). Optional `TypedXamlValidateBindings` checks ordinary `Binding` paths in supported C# scopes and reports warning [TX0210](Diagnostics.md#tx0210). Opt in with `tx:Scope.PreviewBindings="True"` to preview an existing design model through simple one-way bindings. [Designer setup](NativeDevelopment.md#editor-and-hot-reload-coverage) |
-| `DataTemplate.DataType` | WPF still uses the type to select a template. Native can also use a supported literal `DataType` as the binding scope. It can infer inline template and DataGrid row types from supported `ItemsSource` paths. Use `tx:Scope.DataType` or `tx:DataGrid.RowType` to declare a scope explicitly. |
-| `Style.TargetType` and `Setter.Property` | A supported typed expression in a direct setter is checked against the property on the declared target type. WPF still applies styles, triggers, and templates. |
-| `StaticResource`, `DynamicResource`, `ComponentResourceKey`, and `x:Static` | Keep WPF's key forms where you need them. Native `tx:Resource` checks a literal string key and value type when the dictionary can be inspected. A Native dictionary with `tx:ResourceKeys.Class` generates C# constants for its direct string keys. Use them from C# or ordinary WPF `x:Static`. [Resource key examples](SimpleXaml.md#use-resource-keys-from-c) |
-| `{x:Type}` | It continues to produce a CLR `Type`. Native can report WPF markup errors. |
-| StackPanel child margins | Native StackPanel spacing expands to ordinary local WPF margins. See the [spacing rules](SimpleXaml.md#add-spacing-between-stackpanel-children) for styles and runtime changes. |
+| Designer and runtime data | Keep `d:DataContext` for design data. Declare [`tx:Scope.DataType` or `x:DataType`](DataType.md) for typed checks. Supply the runtime `DataContext` as usual. `tx:Scope.PreviewBindings="True"` can [preview simple one-way reads](NativeDevelopment.md#editor-and-hot-reload-coverage). |
+| Binding errors | A bad typed path can produce [TX0215](Diagnostics.md#tx0215). Enabling `TypedXamlValidateBindings` adds [TX0210](Diagnostics.md#tx0210) warnings for ordinary paths in supported scopes. |
+| Data templates | WPF uses `DataTemplate.DataType` for template selection. A supported literal type can also supply the binding scope. Inline templates and grid rows can [infer a type from `ItemsSource`](SimpleXaml.md#infer-a-row-type-from-itemssource). |
+| Styles and setters | WPF applies styles, triggers and templates. A supported typed expression on a direct setter is checked against the property on `Style.TargetType`. |
+| Resources | Keep `StaticResource`, `DynamicResource`, `ComponentResourceKey`, `x:Static` and `x:Type`. `tx:Resource` checks inspectable string keys and value types. Use [generated key constants](SimpleXaml.md#use-resource-keys-from-c) from C# or `x:Static`. |
+| StackPanel spacing | Shorthand expands to [local WPF margins](SimpleXaml.md#add-spacing-between-stackpanel-children). Check child styles and runtime margin changes. |
 
 ## WPF views and resources
 
-Use `tx:Bind` in selected Native views while keeping the surrounding WPF
-resource, view, or binding collection.
-
-- **ListView with a GridView.** An inline stock GridView can infer the row
-  type for a stock column's DisplayMemberBinding and inline CellTemplate
-  from a proven ItemsSource path on the ListView. Direct display bindings
-  support OneWay and OneTime. WPF gives DisplayMemberBinding precedence
-  over CellTemplate when both are present.
-  [Checkout GridView](../samples/EquipmentCheckout/Verification/CompiledCheckoutGridView.xaml)
-- **A brush per consumer.** In a compiled resource dictionary, declare a keyed
-  `Freezable` with `x:Shared="False"` and set `x:DataType` to the consuming
-  element's data-context type. Bind a writable dependency property with
-  `OneWay` or `OneTime` using `tx:Bind`, such as `Color="{tx:Bind Draft.StatusColor}"`.
-  Apply the brush with `StaticResource`.
-  [Checkout status brush](../samples/EquipmentCheckout/Verification/CompiledDraftStatusResources.xaml)
-- **A shared collection view.** Declare `x:DataType` on the keyed
-  `CollectionViewSource` using the resource owner's data-context type.
-  `Source` and the three live sorting, grouping, and filtering request
-  properties support `OneWay` and `OneTime` reads. WPF applies the
-  sort and group descriptions.
+- **ListView with a GridView.** An inline stock `GridView` can infer the
+  row type for `DisplayMemberBinding` and an inline `CellTemplate` from a
+  proven `ListView.ItemsSource` path. Display bindings support `OneWay`
+  and `OneTime`. WPF gives `DisplayMemberBinding` precedence when both are
+  present. [Checkout GridView](../samples/EquipmentCheckout/Verification/CompiledCheckoutGridView.xaml)
+- **A brush per consumer.** Declare a keyed `Freezable` with
+  `x:Shared="False"` in a compiled dictionary. Set `x:DataType` to the
+  consumer's model and bind a writable dependency property, for example
+  `Color="{tx:Bind Draft.StatusColor}"`. Apply it with `StaticResource`.
+  [Checkout brush](../samples/EquipmentCheckout/Verification/CompiledDraftStatusResources.xaml)
+- **A shared collection view.** Give a keyed `CollectionViewSource` the
+  resource owner's model type using `x:DataType`. Its `Source` and live
+  sorting, grouping and filtering request properties support `OneWay` and
+  `OneTime`. WPF applies sort and group descriptions.
   [Checkout collection view](../samples/EquipmentCheckout/Verification/CompiledDraftCollectionView.xaml)
 
-To select a standalone resource dictionary explicitly, set
-`TypedXamlCompile="true"` on its `Page` item. The generated WPF binding retains
-literal `BindingGroupName` and `ConverterCulture` values.
+Select a standalone dictionary explicitly with `TypedXamlCompile="true"`
+on its `Page`. Generated bindings retain literal `BindingGroupName` and
+`ConverterCulture` values.
 
 ## Editable DataGrid columns
 
-Native supports typed children in WPF binding collections on the primary
-binding of text, checkbox, and hyperlink columns, and on a combo box column's
-`SelectedItemBinding`, `SelectedValueBinding`, and `TextBinding`. Declare the
-row type with `x:DataType` on the column or `tx:RowType` on the grid, or use
-[supported ItemsSource inference](SimpleXaml.md#infer-a-row-type-from-itemssource).
-Set `SortMemberPath` explicitly when an aggregate column needs to sort.
+Stock WPF columns can keep their `MultiBinding` and `PriorityBinding`
+collections. Typed children work on text, checkbox and hyperlink primary
+bindings and on a combo column's `SelectedItemBinding`,
+`SelectedValueBinding` and `TextBinding`. Declare `x:DataType` on the
+column or `tx:DataGrid.RowType` on the grid, or use
+[`ItemsSource` inference](SimpleXaml.md#infer-a-row-type-from-itemssource).
 
-A stock checkbox column's cell uses nullable Boolean. WPF can reuse the
-cell binding for clipboard and automation, which can accept other values
-such as text. Native checks `FallbackValue` and `TargetNullValue` against
-the cell type when the column declares a separate clipboard binding that
-the compiler can verify.
+- Set `SortMemberPath` for aggregate sorting. Inline `CellTemplate` and
+  `CellEditingTemplate` use the known row type. A typed template in a
+  standalone dictionary can also infer row types for stock columns.
+- Children may have their own `Converter` and `ConverterParameter`.
+  WPF resolves `StaticResource` and `x:Static`. Parameters also accept
+  literals and `x:Null`.
+- For editable `MultiBinding`, set `Mode`, the update trigger and `Delay`
+  on the parent. A child can override its own mode.
+- Set `ClipboardContentBinding` explicitly when paste must write to a
+  particular row property. On WPF 11 the demo's default priority binding
+  throws during paste with either stock or typed columns.
+- A checkbox cell uses `bool?`. Clipboard and automation can accept other
+  types. With a verifiable separate clipboard binding, the compiler checks
+  `FallbackValue` and `TargetNullValue` against the cell type.
 
-A stock template column's inline `CellTemplate` and `CellEditingTemplate`
-use the owning grid's row type when it can be established. Inside a typed
-template in a standalone resource dictionary, a supported `ItemsSource` path
-also types the direct primary bindings on stock columns.
-
-- A `MultiBinding` or `PriorityBinding` child can set its own `Converter` and
-  `ConverterParameter`. WPF resolves `StaticResource` and `x:Static` values.
-  A parameter can also be a literal or `x:Null`.
-- For an editable `MultiBinding`, set `Mode` and any `LostFocus`, `Explicit`,
-  or `Delay` setting on the parent. A child can override its own mode.
-- When clipboard paste should write to a specific row property, set
-  `ClipboardContentBinding` explicitly. The checkout demo uses a separate
-  typed clipboard binding on its supplier `PriorityBinding` column. In the
-  WPF 11 demo, paste through the default priority binding throws in WPF
-  for both stock and typed columns.
-
-[Checkout supplier and inspection grid](../samples/EquipmentCheckout/Verification/CompiledSupplierGrid.xaml)
+See the [supplier grid](../samples/EquipmentCheckout/Verification/CompiledSupplierGrid.xaml)
+for stock columns or [Grid editing](GridEditing.md) for compact columns.
 
 ## Generic controls
 

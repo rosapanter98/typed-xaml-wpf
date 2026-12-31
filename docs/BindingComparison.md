@@ -43,6 +43,43 @@ TypedXaml.Wpf also checks resource keys and value types, infers template and `Da
 
 ## Performance measurements
 
+### Warm builds of 200 views in 3.11
+
+Both warm edits had a median under one second. The test built a C# WPF
+library with 200 views in a retained MSBuild host on Windows x64 with
+SDK 10.0.405. Each view used a local control and two one-way bindings.
+We requested shared C# compilation, disabled peer generators and left
+Typed XAML compiler reuse at its default setting. The local packages came
+from the 3.10.0 release commit and the 3.11 working tree.
+
+We [paired each build with stock WPF](NativeDevelopment.md#edit-one-of-200-views)
+and repeated the runs in reverse package order. Each run dropped two
+warm-up pairs. The medians cover 16 edits per package and 32 paired
+stock builds for each edit pattern.
+
+| Edit | Stock WPF | 3.10 | 3.11 | 3.11 builds under 1 s |
+| --- | ---: | ---: | ---: | ---: |
+| C# method body | 780 ms | 2,171 ms | **914 ms** | 14 of 16 |
+| XAML literal | 809 ms | 1,170 ms | **965 ms** | 11 of 16 |
+
+The C# edit took 57.9% less time than in 3.10. Preparation fell from
+1,137 ms to 191 ms while rechecking all 200 views. The temporary assembly
+was byte-identical, so WPF kept all 200 compiled pages. The XAML edit
+took 17.5% less time. WPF kept 199 pages and markup processing fell
+from 378 ms to 152 ms. Both edits still ran both C# compilations.
+
+Stock WPF finished 134 ms sooner for C# and 156 ms sooner for XAML.
+The slowest 3.11 builds took 1,019 ms and 1,113 ms respectively.
+The [markup reuse conditions](NativeDevelopment.md#reuse-compiled-markup-in-a-retained-msbuild-host)
+exclude desktop Visual Studio builds and
+[separate `dotnet build` processes](NativeDevelopment.md#command-line-builds-of-200-views).
+
+For each edit pattern we repeated the incremental build with markup
+reuse enabled and disabled. The generated C#, compiled pages, DLL and PDB
+matched byte for byte. On this SDK a clean build of the same fixture can
+leave an empty `GeneratedInternalTypeHelper.g.cs` where an incremental
+build emits the helper class. We reproduced that difference in stock WPF.
+
 ### Templates and read-only grids in 3.10
 
 These local Release measurements compare stock WPF and two development

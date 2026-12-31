@@ -1,11 +1,16 @@
 # WPF before and after
 
-The [NuGet quickstart](Quickstart.md) shows how to install the package
-and build your first typed view. These examples use `xmlns:tx="urn:typed-xaml"`
-and the forms that Visual Studio's XAML schema can resolve.
+Start with the [NuGet quickstart](Quickstart.md) to install the package
+and build your first typed view. For a specific task, jump to
+[model bindings](#check-the-same-binding-at-build-time),
+[named controls](#bind-to-a-named-element-or-ancestor),
+[layout](#shorten-grid-layout), [lists](#search-and-group-a-collection),
+[commands](#call-a-view-model-method-from-a-command),
+[validation](#show-a-typed-validation-error) or
+[async results](#show-an-async-result-and-command-state).
 
-Both columns work in 1.x and 2.0. With [2.0 defaults](Upgrade2.md), you can
-also write `Spacing="8"`, `Rows="Auto,*"` and `Text="{Bind Name}"`.
+Declare `xmlns:tx="urn:typed-xaml"` on the view. Use the left column for
+Visual Studio's WPF schema. The compiler also accepts the shorter forms.
 
 | Use in Visual Studio | Native build shorthand |
 | --- | --- |
@@ -15,13 +20,12 @@ also write `Spacing="8"`, `Rows="Auto,*"` and `Text="{Bind Name}"`.
 | `tx:Grid.Columns="200,*"` | `ColumnDefinitions="200,*"` |
 | `tx:Grid.Cell="1,0"` | `tx:Grid="1,0"` |
 | `tx:DataGrid.RowType="vm:CheckoutRow"` | `tx:RowType="vm:CheckoutRow"` |
-| `tx:ContentControl.Load="{tx:Bind ShowDetails}"` | `tx:Load="{tx:Bind ShowDetails}"` |
+| `tx:ContentControl.Load="{tx:Bind ShowDetails}"` | `tx:Load="{tx:Bind ShowDetails}"` on a `ContentControl` |
 | `tx:Focus.When="{tx:Bind IsEditing}"` | `tx:FocusWhen="{tx:Bind IsEditing}"` |
 | `{tx:Expression Code="ItemCount > 0"}` | `{= ItemCount > 0}` |
 
-Shorthand stays supported by the compiler. The stock XAML editor may
-flag it even when the build succeeds. Keep `xmlns:tx="urn:typed-xaml"`
-on the view for automatic discovery. If the only signal is a bare
+The stock XAML editor may flag shorthand even when the build succeeds.
+The `tx` declaration enables automatic discovery. If the only signal is a bare
 `{= ...}` expression, explicitly select that page in your project.
 
 ```xml
@@ -30,23 +34,13 @@ on the view for automatic discovery. If the only signal is a bare
 </ItemGroup>
 ```
 
-See [which properties can omit the prefix](NativeDevelopment.md#control-properties-without-the-tx-prefix)
-and how to enable them on 1.x.
+With [implicit properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
+you can also write `Spacing="8"` and `Rows="Auto,*"` on the matching controls.
 
 ## Omit the prefix on Bind, Call and Visible
 
-[2.0](Upgrade2.md) enables the shorter forms by default. Keep `{tx:Bind}`,
-`{tx:Call}` and `{tx:Visible}` or enable shorthand explicitly in 1.2 and later.
-
-~~~xml
-<PropertyGroup>
-    <TypedXamlImplicitExtensions>true</TypedXamlImplicitExtensions>
-</PropertyGroup>
-~~~
-
-In a view with a typed data context, use the same arguments as the prefixed
-forms. For example, a checkout editor can bind its checkbox, show a hint and
-call the same method as the Save command.
+The default preset accepts `Bind`, `Call`, `Visible`, `Handler` and `Loc`
+without `tx:`. Use the same arguments as the prefixed forms.
 
 ~~~xml
 <StackPanel>
@@ -59,11 +53,11 @@ call the same method as the Save command.
 [Open the complete Checkout view](../samples/EquipmentCheckout/Verification/ImplicitButtonCallProbe.xaml)
 to see the data type and a call to the parent model from an item template.
 
-- The switch follows the compact preset. It works independently of
+- To disable this shorthand, set `<TypedXamlImplicitExtensions>false</TypedXamlImplicitExtensions>`
+  in the project. This setting is independent of
   [`TypedXamlImplicitProperties`](NativeDevelopment.md#control-properties-without-the-tx-prefix).
 - Use a direct attribute value in the default WPF presentation namespace.
-  Only the exact names `Bind`, `Call` and `Visible` qualify. The compiler can
-  select the page without a local `xmlns:tx` declaration.
+  The compiler can select the page without a local `xmlns:tx` declaration.
 - WPF `{Binding}`, qualified names such as `{local:Bind}`, and existing custom
   markup extensions keep their meaning. If an extension of the same name is
   already mapped, use the explicit `tx:` prefix to select Typed XAML.
@@ -74,17 +68,18 @@ to see the data type and a call to the parent model from an item template.
 
 ## Check the same binding at build time
 
-Keep the same view model and change the binding markup.
+Use the [MVVM Toolkit example](Quickstart.md#use-the-mvvm-toolkit) to compare
+the same property in WPF and Typed XAML.
 
 | Stock WPF | Typed XAML |
 | --- | --- |
 | `<TextBlock Text="{Binding EditorTitle}" />` | `<TextBlock Text="{tx:Bind EditorTitle}" />` |
 
-On the view, declare `tx:Scope.DataType="vm:CheckoutViewModel"` so the stock
-WPF editor can resolve the annotation. Native also accepts `x:DataType`.
-Set `DataContext` as usual. A typo in the declared path shows up
-in the build. [Editor compatibility](NativeDevelopment.md#editor-and-hot-reload-coverage)
-You can also opt in to path checks for ordinary `Binding` with
+Declare `tx:Scope.DataType="vm:CheckoutViewModel"` on the view or use
+[`tx:Scope.DataType="Auto"`](DataType.md#infer-the-root-type-from-a-constructor)
+if the constructor sets the model. Set `DataContext` as usual. Misspelling
+`EditorTitle` in `{tx:Bind}` now produces [TX0215](Diagnostics.md#tx0215).
+For ordinary `{Binding}`, enable [path checks](Diagnostics.md#tx0210) with
 `<TypedXamlValidateBindings>true</TypedXamlValidateBindings>`.
 
 Supported Native bindings follow [WPF binding defaults](#follow-wpf-binding-defaults).
@@ -93,10 +88,11 @@ for updates as you type.
 
 ```xml
 <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-<Button Content="Clear" Command="{tx:Bind ClearCommand}" />
+<Button Content="Clear" Command="{tx:Call Clear(), When='ItemCount > 0'}" />
 ```
 
-The command in the [quickstart](Quickstart.md) comes from MVVM Toolkit's `[RelayCommand]`.
+`tx:Call` invokes the model's `Clear()` method. The button stays disabled
+while `ItemCount` is zero.
 
 ### Read a view's own model
 
@@ -112,7 +108,7 @@ If a page sets `DataContext = this` and exposes a fixed model through
 </Page>
 ```
 
-In 2.8 the compiler checks both names and leaves property lookup and change
+The compiler checks both names and leaves property lookup and change
 notifications to WPF. Use an explicit `OneWay` or `OneTime` on this two-part path.
 The view must derive directly from a stock WPF element and declare its own
 nonvirtual, get-only auto-property returning a notifying model. For a replaceable
@@ -160,8 +156,7 @@ Use single quotes around `Code` and write C# double quotes as `&quot;`
 inside a double-quoted XML attribute. In Visual Studio 2026 18.12, this
 spelling avoids a stock XAML underline that can persist after a valid edit
 to a backslash-quoted expression. Keep a named view-model property when the
-label is reused or the
-expression is easier to read in C#.
+label is reused or the expression is easier to read in C#.
 
 Simple patterns such as `ItemCount is > 0` and `Child is { }` work on values
 the compiler can observe. Native also observes readable members in
@@ -180,7 +175,7 @@ matches a string parameter.
 
 ## Format localized labels
 
-In 3.7, use [`{Loc ItemsSummary, Count, Total}`](#localize-strings-with-txlocsource-and-txloc)
+Use [`{Loc ItemsSummary, Count, Total}`](#localize-strings-with-txlocsource-and-txloc)
 to follow the element's `Language`. For a culture or format string supplied
 by your view model, use `string.Format`. Declare the resource class's XAML
 namespace and use `prefix:Type.Property` in the format argument.
@@ -211,8 +206,7 @@ changing the thread culture takes effect on the next binding update.
 
 The culture depends on who formats the value. `{= Price}` returns a number, and WPF converts it with the element's
 `Language`, which is US English unless the app sets it. On the WPF expression path, C# formats
-`{= $"{Price}"}` with the thread's current culture. In 3.5,
-eligible [direct interpolations](Upgrade3.md#direct-formatting-in-35) follow the target's
+`{= $"{Price}"}` with the thread's current culture. Eligible [direct interpolations](Upgrade3.md#direct-formatting-in-35) follow the target's
 `Language` and refresh when it changes. Pass an explicit culture to `string.Format`
 when both paths must use the same culture.
 
@@ -259,7 +253,7 @@ non-generic class exposing a `public static ResourceManager` property), declare
   markup extensions and `<tx:Loc>` object elements are unsupported.
   See [localization diagnostics](Diagnostics.md#tx0243).
 
-In 3.7, pass property paths after the key to format live values. For example,
+Pass property paths after the key to format live values. For example,
 use `{0} loans due by {1:d}` in `Strings.resx` and `Bis {1:d} fällig – {0} Ausleihen`
 in `Strings.de.resx`. With the root declaration above and a typed data
 context such as `x:DataType="local:LoansViewModel"`, either spelling works.
@@ -286,7 +280,7 @@ including any braces.
 
 ### Check satellite translations at build time
 
-Starting in 3.6, enable this optional check in the WPF project file to find missing
+Enable this optional check in the WPF project file to find missing
 translations before shipping. It defaults to `false`.
 
 ```xml
@@ -318,7 +312,7 @@ counts as a translation without the checker opening the linked file.
 Extra keys are allowed. The check ignores non-string resources and designer
 metadata. An empty string satisfies the key presence check.
 
-In 3.7, the same option checks that keys used with arguments still exist as
+The same option checks that keys used with arguments still exist as
 strings in the matching neutral `.resx`, then checks their formats.
 For `{Loc LoansDue, Count, NextLoan.Due}`, the neutral string and each existing
 translation must include both `{0}` and `{1}`. Translators can reorder or repeat
@@ -352,7 +346,7 @@ A stock WPF view usually repeats its standard headers and app prefixes.
 </UserControl>
 ```
 
-In 1.0, share prefixes in the WPF project file. MSBuild
+Share prefixes in the WPF project file. MSBuild
 can then discover a typed page before compiling its C# code.
 
 ~~~xml
@@ -370,7 +364,7 @@ A selected Native page can omit the standard WPF and `x` declarations.
 ~~~
 
 Assembly attributes also work for pages already selected for compilation.
-For example, in 0.9.0, declare a shared model namespace once in C#.
+Alternatively, declare a shared model namespace once in C#.
 
 ~~~csharp
 using System.Windows.Markup;
@@ -452,18 +446,34 @@ for a runtime-only path that the compiler cannot verify.
 
 ## Bind to a named element or ancestor
 
-In a selected Native view, `{tx:Bind}` can use `ElementName`,
-`RelativeSource Self`, or `RelativeSource FindAncestor`. The compiler
-checks the property path against the selected source type. By default, WPF
-resolves the source at runtime and observes its properties.
+Use `#Name.Property` to read another control in the same namescope.
+The compiler checks the path against that control's type. This also works
+without a typed `DataContext`. Use `RelativeSource` for the target itself
+or a WPF ancestor.
 
 ```xml
 <StackPanel Tag="Checkout details">
     <TextBox x:Name="Editor" />
-    <TextBlock Text="{tx:Bind Text, ElementName=Editor}" />
+    <TextBlock Text="{tx:Bind #Editor.Text}" />
     <TextBlock Text="{tx:Bind Tag, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type StackPanel}}}" />
 </StackPanel>
 ```
+
+The first binding is equivalent to `{tx:Bind Text, ElementName=Editor}`.
+With implicit extensions enabled, `{Bind #Editor.Text}` works too. You can
+follow a longer path such as `{tx:Bind #Editor.Text.Length}` or use
+`{tx:Bind #Editor.Text, Mode=TwoWay}` on an editable target.
+
+Use one unconditional `x:Name` or runtime `Name` in the page namescope.
+The compiler applies the same checks as `ElementName`, including when the
+named source appears later in the page. Omit other source options.
+When you bind to a child of a `UserControl`, put the binding on an element
+inside its content, as in the example above. A binding on the `UserControl`
+itself can look in the host's namescope and fail to find that child.
+
+In the Visual Studio extension, type `#` to list names and `.` to list properties.
+Go to Definition on the name opens its XAML declaration. Source properties
+participate in Go to Definition and typed rename previews.
 
 With [direct bindings](Upgrade3.md#1-opt-in-direct-bindings) enabled on a
 typed page, the first display above can read `Text` or `Text.Length` directly.
@@ -576,8 +586,14 @@ from the control named `Editor`.
 
 ## When a binding fails
 
-- Check that the file is opted in with `TypedXamlCompile="true"`.
-- Check that `tx:Scope.DataType` matches the view or template's actual `DataContext`.
+- If no typed paths are checked, confirm the page declares `xmlns:tx="urn:typed-xaml"`
+  or select it explicitly with `TypedXamlCompile="true"`. Remove any conflicting
+  `TypedXamlCompile="false"` override.
+- For a [build error](Diagnostics.md#tx0215), check the member on the
+  declared model, template item or named control.
+- For a blank label at runtime, check that `DataContext` holds the expected
+  instance. [Runtime binding traces](Diagnostics.md#runtime-binding-traces)
+  can help identify the failing path.
 - Rebuild after editing a typed binding path or inline expression. Ordinary
   layout edits can apply through XAML Hot Reload. See the
   [editor and Hot Reload matrix](NativeDevelopment.md#editor-and-hot-reload-coverage).
@@ -600,7 +616,7 @@ The following features use Native preparation.
 </Grid>
 ~~~
 
-Visual Studio 2026 recognizes these properties with Typed XAML 1.0.
+Visual Studio 2026 recognizes these attached properties.
 Build to apply the layout. Native expands the attributes into
 standard WPF row and column definitions and child placement properties.
 
@@ -624,7 +640,7 @@ that axis, use explicit WPF definitions instead. See [TX0218](Diagnostics.md#tx0
 
 ### Build a responsive form
 
-In 2.3, set a minimum column width to let the Grid fit as many
+Set a minimum column width to let the Grid fit as many
 equal columns as the space allows. This [Checkout example](../samples/EquipmentCheckout/Verification/CheckoutProductivityProbe.xaml)
 uses two columns at 532 units (260 + 12 + 260) and one below that width.
 
@@ -779,7 +795,7 @@ that spelling. Rebuild to apply a change to the spacing value itself.
 
 ### Connect a label to its input
 
-In 1.0, use a literal name on a WPF `Label`. A misspelled
+Use a literal name on a WPF `Label`. A misspelled
 name fails the build, even when the input appears later in the view.
 
 ~~~xml
@@ -793,7 +809,7 @@ view and namescope. Use WPF's `Target` directly inside a template.
 
 ### Make form text read-only
 
-In 1.0, set a shared editing policy on a container.
+Set a shared editing policy on a container.
 The user can still select and copy text. A local value wins.
 
 ~~~xml
@@ -811,7 +827,7 @@ or `CanExecute` as appropriate.
 
 ### Show a placeholder and an empty list
 
-In 1.0, give a search field a hint and a list its own
+Give a search field a hint and a list its own
 empty state. Keep a visible label or accessible name for the input.
 
 ~~~xml
@@ -858,7 +874,7 @@ state, put the buttons in the view itself.
 
 ### Search and group a collection
 
-In 2.5, use two controls over the same typed collection in a
+Use two controls over the same typed collection in a
 class-backed view. In [Equipment Checkout](../samples/EquipmentCheckout/Views/LoanBrowser.xaml),
 searching the grid leaves the list of returns alone.
 
@@ -898,7 +914,7 @@ compact equivalent to a typed collection such as `ObservableCollection<Checkout>
 The compiler checks direct readable row properties. Collection changes
 follow WPF notifications. A search during a grid edit waits for commit
 or cancellation. Changing a row property alone does not guarantee live
-filtering or regrouping. Starting in 2.5, opt into [live filtering, sorting and grouping](Collections25.md) on supported lists. See [selection details and conditional setters](Details25.md) to show the current row.
+filtering or regrouping. Opt into [live filtering, sorting and grouping](Collections25.md) on supported lists. See [selection details and conditional setters](Details25.md) to show the current row.
 Use a WPF view directly for binding lists or a custom predicate. The compiler
 rejects query options on known views, view factories and binding lists.
 If a general collection type hides one of these sources at runtime,
@@ -930,7 +946,7 @@ heavy decoding off that thread. See the [scroll measurements](BindingComparison.
 
 ### Submit a search on Enter
 
-**New in 1.2.** In a class-backed view, bind `tx:TextBox.Submit` to
+In a class-backed view, bind `tx:TextBox.Submit` to
 a method or an `ICommand` property. The command receives a null parameter.
 With `{tx:Bind SearchCommand}`, a command that requires a non-nullable value
 such as `IRelayCommand<int>` produces `TX0225`. Use a parameterless command
@@ -955,7 +971,7 @@ already update on every keystroke and just need a keyboard shortcut.
 
 ### Share a selection between a list and a grid
 
-**New in 1.2.** Keep the selected rows in a mutable, notifying
+Keep the selected rows in a mutable, notifying
 collection on your view model. Both controls can share one instance.
 
 ~~~csharp
@@ -979,9 +995,9 @@ public ObservableCollection<Loan> SelectedLoans { get; } = new();
   `ListBox` in `Multiple` or `Extended` mode and `DataGrid` in `Extended`
   mode with `FullRow`. Switching into single or cell selection at runtime
   is unsupported.
-- In [2.0](Upgrade2.md), with implicit properties enabled, use
+- With implicit properties enabled, use
   `SelectedItems="{Bind SelectedLoans}"` on a stock ListBox or DataGrid.
-  Use the attached form in 1.x, on derived controls or with ordinary WPF bindings.
+  Use the attached form on derived controls or with ordinary WPF bindings.
 - Use a direct `tx:Bind` path for compile-time checks. If the selected
   collection cannot hold the rows from `ItemsSource` or `tx:DataGrid.RowType`,
   the compiler reports `TX0218`. With ordinary `{Binding}`, WPF resolves
@@ -1003,7 +1019,7 @@ and the [selection transfers and keyboard checks](../samples/EquipmentCheckout/V
 </ScrollViewer>
 ```
 
-**New in 1.3.** Use these attached properties in a class-backed view.
+Use these attached properties in a class-backed view.
 With `TypedXamlImplicitProperties`, you can write `AutoScroll="True"`.
 Keep the full `tx:TreeView.SelectedItem` name because WPF's own
 `TreeView.SelectedItem` stays read-only. The attached property defaults to
@@ -1025,7 +1041,7 @@ its content can overflow. See the [Checkout example](../samples/EquipmentCheckou
 
 ### Search a ComboBox, copy text and restore a window
 
-**New in 1.5.** In a class-backed view, let a user search by
+In a class-backed view, let a user search by
 part of an equipment name and copy the selected item's serial number.
 
 ~~~xml
@@ -1073,7 +1089,7 @@ and [receipt](../samples/EquipmentCheckout/Verification/CompiledReceiptProbe.xam
 
 ### Clear a field and reveal trimmed text
 
-**New in 1.2.** In a class-backed view, let the user clear a query
+In a class-backed view, let the user clear a query
 and read a description that does not fit.
 
 ~~~xml
@@ -1097,7 +1113,7 @@ and read a description that does not fit.
 
 ### Reveal and open rows
 
-**New in 1.2.** A double-click passes the item under the pointer to
+A double-click passes the item under the pointer to
 the view model. `Item` can differ from `SelectedItem`, especially in a list
 where several rows are selected.
 
@@ -1155,10 +1171,10 @@ survive this in the view model.
 
 The host owns the inline template, visibility, and style. This includes
 implicit styles that would otherwise apply to the host. Names declared in
-the template belong to its template namescope. Use `tx:Load` as the Native
-build shorthand for `tx:ContentControl.Load`. Both accept
+the template belong to its template namescope. On this `ContentControl`,
+`tx:Load` is shorthand for `tx:ContentControl.Load`. Both accept
 [Boolean expressions](ControlFlow.md#create-a-subtree-only-when-needed)
-such as `{= HasSelection &amp;&amp; !IsBusy}` in 3.8.
+such as `{= HasSelection &amp;&amp; !IsBusy}`.
 
 ### Bind a Boolean without a converter
 
@@ -1193,7 +1209,7 @@ Native also accepts the older `x:DataType` spelling inside this extension.
 
 ### Format a label or choose a brush
 
-Typed XAML 1.0 supports `tx:Format` for labels with multiple values.
+Use `tx:Format` for labels with multiple values.
 Supply one quoted pattern, positionally or with `Pattern=`. The compiler
 checks the property paths and the label follows their changes.
 
@@ -1205,7 +1221,7 @@ checks the property paths and the label follows their changes.
 Use `{{` and `}}` for literal braces. Add `FallbackValue` if a path may be
 unavailable. For translated patterns, see [localized labels](#format-localized-labels).
 
-In 0.9.0, use a C# interpolated string inside `tx:Expression`. An expression
+Use a C# interpolated string inside `tx:Expression`. An expression
 can also choose a brush from an enum in the view's C# namespace.
 
 ~~~xml
@@ -1282,7 +1298,7 @@ takes precedence when both declarations are present.
 
 ### Share a typed template across views
 
-**New in 1.5.** Use one `DataTemplate` to display a checkout
+Use one `DataTemplate` to display a checkout
 in a list and again in the details pane. The two views share the layout
 and type declaration. Each rendered copy gets its own data context.
 
@@ -1335,7 +1351,7 @@ The compiler checks the field names in the dictionary. It also reports
 prove that the supplied model and template type are incompatible. Use a
 literal key with `StaticResource` or `tx:Resource` for this check.
 
-In 2.8, reuse the same template in a bound header or a grid column.
+Reuse the same template in a bound header or a grid column.
 Here both `Selection` and each row in `Checkouts` must be compatible with
 `CheckoutRow`. The compiler can also check `CellEditingTemplate` and a
 `GridViewColumn.CellTemplate` when it knows the item type.
@@ -1373,14 +1389,13 @@ code-behind. This row only displays a model, so the template needs no C# class.
 
 ### Generate properties and defer content
 
-For 2.0 see [dependency properties, attached properties and view registration](Components.md)
+See [dependency properties, attached properties and view registration](Components.md)
 and [deferred content, If, For and inferred BindBack mode](ControlFlow.md).
 
 ### Write a compact DataGrid
 
 The [compact preset](NativeDevelopment.md#compact-project-preset) lets you use
-a short project model name and omit WPF namespace declarations. It is enabled
-by default in 2.0 and optional in 1.8. This
+a short project model name and omit WPF namespace declarations. This
 [Checkout view](../samples/EquipmentCheckout/Verification/CompactInventoryProbe.xaml)
 uses typed, read-only columns.
 
@@ -1424,7 +1439,7 @@ three-state checkbox. Supported numbers include integer types from 8 to 64
 bits, `float`, `double`, `decimal` and their nullable forms.
 
 Bind a row property with a public getter and a public, non-init setter.
-In 3.5 a nested path can reach the property through reference types.
+A nested path can reach the property through reference types.
 The compiler checks the property and lets WPF choose the binding direction
 for text cells. The display reads the value and the editor can write it back.
 Single-line editors keep the native `TextBox` and its scrolling support but
@@ -1433,9 +1448,8 @@ exceptions surface as validation errors. Use a custom editing template for
 per-keystroke updates. The grid's own `IsReadOnly="True"` still prevents editing.
 
 `IsReadOnly="False"` is equivalent to `Editable="True"`. Pick one literal
-flag. On 2.x, use `IsReadOnly="False"` with a string or non-nullable Boolean.
-Through 3.3, `Format` is for read-only text columns. In 3.5, use it on editable
-numbers, dates and times too. For example, `<Column Bind="Rate" Editable="True" Format="N2" />`
+flag. `Format` works on read-only text and editable numbers, dates and times.
+For example, `<Column Bind="Rate" Editable="True" Format="N2" />`
 displays and copies two decimal places and opens the editor at full precision.
 Generated single-line text is vertically centered by default.
 
@@ -1444,11 +1458,9 @@ If you type `Bind="Borower"`, press `Ctrl+.` in Visual Studio to preview
 work with `tx:Column` and `Column`. An editable column needs a writable
 property of a supported type before the repair is offered.
 
-Version 2.8 adds [lookup lists and custom editing templates](Forms.md#edit-grid-cells)
-to compact columns. Through 3.3 use a WPF column inside `DataGrid.Columns` for
-nested edits or a custom converter. On 1.8 use a native column for all edits.
-
-The [3.5 grid guide](GridEditing.md) shows how the compiler infers
+Compact columns also support [lookup lists and custom editing templates](Forms.md#edit-grid-cells).
+For a custom converter, use a WPF column inside `DataGrid.Columns`.
+The [grid editing guide](GridEditing.md) shows how the compiler infers
 enum and date editors, checks nested writes and lookup choices, filters rows,
 summarizes the filtered rows, displays validation errors and remembers column layouts.
 
@@ -1503,7 +1515,7 @@ and scrolling settings above.
 
 ### Infer a row type from ItemsSource
 
-In 1.0, a class-backed view can select just the columns it
+A class-backed view can select just the columns it
 needs. The order in the list is the display order.
 
 ~~~xml
@@ -1920,9 +1932,9 @@ return `void` and update the model itself. The compiler checks both calls
 and the setter for a returned value.
 
 This works on writable dependency properties in typed, class-backed Native
-views. In [2.0](ControlFlow.md#two-way-function-bindings), `BindBack` implies
-`TwoWay` if neither the view nor the binding sets a mode. Keep `Mode=TwoWay`
-for 1.x or to override a view default. WPF sends edits to the source according to
+views. [`BindBack`](ControlFlow.md#two-way-function-bindings) implies
+`TwoWay` if neither the view nor the binding sets a mode. Set `Mode=TwoWay`
+to override a view default. WPF sends edits to the source according to
 `UpdateSourceTrigger`, and `ValidatesOnExceptions=True` turns thrown parse
 errors into WPF validation errors. The reverse method runs at the source
 update stage. A binding that needs custom converter options can use WPF's
@@ -1930,7 +1942,7 @@ update stage. A binding that needs custom converter options can use WPF's
 
 ### Call a view-model method from a WPF event
 
-Starting with 0.3.0, `tx:Call` connects a WPF event on a class-backed Native
+`tx:Call` connects a WPF event on a class-backed Native
 view to an instance method on its declared view model. Declare the model with
 `tx:Scope.DataType` and supply the `DataContext` as usual.
 
@@ -1960,15 +1972,15 @@ For a reusable command with shared execution state, keep using
 WPF's `Command` binding.
 
 The [Equipment Checkout lookup view](../samples/EquipmentCheckout/Views/CheckoutLookup.xaml)
-uses both events. Set `$version` to an available package version from 0.3.0
-onward, then run from the repository root.
+uses both events. To try it, run from the repository root.
 
 ~~~powershell
 Set-Location samples/EquipmentCheckout
-dotnet run -p:CheckoutIncludeCall=true "-p:CheckoutPackageVersion=$version" -- --call-demo
+dotnet run -p:CheckoutIncludeCall=true -- --call-demo
 ~~~
 
-For a locally packed version, also pass `-p:CheckoutLocalFeed` with its feed folder.
+For a local build, pass `-p:CheckoutPackageVersion` and `-p:CheckoutLocalFeed`
+with the package version and feed folder.
 
 ### Call a view-model method from a command
 
@@ -2222,7 +2234,7 @@ type names to WPF.
 
 ### Show a typed validation error
 
-Typed XAML 1.0 can watch a named WPF control. If someone enters
+Watch a named WPF control for validation errors. If someone enters
 `oops` in a numeric field, the model can still hold the last valid number.
 The field already knows the edit failed.
 
@@ -2249,7 +2261,7 @@ by keyboard shortcuts or other callers in the command.
 
 #### Guard an entire editor
 
-In 1.0, point the same expression at a named panel,
+Point the same expression at a named panel,
 `Border` or `GroupBox` to include its own errors and its descendants' errors.
 The fields themselves can be unnamed.
 
@@ -2273,7 +2285,7 @@ their own WPF errors.
 
 #### Read model errors
 
-**Model errors** work in 0.9.0 and later.
+For **model errors**, bind to the property on the view model.
 
 ~~~xml
 <TextBlock Text="{tx:Error Email}"
@@ -2297,6 +2309,9 @@ model wins. Use `{tx:Not HasError(Element), ElementName=Email}` or
 `tx:Error` always reads the model.
 
 ### Show an async result and command state
+
+Use `tx:Async` to show a value or status. Use [`tx:Await`](ControlFlow.md#await-a-taskt-directly-in-xaml)
+when loading, success, failure and cancellation need different visuals.
 
 ~~~xml
 <TextBlock Text="{tx:Async LookupTask, FallbackValue=Loading, TargetNullValue=No result}" />
@@ -2371,7 +2386,7 @@ diagnostics. [Runtime binding traces](Diagnostics.md#runtime-binding-traces)
 
 ### Write a compact style or control template
 
-In 1.1 or later, declare `xmlns:tx="urn:typed-xaml"` and put
+Declare `xmlns:tx="urn:typed-xaml"` and put
 these entries in a WPF resource dictionary. No project switch is needed.
 A style without a key applies to its target type. Ordinary WPF setters,
 including setters with object values, can follow the attribute setters.
@@ -2384,18 +2399,11 @@ including setters with object values, can follow the attribute setters.
 </tx:Style>
 ~~~
 
-**Designer preview in the 1.8 VSIX.** Put the caret on the
-opening line of a compact style or template, press `Ctrl+.` and choose
-**Preview compact styles and templates in Designer**. The action opens a
-generated WPF snapshot. If the view also uses compact Grid layout, the snapshot
-contains ordinary WPF row and column definitions and child placements.
-
-**Visual Studio extension 2.0.** Place the caret on the opening line of a compact
-`Grid` and choose **Preview compact styles, templates and grids in Designer**.
-A standalone grid works without adding a style or template. The stock
-Designer still needs the expanded snapshot for layout shorthand.
-
-The 2.5 extension also expands compact DataGrid columns. Preview a Grid
+**Designer preview.** With the Visual Studio extension installed, place
+the caret on the opening line of a compact style, template or `Grid`.
+Press `Ctrl+.` and choose **Preview compact styles, templates and grids in Designer**.
+This opens a WPF snapshot with expanded row and column definitions,
+child placements and compact DataGrid columns. Preview a Grid
 with `MinColumnWidth` as a single column or a `StackBelow` grid at its
 declared widths. The snapshot shows structure and sample data. Run the
 view to exercise resize behavior, queries and loading messages.
@@ -2666,7 +2674,7 @@ known. See [binding advisories](Diagnostics.md#tx0219).
 ### Set a default binding mode for a view
 
 Set `tx:Scope.DefaultBindMode` on the root of a class-backed Native view when
-most of its typed bindings use the same mode. Starting with 1.5, a separate
+most of its typed bindings use the same mode. A separate
 [resource dictionary](#share-a-typed-template-across-views) can set its own
 default. The setting stays in that XAML file.
 
@@ -2693,7 +2701,7 @@ use the target property's metadata on targets that support it. Stock
 
 ### Set live editing once per view
 
-In 1.0, the root of a class-backed view can choose when
+The root of a class-backed view can choose when
 direct editable typed bindings update the source. For example, update
 equipment and borrower as the user types, and wait for focus to leave the
 quantity field.
@@ -2742,5 +2750,5 @@ property also writes back by default. For a selection indicator that only displa
 state, write `Selector.IsSelected="{tx:Bind HasSelection, Mode=OneWay}"`.
 
 Read-only targets such as trigger conditions default to one-way binding.
-See the [0.2 upgrade notes](NativeDevelopment.md#upgrade-from-01)
-for preserving direction when updating a 0.1 view.
+See the [upgrade notes](NativeDevelopment.md#upgrade-from-01) to preserve
+binding direction in older views.

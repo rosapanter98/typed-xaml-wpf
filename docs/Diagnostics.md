@@ -1,21 +1,32 @@
 # Typed XAML diagnostics
 
-Typed XAML 0.1 used the WXSG prefix for its own diagnostics. Use the same
-four-digit suffix with `TX` in 0.2. Diagnostics produced by stock WPF, Roslyn,
-and other analyzers keep their original IDs.
+Search for the `TX` code from the build or start with the symptom.
 
-In 1.5, [preview verified fixes](Migration.md#preview-and-verify-binding-repairs)
-for `TX0210` and `TX0215` with `dotnet typed-xaml fix App.csproj --json`.
-The report includes build diagnostics even when no safe edit is available.
+| Symptom | Check |
+| --- | --- |
+| Unknown XAML type or member | [TX0101](#tx0101), [TX0102](#tx0102) |
+| Unknown model, row type or `DataType="Auto"` | [TX0200](#tx0200) |
+| Invalid ordinary `{Binding}` path | [TX0210](#tx0210) |
+| Invalid `{tx:Bind}` path or named source | [TX0215](#tx0215) |
+| Unsupported directive, layout or control flow | [TX0218](#tx0218) |
+| Invalid call or handler | [TX0233](#tx0233) |
+| Missing translations or invalid localized formats | [TX0243](#tx0243), [TX0244](#tx0244) |
+| Lost text edits or stale computed values | [TX0246](#tx0246), [TX0247](#tx0247) |
+| Type mismatch on a custom control or picker | [TX0248](#tx0248) |
+| Project or page configuration error | [TX0300](#tx0300), [TX0304](#tx0304) |
+| Binding fails only when the app runs | [Runtime binding traces](#runtime-binding-traces) |
+
+Run `dotnet typed-xaml fix App.csproj --json` to [preview verified fixes](Migration.md#preview-and-verify-binding-repairs)
+for `TX0210` and `TX0215`. The report includes build diagnostics even when
+no safe edit is available.
 
 For `TX0700` through `TX0705`, see the [migration diagnostics](Migration.md#migration-diagnostics).
 
-For [optional controls](Controls.md), `TX0215` reports invalid `Field.Bind` paths and missing, repeated or misspelled `Editor.For` names. The compiler uses the selected model type when `PropertyGrid.SelectedObject` comes from a typed property binding. Use a single property name in `Editor.For` and a dotted property path in `Field.Bind`.
-
 ## Shared compiler diagnostics
 
-Typed XAML reports diagnostics from its shared compiler under the `TX` prefix.
-Use the new IDs in Roslyn severity settings and suppressions.
+Use `TX` IDs in Roslyn severity settings and suppressions. For older `WXSG`
+codes, retain the four digits and change the prefix to `TX`. For `AXSG`,
+use the table below. Stock WPF, Roslyn and other analyzers keep their own IDs.
 
 | Previous IDs | Typed XAML IDs | Area |
 | --- | --- | --- |
@@ -57,6 +68,8 @@ The event handler could not be used. Check its name and signature against the ev
 
 A declared data or row type could not be resolved. Check the CLR type name and namespace mapping. See [namespace declarations](SimpleXaml.md#share-namespace-declarations).
 
+For [`tx:Scope.DataType="Auto"`](DataType.md#infer-the-root-type-from-a-constructor), check that every constructor assigns the same model type to the root `DataContext`. Name the model type explicitly when the view uses another initialization pattern.
+
 ### TX0204
 
 Typed XAML could not resolve a type used as a value. Check the type name and its namespace mapping.
@@ -81,7 +94,7 @@ Typed XAML could not compile a reactive expression. Check its syntax and the pro
 
 For [validation expressions](SimpleXaml.md#show-a-typed-validation-error),
 use one readable property on a model implementing `INotifyDataErrorInfo`.
-In 1.0, `HasError` also accepts a control name in the same
+`HasError` also accepts a control name in the same
 XAML namescope. Use `tx:Visible` for a visibility target and `tx:Not` for
 a Boolean target such as `IsEnabled`.
 
@@ -91,17 +104,28 @@ A binding or related markup extension has invalid options or arguments. Check th
 
 ### TX0210
 
+An ordinary `{Binding}` path does not match its declared source type.
+Check the underlined member and the type of its owner. For example,
+`DataContext.Customer.Naem` may need `DataContext.Customer.Name`.
+WPF still resolves the binding at runtime.
+
+The optional [`TypedXamlValidateBindings` check](SimpleXaml.md#check-the-same-binding-at-build-time)
+runs during Native compilation even when Roslyn build analyzers are disabled.
+The build and the editor can point to the missing member in simple paths,
+including literal `Path` attributes on `Binding` elements.
+
 To fail a build on this warning, run `dotnet build -warnaserror:TX0210`.
 The Native build reports it through MSBuild, so the C# setting
 `TreatWarningsAsErrors` alone can leave it as a warning.
 
-An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. This includes literal `Path` attributes on `Binding` elements and annotated ancestor paths such as `DataContext.Customer.Naem`. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
-
-The Native compiler performs this check even if Roslyn build analyzers are disabled.
-
 ### TX0215
 
 A compiled binding could not be generated. Check the path, source type, binding mode, and target property in the diagnostic. See [compiled bindings](SimpleXaml.md#check-the-same-binding-at-build-time).
+
+For [`{tx:Bind #Editor.Text}`](SimpleXaml.md#bind-to-a-named-element-or-ancestor),
+check for one unconditional `x:Name="Editor"` or `Name="Editor"` in the same
+namescope. Then check that the named control has a `Text` property. Remove
+any additional `ElementName` or `RelativeSource` argument.
 
 For a page with `DataContext = this`, check the [fixed model requirements](SimpleXaml.md#read-a-views-own-model)
 and specify the read mode explicitly on `ViewModel.Property`.
@@ -110,7 +134,13 @@ If the message asks for an explicit type inside an item template, check
 which collection supplies its rows. A derived view can hide a collection
 on the named root. Declare the shared row type on the template with
 `x:DataType`, or use WPF `Binding` when the rows have no common contract.
-[Row type inference](SimpleXaml.md#infer-a-row-type-from-itemssource)
+See [row type inference](SimpleXaml.md#infer-a-row-type-from-itemssource).
+
+For [optional controls](Controls.md), check `Field.Bind` paths and missing,
+repeated or misspelled `Editor.For` names. Use one property name in
+`Editor.For`. A `Field.Bind` path can include dots. When you bind
+`PropertyGrid.SelectedObject` to a typed property, check the members of
+that property's type.
 
 For a supported attribute path with a unique compiler-verified replacement,
 the optional [Visual Studio Quick Actions extension](Migration.md#convert-a-binding-from-visual-studio) can correct the misspelled property.
@@ -139,7 +169,7 @@ use a literal `True` or `False` on the matching control in a class-backed view.
 For [collection queries](SimpleXaml.md#search-and-group-a-collection), bind
 `ItemsSource` directly with `tx:Bind`. Pair `Search` with `SearchMembers`.
 Use direct, readable string properties for search and a Boolean property
-for `Filter`. In 2.5, separate [sort or group keys](Collections25.md)
+for `Filter`. Separate [sort or group keys](Collections25.md)
 with commas. Each list must have unique keys. Only sort keys accept `asc` or `desc`.
 Pair live sorting, grouping or filtering with the corresponding query. Use
 `LoadingText` with `Loading`, and choose either `Header` or `AutoHeader`.
@@ -150,17 +180,18 @@ For [master-detail views](Details25.md), name a stock selector with a typed
 items source and give the detail a single visual child. For inline `When`,
 use a notifying model and a readable Boolean property.
 
-For [control flow](ControlFlow.md), `<tx:If>` accepts one visual child and an
-optional `<tx:Else>` branch. `<tx:For>` accepts one item visual and an optional
-`<tx:Empty>` branch (without an explicit `Style` attribute). `<tx:Switch>`
-requires a typed `Value` binding, at least one unique `<tx:Case Is="...">`,
-and an optional `<tx:Default>` branch; when `Value` binds to an enum, every
-`Is` value must match an enum member. `<tx:Match>` requires a typed `Value`
-binding, at least one `<tx:When Type="...">` branch with a closed, non-static,
-non-ref-struct, non-`Nullable<T>` type compatible with `Value` (no duplicates
-or branches shadowed by an earlier broader type), and at most one `<tx:Default>`
-branch. `<tx:Await>` reads its `Task` once and accepts
-only a path, so options such as `FallbackValue` are reported.
+For [control flow](ControlFlow.md), give each branch one visual child.
+
+| Directive | How to fix it |
+| --- | --- |
+| `tx:If` | Use one visual child and at most one `tx:Else`. |
+| `tx:For` | Use one item visual. To add `tx:Empty`, remove explicit `Style`, `Template` and inline state setters from `tx:For`. |
+| `tx:Switch` | Bind `Value` to a typed property. Add at least one `tx:Case` with a unique `Is` value and at most one `tx:Default`. For an enum, use the member names. |
+| `tx:Match` | Bind `Value` and add at least one `tx:When Type="..."`. Put more specific types first. Remove duplicate or unreachable cases and keep at most one `tx:Default`. |
+| `tx:Await` | Use `Task="LoadOrderTask"` or `Task="{tx:Bind LoadOrderTask}"` for a `Task<T>` property. Remove options such as `FallbackValue`. Keep one `tx:Loaded` and at most one each of `tx:Loading`, `tx:Error` and `tx:Canceled`. |
+
+Each `tx:Match` type must be closed and compatible with `Value`. Static
+types, `ref struct` and `Nullable<T>` cannot be case types.
 
 For [automatic forms](SimpleXaml.md#build-a-responsive-form), remove explicit
 row definitions, positions, spans and splitters when using automatic placement.
@@ -187,10 +218,9 @@ literal or a typed Boolean value. Use distinct, direct row properties for
 Remove explicit columns or keep the explicit markup and omit the shorthand.
 
 For [editable compact columns](SimpleXaml.md#edit-compact-columns), use
-`Editable="True"` (v3) or `IsReadOnly="False"`, never both. Use a literal
-Boolean and bind a writable row property. Through 3.3, editable columns
-support direct string, number and Boolean properties. The [3.5 grid](GridEditing.md)
-also accepts nested paths, enums, dates and times.
+`Editable="True"` or `IsReadOnly="False"`, never both. Use a literal
+Boolean and bind a writable row property. The [grid](GridEditing.md)
+accepts strings, numbers, Booleans, enums, dates and times, including nested paths.
 Use `Format` on read-only text or editable numeric, date and time columns.
 Use `Editor` for a custom editing template.
 
@@ -254,7 +284,7 @@ with a writable property of the same name. This advisory is part of
 
 ### TX0225
 
-The bound generic command cannot accept the supplied argument. In 1.2,
+The bound generic command cannot accept the supplied argument.
 [Enter to submit](SimpleXaml.md#submit-a-search-on-enter) supplies `null`
 and [row double-click](SimpleXaml.md#reveal-and-open-rows) supplies the
 clicked item. For an explicit `CommandParameter`, compare its value with
@@ -345,7 +375,12 @@ referenced through `x:Static` on a type in the current project.
 
 ### TX0233
 
-For `tx:Handler`, use a method name on a [form](Forms.md) with a typed
+For `tx:Handler` on `AutoCompleteBox.SuggestAsync` or
+`MultiSelectComboBox.SuggestAsync`, use a public or internal instance method
+on the typed view model. It must accept a string and a `CancellationToken`
+and return a task containing a [typed sequence](InputControls.md#typed-suggestions).
+
+For `tx:Handler` on a [form](Forms.md), use a method name with a typed
 `Edit` binding. The public or internal instance method on the form's outer
 view model must take the exact draft type and a `CancellationToken`.
 `Validator` returns `Task<IEnumerable<FormError>>` and `SaveHandler`
@@ -375,10 +410,10 @@ cannot satisfy its declared model type. For example, a list of `Location`
 records cannot use a checkout template requiring `Checkout`. Check the
 reported `ItemTemplate` against the element type of `ItemsSource`, or
 `ContentTemplate` against the type of `Content`. Change the resource key,
-the source binding or the template's type declaration. In 2.8 this also
+the source binding or the template's type declaration. This check also
 covers bound headers and templates for known DataGrid and GridView rows.
 
-With the 1.8 VSIX, put the caret on the resource key and use
+With the Visual Studio extension, put the caret on the resource key and use
 `Ctrl+.`. **Use compatible data template** appears only when one visible
 key is proven safe for the supplied model. If several templates fit,
 use `Ctrl+Space` on the key and choose one.
@@ -401,7 +436,7 @@ Check which behavior you intended. Qualify the Typed XAML form or use
 The compact view has no unique matching class in its companion file.
 Declare `x:Class` or check that the corresponding `.xaml.cs` file is included
 in the project and contains one matching partial class.
-See the [2.0 example](Upgrade2.md#try-a-compact-view).
+See the [compact view example](Upgrade2.md#try-a-compact-view).
 
 ### TX0237
 
@@ -441,7 +476,9 @@ managers and unresolved state names. Runtime templates remain WPF's responsibili
 
 ### TX2500 through TX2507
 
-Generated WPF dependency properties, attached properties, typed view registrations, templated control parts, routed events, and reactive `[Component]` / `[Observable]` / `[State]` / `[Prop]` / `[Command]` members (`TX2507`).
+Check the [fix for your component diagnostic](Components.md#diagnostics).
+These codes cover generated properties, view registrations, template parts,
+routed events and reactive members.
 
 ### TX2508
 
@@ -509,7 +546,7 @@ Exact type matches, inheritance relationships, and types in the same WPF resourc
 `DataTemplateSelector`, and `StyleSelector`) are compatible. Add the missing
 key or align the resource type across every dictionary in the theme group.
 
-With a 3.6 compiler, place the caret on the `ResourceDictionary` start tag or
+Place the caret on the `ResourceDictionary` start tag or
 `tx:ThemeGroup` in Visual Studio. Press `Ctrl+.` and choose **Add missing
 resource 'Key' from 'Peer.xaml'** to copy the entry in one undo step.
 If it uses `StaticResource`, add the referenced keys first.
@@ -532,7 +569,7 @@ localization declaration or lookup failed validation. Check that:
 - Use `{tx:Loc Key}` or `{Loc Key}` directly on a property attribute. A plain
   lookup also accepts `Key=...`. Nested markup extensions, conditionals and
   `<tx:Loc>` object elements are unsupported.
-- In 3.7, write a formatted lookup as `{Loc LoansDue, Count, NextLoan.Due}`.
+- Write a formatted lookup as `{Loc LoansDue, Count, NextLoan.Due}`.
   Supply the literal key first and a property path after each comma.
   For an unknown property, see [TX0215](#tx0215).
 - The key matches a `public static string` property on the `tx:LocSource` type.
@@ -545,7 +582,7 @@ found a problem in a `.resx` file.
 
 - For a missing translation, add the key to the indicated satellite using
   the same spelling and case as the neutral key.
-- For a formatted lookup in 3.7, check that the neutral `.resx` still has
+- For a formatted lookup, check that the neutral `.resx` still has
   the referenced string, even if the property exists on the resource class.
   Check the placeholders in the indicated neutral or translated string.
   For example, `{Loc LoansDue, Count, Due}`
@@ -616,6 +653,10 @@ arbitrary C# methods or event handlers.
 
 ### TX0248
 
+For [typed suggestions](InputControls.md#typed-suggestions), make sure the
+bound `SelectedItem` property or `SelectedItems` collection accepts the
+item type returned by `ItemsSource` or `SuggestAsync`.
+
 A typed binding supplies a value that a custom control's registered
 dependency property cannot accept. For example, a customer picker with a
 `Customer` selection cannot display a `Supplier` from `Selected="{Bind Supplier}"`.
@@ -673,19 +714,25 @@ Use `TypedXamlGlobalXmlnsPrefixes` for namespace aliases and declare
 
 ### TX0303
 
-This StartupUri check applied to the retired SourceGen backend through 0.9.0.
+Retired [SourceGen](SourceGen.md) check for `StartupUri`.
 
 ### TX0304
 
-Do not define `TYPEDXAML_WPF_VERIFY` manually. The
-[verification CLI](BindingProfiler.md#verify-a-wpf-interaction) sets it
-only while compiling the scenario and selects the temporary entry point.
+For a `Page` override of [active branch tracking](Upgrade3.md#skip-updates-from-inactive-branches),
+specify `TypedXamlActiveBranches="true"` or `TypedXamlActiveBranches="false"`.
+Remove the metadata to follow the project setting.
+
+Remove reserved symbols from `DefineConstants` and compiler response files.
+The build uses `__TYPEDXAML_WPF_MARKUP_PASS2` for temporary WPF assemblies.
+The [verification CLI](BindingProfiler.md#verify-a-wpf-interaction) sets
+`TYPEDXAML_WPF_VERIFY` only while compiling a scenario to select its
+entry point.
 
 Check that the project uses C# and WPF. Remove `TypedXamlBackend`. Existing `Native` values are accepted for compatibility. If the error reports a missing compiler host, check the package installation.
 
 ### TX0305
 
-This diagnostic concerned BAML embedding in SourceGen through 0.9.0.
+Retired [SourceGen](SourceGen.md) check for BAML embedding.
 
 ### TX0306
 
@@ -705,7 +752,7 @@ Typed XAML could not update or restore C# diagnostic locations for generated WPF
 
 ### TX0312
 
-This signing diagnostic applied to SourceGen through 0.9.0. Native uses WPF's signing pipeline.
+Retired [SourceGen](SourceGen.md) signing check. Native uses WPF's signing pipeline.
 
 ### TX0313
 
@@ -728,11 +775,11 @@ to clean its outputs or give this project a fresh intermediate directory.
 
 ### TX0316
 
-This recovery diagnostic applied to interrupted SourceGen BAML rewrites through 0.9.0.
+Retired [SourceGen](SourceGen.md) check for interrupted BAML rewrites.
 
 ### TX0317
 
-In 1.0, selecting SourceGen or enabling a SourceGen-only option
+Selecting SourceGen or enabling a SourceGen-only option
 is a build error. Omit `TypedXamlBackend` to use Native. Remove
 `TypedXamlAutoMergeClasslessResources`, `TypedXamlAppendPoweredBy` and
 `TypedXamlInferClassFromPath`. Native uses explicit resource dictionaries and

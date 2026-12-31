@@ -23,6 +23,7 @@ public sealed class ExpressionWatchTests
             foreach (var args in new[]
             {
                 new[] { "watch" }, ["watch", project, "--apply"], ["watch", source.FullName],
+                ["watch", project, "--check", "--check"], ["watch", project, "--check", "--session", existing.FullName],
                 ["watch", project, "--session"], ["watch", project, "--session", "relative"],
                 ["watch", project, "--session", existing.FullName],
                 ["watch", project, "--session", Path.Combine(root.FullName, "Loans", "sub", "..", "live")],
@@ -38,7 +39,9 @@ public sealed class ExpressionWatchTests
             Assert.Single(existing.EnumerateFileSystemInfos());
             var (success, help, _) = await RunToolAsync("watch", "--help");
             Assert.Equal(0, success);
-            Assert.Contains("watch <app.csproj> [--session", help);
+            Assert.Contains("watch <app.csproj>", help);
+            Assert.Contains("--session <new-absolute-directory>", help);
+            Assert.Contains("--check builds once", help);
         }
         finally { root.Delete(recursive: true); }
     }
@@ -82,9 +85,13 @@ public sealed class ExpressionWatchTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Watch_blocks_escaping_outputs_and_startup_saves_before_launch(bool escape)
+    [InlineData(null, false)]
+    [InlineData("<OutputPath>$(MSBuildProjectDirectory)\\bin\\</OutputPath>", false)]
+    [InlineData("<PdbFile>$(MSBuildProjectDirectory)\\App.pdb</PdbFile>", true)]
+    [InlineData("<ErrorLog>analyzer.sarif</ErrorLog>", true)]
+    [InlineData("<TargetRefPath>ref.dll</TargetRefPath>", true)]
+    [InlineData("<ProjectAssetsCacheFile>cache.bin</ProjectAssetsCacheFile>", true)]
+    public async Task Watch_blocks_escaping_outputs_and_startup_saves_before_launch(string? redirect, bool checkOnly)
     {
         if (!OperatingSystem.IsWindows()) return;
         var root = Directory.CreateTempSubdirectory("typed-xaml-watch-race-");
@@ -102,7 +109,8 @@ public sealed class ExpressionWatchTests
                     <TargetFrameworkIdentifier>.NETCoreApp</TargetFrameworkIdentifier>
                     <TargetFrameworkVersion>v10.0</TargetFrameworkVersion>
                     <OutputType>Exe</OutputType>
-                    <OutputPath>{{(escape ? "$(MSBuildProjectDirectory)" : "$(ArtifactsPath)")}}\bin\</OutputPath>
+                    <OutputPath>$(ArtifactsPath)\bin\</OutputPath>
+                    {{redirect}}
                   </PropertyGroup>
                   <Import Project="$(CustomBeforeMicrosoftCommonTargets)" Condition="Exists('$(CustomBeforeMicrosoftCommonTargets)')"/>
                   <ItemGroup><Page Include="View.xaml"/></ItemGroup>
@@ -116,7 +124,10 @@ public sealed class ExpressionWatchTests
                   </Target>
                 </Project>
                 """);
-            var (exit, output, error) = await RunToolAsync("watch", project, "--session", session);
+            var escape = redirect != null;
+            var (exit, output, error) = checkOnly
+                ? await RunToolAsync("watch", project, "--check")
+                : await RunToolAsync("watch", project, "--session", session);
             Assert.Equal(1, exit);
             var expected = escape ? "requires isolated build outputs" : "source changed during startup";
             Assert.True((output + error).Contains(expected, StringComparison.Ordinal), output + error);
@@ -151,7 +162,10 @@ public sealed class ExpressionWatchTests
                 """);
             var (exit, _, error) = await RunToolAsync("watch", project, "--session", session);
             Assert.Equal(1, exit);
-            Assert.Contains("No eligible Debug expressions", error);
+            Assert.Contains("The SDK did not capture the project inputs", error);
+            var check = await RunToolAsync("watch", project, "--check");
+            Assert.Equal(1, check.ExitCode);
+            Assert.Contains("The SDK did not capture the project inputs", check.Stderr);
             Assert.False(File.Exists(Path.Combine(session, "managed", "Expressions.cs")));
             Assert.False(File.Exists(Path.Combine(session, "watching.lock")));
             Assert.False(Directory.Exists(Path.Combine(session, "live")));

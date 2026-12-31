@@ -30,6 +30,7 @@ internal static class XamlFormProperties
     {
         var capability = property switch
         {
+            "DataGrid.CoalesceWheel" => "_TypedXamlSupportsCoalesceWheel",
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
             "Column.Summary" or "Column.ClipboardContentBinding" or "Form.IsDirty" => Grid35Capability,
             "Column.FilterHeader" or "DataGrid.FilterHeaders" or "DataGrid.DeferFilterRefresh" => Grid38Capability,
@@ -108,6 +109,7 @@ internal static class XamlFormProperties
         "Items.LiveFiltering" => "Recheck rows when filter or search properties change, if the view supports live filtering. Requires Filter or Search.",
         "DataGrid.ShowValidation" => "Expose validation errors on generated editors and rows as tooltips and automation help text.",
         "DataGrid.RememberLayout" => "Save column widths, order and visibility under a stable key unique to this grid.",
+        "DataGrid.CoalesceWheel" => "Combine rapid wheel input over virtualized rows and accumulate partial notches.",
         "DataGrid.FilterHeaders" => "Show filters on compact text, enum and Boolean columns. Omit lookup columns and columns with a bound Filter.",
         "DataGrid.FilterHeaderDelay" => "Wait this many milliseconds after typing in a generated text filter before refreshing the grid. Use a non-negative integer. The default is 0.",
         "DataGrid.SearchMode" => "Filter (default) limits rows to matches. Find reveals the first match in the current view without changing selection or totals. Press F3 or Shift+F3 in the grid to move between matches.",
@@ -316,7 +318,8 @@ internal static class XamlFormProperties
             supportsGrid37: grid37, supportsEditor37: XamlBindingQuickFixProvider.SupportsEditor37(project),
             supportsGrid38: SupportsGrid38(project), supportsEditor38: XamlBindingQuickFixProvider.SupportsEditor38(project),
             supportsGrid39: SupportsGrid39(project), supportsEditor39: XamlBindingQuickFixProvider.SupportsEditor39(project),
-            supportsEditor310: XamlBindingQuickFixProvider.SupportsEditor310(project));
+            supportsEditor310: XamlBindingQuickFixProvider.SupportsEditor310(project),
+            supportsEditor311: XamlBindingQuickFixProvider.SupportsEditor311(project));
         return members is not null && members.Members.Contains(alias)
             ? (span, (columnOption ? canonical : prefix + ":" + canonical) + Environment.NewLine + description) : null;
     }

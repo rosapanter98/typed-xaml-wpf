@@ -51,7 +51,23 @@ public sealed partial class Field : Control
 
     private PropertyInfo? source;
     private string? generatedName;
+    private string? serverError;
+    private string? editorError;
+    internal int FormOrder { get; set; }
     internal string MessageCaption { get; private set; } = "";
+
+    internal void SetServerError(string? message)
+    {
+        if (serverError == message) return;
+        serverError = message;
+        ErrorMessage = editorError ?? serverError;
+    }
+
+    private void SetEditorError(string? message)
+    {
+        editorError = message;
+        ErrorMessage = editorError ?? serverError;
+    }
 
     private Annotations? annotations;
 
@@ -147,6 +163,7 @@ public sealed partial class Field : Control
             }
         }
         source = null;
+        serverError = editorError = null;
         generatedName = null;
         MessageCaption = Bind;
         annotations = null;
@@ -160,7 +177,7 @@ public sealed partial class Field : Control
         if (property == null || property.GetMethod?.IsPublic != true || property.GetIndexParameters().Length != 0 ||
             EditorTemplate == null && !Supports(property))
         {
-            ErrorMessage = $"Cannot edit {Bind}.";
+            SetEditorError(ControlText.Get(this, "CannotEdit", "Cannot edit {0}.", Bind));
             return;
         }
 
@@ -169,7 +186,7 @@ public sealed partial class Field : Control
             ? ((FrameworkElement)new ContentControl { Content = owner, ContentTemplate = template, Focusable = false }, (DependencyProperty?)null)
             : CreateEditor(property);
         if (target != null && property.IsDefined(typeof(ValidationAttribute), inherit: true))
-            annotations = new Annotations(owner, property);
+            annotations = new Annotations(this, owner, property);
         Editor = editor;
         UpdatePresentation();
         HelpText = property.GetCustomAttribute<DisplayAttribute>()?.GetDescription();
@@ -211,9 +228,9 @@ public sealed partial class Field : Control
     private void RefreshPendingError()
     {
         if (Editor is IPendingInputEditor pending)
-            ErrorMessage = pending.InvalidInput
-                ? $"{MessageCaption} needs {pending.InvalidMessage}."
-                : Validation.GetErrors(Editor).FirstOrDefault()?.ErrorContent?.ToString();
+            SetEditorError(pending.InvalidInput
+                ? ControlText.Get(this, "FieldNeeds", "{0} needs {1}.", MessageCaption, pending.InvalidMessage)
+                : Validation.GetErrors(Editor).FirstOrDefault()?.ErrorContent?.ToString());
     }
 
     internal static PropertyInfo? ResolveProperty(Type type, string name)
@@ -239,8 +256,9 @@ public sealed partial class Field : Control
         if (Editor is IPendingInputEditor)
             RefreshPendingError();
         else if (Editor is { } editor)
-            ErrorMessage = Validation.GetErrors(editor).FirstOrDefault()?.ErrorContent?.ToString();
+            SetEditorError(Validation.GetErrors(editor).FirstOrDefault()?.ErrorContent?.ToString());
         if (EditBinding?.IsDirty == true) Form.Owner(this)?.Edited(this);
+        if (args.Action == ValidationErrorEventAction.Removed) Form.Owner(this)?.RecheckInput(this);
     }
 
     private static Type Underlying(PropertyInfo property) =>
@@ -259,8 +277,11 @@ public sealed partial class Field : Control
         var type = Underlying(property);
         var nullable = type != property.PropertyType;
         if (type == typeof(bool))
-            return (new CheckBox { IsThreeState = nullable, MinHeight = 26, VerticalContentAlignment = VerticalAlignment.Center },
-                ToggleButton.IsCheckedProperty);
+        {
+            var box = new CheckBox { IsThreeState = nullable, VerticalContentAlignment = VerticalAlignment.Center };
+            box.SetResourceReference(MinHeightProperty, Theme.Key("Height"));
+            return (box, ToggleButton.IsCheckedProperty);
+        }
         if (type.IsEnum)
         {
             var values = Enum.GetValues(type).Cast<object?>().ToList();
@@ -289,7 +310,7 @@ public sealed partial class Field : Control
         decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.Float,
             CultureInfo.InvariantCulture, out var limit) ? limit : null;
 
-    private sealed class Annotations(object owner, PropertyInfo property)
+    private sealed class Annotations(Field field, object owner, PropertyInfo property)
         : ValidationRule(ValidationStep.ConvertedProposedValue, true)
     {
         public string Caption { get; set; } = "";
@@ -297,7 +318,7 @@ public sealed partial class Field : Control
         public override ValidationResult Validate(object value, CultureInfo cultureInfo)
         {
             if (value == null && property.PropertyType.IsValueType && Nullable.GetUnderlyingType(property.PropertyType) == null)
-                return new ValidationResult(false, $"{Caption} is required.");
+                return new ValidationResult(false, ControlText.Get(field, "FieldRequired", "{0} is required.", Caption));
             var context = new ValidationContext(owner) { MemberName = property.Name, DisplayName = Caption };
             var errors = new List<System.ComponentModel.DataAnnotations.ValidationResult>();
             return Validator.TryValidateProperty(value, context, errors)

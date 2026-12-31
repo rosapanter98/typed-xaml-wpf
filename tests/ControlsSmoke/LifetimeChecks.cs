@@ -26,6 +26,12 @@ internal static class LifetimeChecks
         Require(!editor.TryGetTarget(out _), "Closed CollectionEditor must not stay rooted by its ItemsSource.");
         GC.KeepAlive(longLivedItems);
 
+        var neverCompletes = new TaskCompletionSource<System.Collections.IEnumerable>();
+        var picker = DismissPicker(neverCompletes.Task);
+        Collect();
+        Require(!picker.TryGetTarget(out _), "A provider ignoring cancellation must not retain a dismissed picker.");
+        GC.KeepAlive(neverCompletes);
+
         var persistentForm = new Form();
         var summary = ShowAndCloseChangeSummary(persistentForm);
         Collect();
@@ -49,6 +55,16 @@ internal static class LifetimeChecks
         var animatedControls = ShowAndCloseAnimatedControls();
         Collect();
         Require(!animatedControls.TryGetTarget(out _), "Closed Window with active Skeleton and ProgressRing must stop animations and be collectible.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<AutoCompleteBox> DismissPicker(Task<System.Collections.IEnumerable> request)
+    {
+        var picker = new AutoCompleteBox { Delay = 0, SuggestAsync = (_, _) => request };
+        picker.Text = "query";
+        Require(picker.SearchState == SuggestionState.Loading, "A provider query must have started.");
+        picker.Text = "";
+        return new WeakReference<AutoCompleteBox>(picker);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

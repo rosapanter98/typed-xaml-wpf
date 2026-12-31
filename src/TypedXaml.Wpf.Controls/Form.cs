@@ -35,6 +35,7 @@ public sealed partial class Form : FrameworkElement
     {
         SubmitCommand = new FormCommand(this, submit: true);
         DiscardCommand = new FormCommand(this, submit: false);
+        RetryRefreshCommand = new RefreshCommand(this);
         InitializeValidation();
         InitializeNavigation();
         content.SetValue(ScopeProperty, this);
@@ -59,6 +60,7 @@ public sealed partial class Form : FrameworkElement
 
     private void EditChanged(object? previous, object? current)
     {
+        ClearPendingRefresh();
         ((FormCommand)SubmitCommand).InvalidateObservation();
         editRevision++;
         resetting = true;
@@ -136,7 +138,13 @@ public sealed partial class Form : FrameworkElement
         int first = next.Min(order.IndexOf);
         order.RemoveAll(next.Contains);
         order.InsertRange(Math.Min(first, order.Count), next);
+        IndexFields(first);
         NotifyChanges();
+    }
+
+    private void IndexFields(int start)
+    {
+        for (int i = start; i < order.Count; i++) order[i].FormOrder = i;
     }
 
     // Editors inside a template or directly in the form. A Field reports the editor that it created.
@@ -163,23 +171,48 @@ public sealed partial class Form : FrameworkElement
     }
 
     private readonly Dictionary<Field, Snapshot?> fields = [];
+    // The same property can appear under several aliases. Compare it once and
+    // only examine its own editors for pending input when it changes.
+    private readonly Dictionary<object, Dictionary<string, Snapshot>> owners = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Snapshot> invalid = [];
+    private readonly HashSet<Snapshot> dirty = [];
+    // Unannounced writes and template bindings cannot rely on a model notification.
+    private readonly HashSet<Snapshot> untracked = [];
 
     // Capture only displayed editable leaves. Restoring a draft must leave unrelated properties alone.
     private sealed class Snapshot(object owner, PropertyInfo property)
     {
         internal object Owner => owner;
         internal PropertyInfo Property => property;
+        internal List<Field> Aliases { get; } = [];
         private object? baseline = property.GetValue(owner);
         internal object? Value => property.GetValue(owner);
         internal bool Changed => !Equals(Value, baseline);
         // Only notifying leaves can reuse a comparison between edits. Plain CLR
         // drafts and restoration always need the actual current value.
         private bool? observed;
-        internal bool ObservedChange => owner is INotifyPropertyChanged ? observed ??= Changed : Changed;
-        internal void Invalidate() => observed = null;
-        internal void Accept()
+        private int version;
+        internal bool ObservedChange
         {
-            baseline = Value;
+            get
+            {
+                if (owner is not INotifyPropertyChanged) return Changed;
+                if (observed is { } cached) return cached;
+                var start = version;
+                var changed = Changed;
+                // A getter can itself notify. Preserve the result of the nested refresh.
+                if (start == version) observed = changed;
+                return changed;
+            }
+        }
+        internal void Invalidate()
+        {
+            version++;
+            observed = null;
+        }
+        internal void Accept(object? value)
+        {
+            baseline = value;
             Invalidate();
         }
         internal void Restore()
@@ -204,28 +237,73 @@ public sealed partial class Form : FrameworkElement
         if (field.EditOwner is { } owner && field.EditProperty is { } property)
         {
             // Rebuilt editors and additional fields for a property share the original baseline.
-            snapshot = fields.Values.FirstOrDefault(s => s != null && ReferenceEquals(s.Owner, owner) && s.Property == property)
+            snapshot = owners.GetValueOrDefault(owner)?.GetValueOrDefault(property.Name)
                 ?? new Snapshot(owner, property);
         }
-        Detach(field, rebuilding: true);
-        if (snapshot?.Owner is INotifyPropertyChanged notifying &&
-            !fields.Values.Any(s => ReferenceEquals(s?.Owner, notifying)))
-            PropertyChangedEventManager.AddHandler(notifying, ModelChanged, "");
+        if (fields.TryGetValue(field, out var previous))
+        {
+            if (previous != snapshot) Untrack(field, previous);
+        }
+        else
+        {
+            field.FormOrder = order.Count;
+            order.Add(field);
+        }
+        if (snapshot != null)
+        {
+            if (!owners.TryGetValue(snapshot.Owner, out var properties))
+            {
+                owners.Add(snapshot.Owner, properties = new(StringComparer.Ordinal));
+                if (snapshot.Owner is INotifyPropertyChanged notifying)
+                    PropertyChangedEventManager.AddHandler(notifying, ModelChanged, "");
+            }
+            properties[snapshot.Property.Name] = snapshot;
+            if (previous != snapshot) snapshot.Aliases.Add(field);
+            TrackUnannouncedChanges(snapshot);
+        }
         fields[field] = snapshot;
         if (field.Editor is IPendingInputEditor input) fieldEditors.Add(input);
-        if (!order.Contains(field)) order.Add(field);
         Edited(field);
     }
 
-    private void Detach(Field field, bool rebuilding = false)
+    private void TrackUnannouncedChanges(Snapshot snapshot)
+    {
+        if (snapshot.Owner is not INotifyPropertyChanged || snapshot.Aliases.Exists(f => f.EditorTemplate != null))
+            untracked.Add(snapshot);
+        else untracked.Remove(snapshot);
+    }
+
+    private void Untrack(Field field, Snapshot? snapshot)
+    {
+        if (snapshot == null) return;
+        snapshot.Aliases.Remove(field);
+        if (snapshot.Aliases.Count != 0)
+        {
+            TrackUnannouncedChanges(snapshot);
+            Invalidate(snapshot);
+            return;
+        }
+        untracked.Remove(snapshot);
+        dirty.Remove(snapshot);
+        invalid.Remove(snapshot);
+        var properties = owners[snapshot.Owner];
+        properties.Remove(snapshot.Property.Name);
+        if (properties.Count != 0) return;
+        owners.Remove(snapshot.Owner);
+        if (snapshot.Owner is INotifyPropertyChanged notifying)
+            PropertyChangedEventManager.RemoveHandler(notifying, ModelChanged, "");
+    }
+
+    private void Detach(Field field)
     {
         if (!fields.Remove(field, out var snapshot)) return;
         if (field.Editor is IPendingInputEditor input) fieldEditors.Remove(input);
-        if (!rebuilding) order.Remove(field);
-        if (snapshot?.Owner is INotifyPropertyChanged notifying &&
-            !fields.Values.Any(s => ReferenceEquals(s?.Owner, notifying)))
-            PropertyChangedEventManager.RemoveHandler(notifying, ModelChanged, "");
-        if (!rebuilding) Edited();
+        field.SetServerError(null);
+        var index = order.IndexOf(field);
+        order.RemoveAt(index);
+        IndexFields(index);
+        Untrack(field, snapshot);
+        RefreshEdit();
     }
 
     private void ModelChanged(object? sender, PropertyChangedEventArgs args)
@@ -235,17 +313,12 @@ public sealed partial class Form : FrameworkElement
             Dispatcher.InvokeAsync(() => ModelChanged(sender, args));
             return;
         }
-        bool changed = false;
-        bool all = string.IsNullOrEmpty(args.PropertyName);
-        foreach (var snapshot in fields.Values)
-        {
-            if (snapshot == null || !ReferenceEquals(snapshot.Owner, sender) ||
-                !all && args.PropertyName != snapshot.Property.Name) continue;
-            snapshot.Invalidate();
-            changed = true;
-            if (!all) break; // All aliases share the same snapshot.
-        }
-        if (changed) RefreshEdit();
+        if (sender == null || !owners.TryGetValue(sender, out var properties)) return;
+        if (string.IsNullOrEmpty(args.PropertyName))
+            foreach (var entry in properties.Values) Invalidate(entry);
+        else if (properties.TryGetValue(args.PropertyName, out var snapshot)) Invalidate(snapshot);
+        else return;
+        RefreshEdit(checkErrors: false);
     }
 
     // An edit can supersede a discard prompt while its dialog pumps the dispatcher.
@@ -253,14 +326,21 @@ public sealed partial class Form : FrameworkElement
 
     private void InvalidateSnapshots()
     {
-        foreach (var snapshot in fields.Values) snapshot?.Invalidate();
+        foreach (var snapshot in fields.Values)
+            if (snapshot != null) Invalidate(snapshot);
+    }
+
+    private void Invalidate(Snapshot snapshot)
+    {
+        snapshot.Invalidate();
+        invalid.Add(snapshot);
     }
 
     // Plain CLR leaves have no revision signal. Check them explicitly across
     // application callbacks that can authorize a discard, write or navigation.
     private (Snapshot Snapshot, object? Value)[] CapturePlainValues() =>
-        fields.Values.OfType<Snapshot>().Where(s => s.Owner is not INotifyPropertyChanged)
-            .Distinct().Select(s => (s, s.Value)).ToArray();
+        untracked.Count == 0 ? [] : untracked.Where(s => s.Owner is not INotifyPropertyChanged)
+            .Select(s => (s, s.Value)).ToArray();
 
     private bool Unchanged((Snapshot Snapshot, object? Value)[] values)
     {
@@ -277,15 +357,15 @@ public sealed partial class Form : FrameworkElement
     {
         // A source update can also come from an editor whose setter did not notify.
         if (field == null) InvalidateSnapshots();
-        else fields.GetValueOrDefault(field)?.Invalidate();
-        RefreshEdit();
+        else if (fields.GetValueOrDefault(field) is { } snapshot) Invalidate(snapshot);
+        RefreshEdit(checkErrors: field is not { Editor: not null, EditorTemplate: null, ErrorMessage: null });
     }
 
-    private void RefreshEdit()
+    private void RefreshEdit(bool checkErrors = true)
     {
         if (resetting) return;
         editRevision++;
-        InvalidateValidation();
+        InvalidateValidation(checkErrors);
         RefreshDirty();
     }
 
@@ -293,9 +373,17 @@ public sealed partial class Form : FrameworkElement
     // The template owns that write. A nested Field or Form owns its own edits.
     internal static void TemplateTextChanged(object sender, TextChangedEventArgs args)
     {
-        if (args.OriginalSource is TextBox text && Owner(text) is { } form &&
-            BindingOperations.GetBindingExpressionBase(text, TextBox.TextProperty) is { IsDirty: true } &&
-            Enclosing(text) is { } field && field.Editor == sender)
+        if (args.OriginalSource is not TextBox text || Owner(text) is not { } form ||
+            BindingOperations.GetBindingExpressionBase(text, TextBox.TextProperty) is not { } binding ||
+            Enclosing(text) is not { } field || field.Editor != sender) return;
+        // PropertyChanged bindings can finish the transfer before TextChanged
+        // bubbles, without either SourceUpdated or a model notification.
+        if (binding.IsDirty || binding.ParentBindingBase is Binding
+            {
+                Mode: not (BindingMode.OneWay or BindingMode.OneTime),
+                UpdateSourceTrigger: UpdateSourceTrigger.PropertyChanged
+            } && form.fields.GetValueOrDefault(field) is { } snapshot &&
+            (form.dirty.Contains(snapshot) || snapshot.Changed))
             form.Edited(field);
     }
 
@@ -348,15 +436,27 @@ public sealed partial class Form : FrameworkElement
 
     private void RefreshDirty()
     {
-        IsDirty = HasChanges();
+        var revision = editRevision;
+        var changed = HasChanges();
+        if (revision != editRevision) return;
+        IsDirty = changed;
         NotifyChanges();
         RefreshActions();
     }
 
     private bool HasChanges()
     {
-        foreach (var (field, snapshot) in fields)
-            if (snapshot != null && (snapshot.ObservedChange || PendingEditor(field) != null)) return true;
+        var revision = editRevision;
+        foreach (var snapshot in untracked) Invalidate(snapshot);
+        foreach (var snapshot in invalid)
+        {
+            var changed = snapshot.ObservedChange || snapshot.Aliases.Exists(field => PendingEditor(field) != null);
+            if (revision != editRevision) return IsDirty;
+            if (changed) dirty.Add(snapshot);
+            else dirty.Remove(snapshot);
+        }
+        invalid.Clear();
+        if (dirty.Count != 0) return true;
         foreach (var editor in editors)
             if (editor.HasPendingInput && !fieldEditors.Contains(editor)) return true;
         return false;
@@ -365,7 +465,7 @@ public sealed partial class Form : FrameworkElement
     public void AcceptChanges()
     {
         VerifyAccess();
-        foreach (var snapshot in fields.Values) snapshot?.Accept();
+        foreach (var snapshot in fields.Values.OfType<Snapshot>().Distinct()) snapshot.Accept(snapshot.Value);
         Edited();
     }
 
@@ -421,7 +521,7 @@ public sealed partial class Form : FrameworkElement
     private bool TryDiscard(Func<bool>? stillCurrent)
     {
         VerifyAccess();
-        if (IsSaving || switching) return false;
+        if (Busy || switching) return false;
         CheckPendingTemplates();
         if (!IsDirty) return true;
         if (ConfirmDiscard && !ConfirmDiscardChanges()) return false;
@@ -430,7 +530,8 @@ public sealed partial class Form : FrameworkElement
         return !IsDirty;
     }
 
-    /// <summary>With SaveHandler, await persistence. With SaveCommand alone, true means the command was dispatched.</summary>
+    /// <summary>With SaveHandler, await persistence and refresh. False with IsRefreshPending means
+    /// the write committed but navigation must stop. With SaveCommand alone, true means the command was dispatched.</summary>
     public Task<bool> TrySaveAsync(CancellationToken cancellationToken = default)
         => TrySaveAsync(cancellationToken, null);
 
@@ -441,7 +542,7 @@ public sealed partial class Form : FrameworkElement
         var command = SaveCommand;
         var handler = SaveHandler;
         var context = DataContext;
-        if (IsSaving || IsValidating || (switching && stillCurrent == null) || Edit is not { } draft ||
+        if (Busy || IsValidating || IsRefreshPending && !IsDirty || (switching && stillCurrent == null) || Edit is not { } draft ||
             command == null && handler == null) return false;
         FlushFocusedBinding();
         if (!ReferenceEquals(draft, Edit)) return false;
@@ -466,12 +567,28 @@ public sealed partial class Form : FrameworkElement
                 return false;
             }
 
-        var values = handler == null ? null : CapturePlainValues();
         var revision = editRevision;
+        // Validate and persist the same values. A notifying model's change
+        // can still be queued while validation or a write is awaiting a task.
+        (Snapshot Snapshot, object? Value)[] submitted = [];
+        if (handler != null)
+        {
+            try
+            {
+                submitted = owners.Values.SelectMany(properties => properties.Values)
+                    .Select(snapshot => (snapshot, snapshot.Value)).ToArray();
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                if (revision == editRevision && ReferenceEquals(draft, Edit) && ReferenceEquals(context, DataContext))
+                    ReportSaveError(error.GetBaseException().Message);
+                return false;
+            }
+        }
         bool SameDraft()
         {
             if (!ReferenceEquals(draft, Edit) || !ReferenceEquals(context, DataContext)) return false;
-            return (values == null || Unchanged(values)) && PendingTemplateEditor() == null;
+            return Unchanged(submitted) && PendingTemplateEditor() == null && revision == editRevision;
         }
 
         if (!await ValidateAsync(cancellationToken))
@@ -484,8 +601,9 @@ public sealed partial class Form : FrameworkElement
             command?.CanExecute(null) == false || stillCurrent?.Invoke() == false) return false;
         // CanExecute itself is application code. Never persist data different
         // from what was just validated, even if that callback returned true.
-        if (!SameDraft() || revision != editRevision || SaveCommand != command || SaveHandler != handler) return false;
-        if (handler != null) return await PersistAsync(draft, handler, SameDraft, cancellationToken);
+        if (!SameDraft() || revision != editRevision || SaveCommand != command || SaveHandler != handler ||
+            IsRefreshPending && !IsDirty) return false;
+        if (handler != null) return await PersistAsync(draft, handler, SameDraft, submitted, cancellationToken);
         command!.Execute(null);
         return true;
     }
@@ -508,6 +626,7 @@ public sealed partial class Form : FrameworkElement
     {
         ((FormCommand)SubmitCommand).Refresh();
         ((FormCommand)DiscardCommand).Refresh();
+        ((RefreshCommand)RetryRefreshCommand).Refresh();
     }
 
     private sealed class FormCommand(Form form, bool submit) : ICommand
@@ -518,7 +637,7 @@ public sealed partial class Form : FrameworkElement
         public event EventHandler? CanExecuteChanged;
         public bool CanExecute(object? parameter)
         {
-            if (!submit) return !form.switching && form.IsDirty && !form.IsSaving;
+            if (!submit) return !form.switching && form.IsDirty && !form.Busy;
             // Only this command always passes null. A reentrant query or
             // refresh invalidates the whole observation, including nested calls.
             var nested = observation is Observation.Checking or Observation.Invalidated;
@@ -526,7 +645,8 @@ public sealed partial class Form : FrameworkElement
             var rejected = false;
             try
             {
-                if (form.switching || form.Edit == null || form.IsSaving || form.IsValidating) return false;
+                if (form.switching || form.Edit == null || form.Busy || form.IsValidating ||
+                    form.IsRefreshPending && !form.IsDirty) return false;
                 if (form.SaveCommand is not { } command) return form.SaveHandler != null;
                 rejected = !command.CanExecute(null);
                 return !rejected;

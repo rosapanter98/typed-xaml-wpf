@@ -46,7 +46,7 @@
                             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
                                 <Button x:Name="PART_CloseButton" DockPanel.Dock="Right"
                                         Content="✕" MinWidth="28" Padding="6,2"
-                                        AutomationProperties.Name="Close"
+                                        AutomationProperties.Name="{ui:ControlString Close}"
                                         Style="{DynamicResource {ui:ThemeKey Button}}"/>
                                 <ContentPresenter x:Name="Title" ContentSource="Header"
                                                   VerticalAlignment="Center"
@@ -77,6 +77,7 @@
     </Style>
 
     <Style TargetType="{x:Type ui:TagInput}">
+        <Setter Property="Placeholder" Value="{ui:ControlString AddTag}"/>
         <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
         <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
@@ -112,7 +113,7 @@
                                                         Foreground="{DynamicResource {ui:ThemeKey Muted}}"
                                                         Command="{x:Static ui:TagInput.RemoveTagCommand}"
                                                         CommandParameter="{Binding}"
-                                                        AutomationProperties.Name="Remove tag"/>
+                                                        AutomationProperties.Name="{ui:ControlString RemoveTag}"/>
                                             </StackPanel>
                                         </Border>
                                     </DataTemplate>
@@ -183,6 +184,7 @@
     </Style>
 
     <Style TargetType="{x:Type ui:CopyButton}">
+        <Setter Property="CopiedText" Value="{ui:ControlString Copied}"/>
         <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
         <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
         <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
@@ -231,6 +233,8 @@
     </Style>
 
     <Style TargetType="{x:Type ui:FilePathBox}">
+        <Setter Property="Placeholder" Value="{ui:ControlString SelectPath}"/>
+        <Setter Property="BrowseText" Value="{ui:ControlString Browse}"/>
         <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
         <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
@@ -414,20 +418,20 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="PART_FirstButton" Content="«" MinWidth="30" Padding="6,4" Margin="0,0,4,0"
                                 IsEnabled="{TemplateBinding CanGoPrevious}"
-                                AutomationProperties.Name="First page"
+                                AutomationProperties.Name="{ui:ControlString FirstPage}"
                                 Style="{DynamicResource {ui:ThemeKey Button}}"/>
                         <Button x:Name="PART_PreviousButton" Content="‹" MinWidth="30" Padding="6,4" Margin="0,0,10,0"
                                 IsEnabled="{TemplateBinding CanGoPrevious}"
-                                AutomationProperties.Name="Previous page"
+                                AutomationProperties.Name="{ui:ControlString PreviousPage}"
                                 Style="{DynamicResource {ui:ThemeKey Button}}"/>
                         <TextBlock Text="{TemplateBinding PageSummary}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                         <Button x:Name="PART_NextButton" Content="›" MinWidth="30" Padding="6,4" Margin="0,0,4,0"
                                 IsEnabled="{TemplateBinding CanGoNext}"
-                                AutomationProperties.Name="Next page"
+                                AutomationProperties.Name="{ui:ControlString NextPage}"
                                 Style="{DynamicResource {ui:ThemeKey Button}}"/>
                         <Button x:Name="PART_LastButton" Content="»" MinWidth="30" Padding="6,4"
                                 IsEnabled="{TemplateBinding CanGoNext}"
-                                AutomationProperties.Name="Last page"
+                                AutomationProperties.Name="{ui:ControlString LastPage}"
                                 Style="{DynamicResource {ui:ThemeKey Button}}"/>
                     </StackPanel>
                 </ControlTemplate>
@@ -580,6 +584,7 @@
     </Style>
 
     <Style TargetType="{x:Type ui:FileDropZone}">
+        <Setter Property="Title" Value="{ui:ControlString DropFiles}"/>
         <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}" />
         <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}" />
         <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}" />
@@ -650,6 +655,7 @@
     </Style>
 
     <Style TargetType="{x:Type ui:HotkeyBox}">
+        <Setter Property="Placeholder" Value="{ui:ControlString PressShortcut}"/>
         <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}" />
         <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}" />
         <Setter Property="BorderThickness" Value="1" />
@@ -700,8 +706,8 @@
                                     Foreground="{DynamicResource {ui:ThemeKey Muted}}"
                                     Focusable="False"
                                     Visibility="Collapsed"
-                                    AutomationProperties.Name="Clear shortcut"
-                                    ToolTip="Clear shortcut" />
+                                    AutomationProperties.Name="{ui:ControlString ClearShortcut}"
+                                    ToolTip="{ui:ControlString ClearShortcut}" />
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -764,6 +770,7 @@
     </Style>
 
     <Style TargetType="{x:Type ui:EmptyState}">
+        <Setter Property="Title" Value="{ui:ControlString NothingHere}"/>
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Padding" Value="24,20" />
@@ -843,7 +850,7 @@
                         <ContentPresenter x:Name="PART_Pane1Host" Content="{TemplateBinding Pane1}" />
                         <GridSplitter x:Name="PART_Splitter"
                                       Background="Transparent"
-                                      AutomationProperties.Name="Resize panes"
+                                      AutomationProperties.Name="{ui:ControlString ResizePanes}"
                                       ShowsPreview="False">
                             <GridSplitter.Template>
                                 <ControlTemplate TargetType="{x:Type GridSplitter}">

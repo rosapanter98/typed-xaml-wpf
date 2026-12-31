@@ -1,5 +1,60 @@
 # Changelog
 
+## [3.11.0]
+
+### Edit and verify a WPF app
+
+- Reuse the compiler process after an eligible C# edit. Recheck generators
+  and all pages against the new model. Build measurements separate WPF's
+  temporary compilation from the final one.
+- Reuse unchanged compiled pages in eligible C# libraries on the .NET 10
+  and 11 SDKs. Set `TypedXamlReuseMarkup` to `false` to opt out. Generated
+  paths now stay consistent between edits and clean builds.
+- Run `dotnet typed-xaml watch App.csproj --check` to list eligible expression
+  locations and reasons for rebuilding without launching the app. Page-only
+  updates can reuse the SDK session and skip a second executable build.
+- Repeat `verify --scenario` in one command to compare several isolated runs
+  from two builds. Use `--capture` to keep profiles, `check.Cause` to inspect a
+  control and F12 to navigate from a profile to XAML.
+- Distinguish unexercised sites, failed reads, potential skips and actual
+  skips. Override `TypedXamlActiveBranches` on a single MSBuild `Page`.
+- Keep null checks and casts together when profiling conditional expressions.
+  Protect project outputs and NuGet lock files when running `verify` or `watch`.
+  Run a normal restore first if a requested lock file is missing or stale.
+- Use `-h` or `--help` after a CLI command to see its options without starting
+  a build or writing files. When a design-time type is missing a runtime
+  scope, `migrate` suggests a declaration using an available XML prefix.
+
+### Write less markup
+
+- Use `tx:Scope.DataType="Auto"` for unambiguous constructor assignments,
+  `{Bind #Editor.Text}` for named elements and `tx:Canceled` inside `tx:Await`.
+  Existing canceled tasks still use the error branch when no canceled branch is present.
+- Report malformed `tx:Await` task bindings as [TX0218](docs/Diagnostics.md#tx0218),
+  including empty paths and duplicate binding options.
+- Offer completion, navigation and rename support for the new syntax
+  and typed suggestion paths with the matching Visual Studio extension.
+  F12 now follows `DisplayMemberPath` and `SelectedValuePath` even when
+  those attributes appear before the item source.
+
+### Search, save and recover
+
+- Check typed picker paths and selections at compile time. Search across
+  nullable nested display properties or supply a cancellable suggestion handler.
+  Multi-select search retains selections across queries.
+- Track field changes incrementally, route rejected writes to their fields
+  and use `FormSaveResult.SavedPendingRefresh` to retry a failed read after
+  a successful write. Ignore stale completions after edits or draft replacement.
+- Set `ControlText.Source` on a window or subtree to translate built-in
+  captions, hints and accessible labels from a resource manager.
+
+### Measurements
+
+Compare [edits in a 200-view WPF project](docs/BindingComparison.md#warm-builds-of-200-views-in-311),
+[expression reloads](docs/ExpressionHotReload.md#reproduce-the-check),
+[searching 50,000 items](docs/InputControls.md#local-search-cost) and
+[editing a 200-field form](docs/Forms.md#review-changed-fields) with 3.10.
+
 ## [3.10.0]
 
 ### Render repeated content and batch UI updates
@@ -563,7 +618,7 @@ This release keeps the 2.0 XAML syntax and package settings. No migration is req
 - The editor and build use the same WPF parser settings. Completion and reference searches skip code generation.
 - Inline item templates resolve row types separately from parent commands. Typed children of `PriorityBinding` and `MultiBinding` use the same rules with or without an explicit `.Bindings` element.
 
-See the [build and memory measurements](docs/BindingComparison.md#final-21-comparison) for 500 views and Equipment Checkout.
+See the [build and memory measurements](https://github.com/rosapanter98/typed-xaml-wpf/blob/v2.3.0/docs/BindingComparison.md#final-21-comparison) for 500 views and Equipment Checkout.
 
 ## [2.0.0]
 
@@ -591,7 +646,7 @@ Set `<TypedXamlCompact>false</TypedXamlCompact>` to keep the 1.x preset.
 - [Opt into compact views](docs/NativeDevelopment.md#compact-project-preset) with `TypedXamlCompact`. Omit common namespace declarations, refer to a unique project model and shorten Grid layout.
 - [Define DataGrid columns by member path](docs/SimpleXaml.md#write-a-compact-datagrid) and [virtualize grouped lists](docs/SimpleXaml.md#virtualize-grouped-lists) with native WPF.
 - Complete compact column paths in Visual Studio 2026. Use [Quick Actions](docs/Migration.md#shorten-an-existing-view) to shorten equivalent properties and markup extensions.
-- [Overlap XAML preparation and generator discovery](docs/BindingComparison.md#checkout-edits-during-18-development) while preserving generated member validation.
+- [Overlap XAML preparation and generator discovery](https://github.com/rosapanter98/typed-xaml-wpf/blob/v2.3.0/docs/BindingComparison.md#checkout-edits-during-18-development) while preserving generated member validation.
 
 - [Rename a C# property](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) across loaded projects and verified XAML paths with a combined preview and one Visual Studio undo.
 - Automatically [reuse the compiler](docs/NativeDevelopment.md#optional-compiler-process-reuse) on eligible local XAML edits without peer generators. Verify large sets of additional files in parallel.
@@ -613,7 +668,7 @@ implicit and dynamic templates at runtime.
 - [Share a checkout row across views](docs/SimpleXaml.md#share-a-typed-template-across-views). Use `tx:Scope.DefaultBindMode="OneTime"` once per dictionary for immutable records.
 - [Preview binding repairs](docs/Migration.md#preview-and-verify-binding-repairs) and build diagnostics with `dotnet typed-xaml fix App.csproj --json`. Add `--apply` to write the edits and rebuild. The CLI rolls back its changes if verification fails.
 - [Search a ComboBox, select text and remember window placement](docs/SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) on standard WPF controls.
-- [Reuse identical generated files](docs/BindingComparison.md#reusing-unchanged-generated-files) after rechecking views on C# edits.
+- [Reuse identical generated files](https://github.com/rosapanter98/typed-xaml-wpf/blob/v2.3.0/docs/BindingComparison.md#reusing-unchanged-generated-files) after rechecking views on C# edits.
 
 Upgrade [TypedXaml.Wpf](https://www.nuget.org/packages/TypedXaml.Wpf/1.5.0) and the optional
 [CLI](https://www.nuget.org/packages/TypedXaml.Wpf.Tool/1.5.0) together to use repairs.
@@ -663,7 +718,7 @@ and [stock WPF](samples/EquipmentCheckout/Verification/StockCompactTheme.xaml) t
 ## [1.0.0]
 
 Typed XAML 1.0 supports C# WPF projects using the Native compiler. The
-[1.x compatibility contract](docs/WpfCompatibility.md#what-stays-compatible-in-1x)
+[1.x compatibility contract](https://github.com/rosapanter98/typed-xaml-wpf/blob/v2.3.0/docs/WpfCompatibility.md#what-stays-compatible-in-1x)
 covers both the Visual Studio syntax and the shorthand. See the
 [upgrade guide](docs/Migration.md#upgrading-project-settings) for earlier versions.
 

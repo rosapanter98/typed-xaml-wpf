@@ -204,7 +204,7 @@ internal sealed class DateField : DatePicker, IPendingInputEditor
 
     public bool HasPendingInput => typed.HasPendingInput;
     public bool InvalidInput => typed.InvalidInput;
-    public string InvalidMessage => "a valid date";
+    public string InvalidMessage => ControlText.Get(this, "ValidDate", "a valid date");
     public event EventHandler? PendingChanged;
     public void CommitInput() => typed.Commit();
     public void DiscardInput() => typed.Discard();

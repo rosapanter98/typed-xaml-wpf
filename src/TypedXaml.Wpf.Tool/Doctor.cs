@@ -19,10 +19,12 @@ internal static class Doctor
         string? HotReload,
         IReadOnlyList<string> Issues);
 
+    internal static string ToolVersion => typeof(Doctor).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+        ?.InformationalVersion.Split('+')[0] ?? typeof(Doctor).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+
     internal static int Run(string input, bool json)
     {
-        var toolVersion = typeof(Doctor).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?.Split('+')[0] ?? typeof(Doctor).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+        var toolVersion = ToolVersion;
         var projects = DiscoverProjects(input);
         var centralCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         var reports = new List<ProjectHealth>();

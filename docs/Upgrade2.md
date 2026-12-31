@@ -1,117 +1,91 @@
 # Upgrade to Typed XAML for WPF 2.0
 
-2.0 enables compact syntax by default in C# WPF projects using the package.
-Existing `tx:` syntax, explicit `x:Class` and ordinary WPF `{Binding}` still work.
-The compiler prepares standard WPF views. Generated C# compiles into your app
-without another runtime DLL.
-
-## Try a compact view
-
-This example uses [CommunityToolkit.Mvvm](Quickstart.md) for property notifications.
-In `LoanList.xaml` the view model supplies an observable collection of rows.
-Each row has an `Equipment` property.
-
-~~~xml
-<UserControl DataType="LoanListModel">
-    <Grid Rows="Auto,*" RowSpacing="8">
-        <TextBlock Text="Equipment on loan" />
-        <DataGrid Row="1" ItemsSource="{Bind Rows}"
-                  SelectedItems="{Bind Selection}">
-            <Column Bind="Equipment" />
-        </DataGrid>
-    </Grid>
-</UserControl>
-~~~
-
-In `LoanList.xaml.cs` keep one matching partial class. Set the data context
-when creating the view, or inherit it from the parent.
-
-~~~csharp
-using CommunityToolkit.Mvvm.ComponentModel;
-using System.Collections.ObjectModel;
-using System.Windows.Controls;
-
-namespace Checkout;
-
-public partial class LoanList : UserControl
-{
-    public LoanList() => InitializeComponent();
-}
-
-public sealed class LoanListModel : ObservableObject
-{
-    public ObservableCollection<Loan> Rows { get; } = new();
-    public ObservableCollection<Loan> Selection { get; } = new();
-}
-
-public sealed class Loan : ObservableObject
-{
-    public Loan(string equipment) => Equipment = equipment;
-    public string Equipment { get; }
-}
-~~~
-
-- The compiler infers `x:Class` only for a compact `Window`, `Page` or
-  `UserControl` with one eligible top-level partial class in the corresponding
-  `.xaml.cs` file. The base class must match the stock root directly.
-  You can remove only `x:Class` and keep the usual WPF namespace declarations.
-  A stock page without a companion or a Typed XAML directive stays with WPF.
-  For other layouts or `TX0236`, write the fully qualified `x:Class`.
-- The short model name must identify a unique type in the project.
-  Use `tx:Scope.DataType="vm:LoanListModel"` for explicit resolution.
-- On stock `DataGrid` and `ListBox`, the short `SelectedItems` form requires
-  a direct Typed XAML binding. Selection updates the same notifying collection
-  in both directions. Keep [the explicit attached form](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid)
-  for ordinary WPF bindings. See the [Checkout example](../samples/EquipmentCheckout/Verification/CompactSelectionProbe.xaml).
+**2.0 turned compact syntax on by default.** Explicit `tx:` names, `x:Class`
+and ordinary WPF `{Binding}` still work. If you're moving from 1.x to
+[the current release](Upgrade3.md), you can keep the old syntax defaults
+without installing each intermediate version.
 
 ## Upgrade an existing project
 
-To keep 1.x syntax defaults, add this before changing the package reference.
+1. To keep 1.x defaults, add the following setting to the WPF project
+   before updating its package reference. Keep your existing explicit
+   property and extension settings if you use them.
+
+   ~~~xml
+   <PropertyGroup>
+     <TypedXamlCompact>false</TypedXamlCompact>
+   </PropertyGroup>
+   ~~~
+
+2. Update the package and rebuild. Open a view that uses custom controls,
+   markup extensions or styles. Check any [TX0235](Diagnostics.md#tx0235)
+   name conflicts. Qualify the intended name when a real member or custom
+   extension owns a shorthand name.
+3. To try shorter names later, run a [compact preview](Migration.md#preview-compact-syntax-conflicts)
+   with the matching CLI in the trusted project. The preview builds the
+   project and reports possible conflicts without editing it.
+
+   ~~~powershell
+   dotnet typed-xaml analyze .\MyApp.csproj --compact-preview
+   ~~~
+
+Use the narrowest setting that resolves the conflict.
+
+| What you want to keep explicit | Project property | CLI preview |
+| --- | --- | --- |
+| Attached properties such as `tx:StackPanel.Spacing` | `<TypedXamlImplicitProperties>false</TypedXamlImplicitProperties>` | `dotnet typed-xaml opt-out MyApp.csproj --properties` |
+| Extensions such as `{tx:Bind Name}` | `<TypedXamlImplicitExtensions>false</TypedXamlImplicitExtensions>` | `dotnet typed-xaml opt-out MyApp.csproj --extensions` |
+| Both, plus the root class, model and namespace declarations | `<TypedXamlCompact>false</TypedXamlCompact>` | `dotnet typed-xaml opt-out MyApp.csproj` |
+
+Explicit settings for properties or extensions take precedence over the
+compact preset. Add `--apply` to an `opt-out` command to edit the project,
+verify the evaluated setting and rebuild. The CLI rolls back a failed check.
+Review conditional, duplicate or computed settings manually.
+
+To keep one page on standard WPF, use
+`<Page Update="Views\Legacy.xaml" TypedXamlCompile="false" />` in an
+`ItemGroup`. That page must use syntax the WPF compiler understands.
+
+## Try a compact view
+
+Suppose `Views\Orders.xaml.cs` already declares a matching partial
+`Orders : UserControl` and the parent supplies an `OrderEditor` as the
+runtime `DataContext`. With the compact preset enabled, the entire
+`Views\Orders.xaml` can be this short.
 
 ~~~xml
-<PropertyGroup>
-  <TypedXamlCompact>false</TypedXamlCompact>
-</PropertyGroup>
+<UserControl DataType="OrderEditor">
+    <TextBlock Text="{Bind Name, Mode=OneTime}" />
+</UserControl>
 ~~~
 
-Use the matching 2.0 tool and package in a trusted project. Preview names
-that may conflict with custom controls or markup extensions.
+`Mode=OneTime` takes a snapshot. For a name that can change, use a
+notifying model and `Mode=OneWay`. The short model name must be unique.
+For ambiguity, restore the namespace declarations and use
+`tx:Scope.DataType="local:OrderEditor"`.
 
-~~~powershell
-dotnet typed-xaml analyze .\Checkout.csproj --compact-preview
-dotnet typed-xaml opt-out .\Checkout.csproj --properties
-~~~
+The compiler can infer `x:Class` on a compact `Window`, `Page` or
+`UserControl` with a single eligible top-level partial class in its
+matching `.xaml.cs` file. The class must directly inherit the stock root.
+You can keep the WPF namespace declarations even when omitting `x:Class`.
+For other layouts or [TX0236](Diagnostics.md#tx0236), write the fully
+qualified `x:Class`.
 
-Both commands leave the source untouched. The second shows the proposed
-project setting. Add `--apply` to that command to update the project,
-verify the evaluated setting and rebuild. A failed check rolls back the edit.
-Review conditional, duplicate or computed project settings manually.
-In Visual Studio 2026 use [Ctrl+. and undo](EditorCompatibility.md) instead.
-
-| What to keep explicit | Setting to put in a project property group |
-| --- | --- |
-| Only properties such as `tx:StackPanel.Spacing` | `<TypedXamlImplicitProperties>false</TypedXamlImplicitProperties>` |
-| Only extensions such as `{tx:Bind Name}` | `<TypedXamlImplicitExtensions>false</TypedXamlImplicitExtensions>` |
-| Both, plus the root class, model and namespace declarations | `<TypedXamlCompact>false</TypedXamlCompact>` |
-
-Use `--extensions` for the second option or omit both flags for the third.
-Explicit property and extension settings take priority over the preset.
-To leave a single stock page to WPF, set
-`<Page Update="Legacy.xaml" TypedXamlCompile="false" />` in an item group.
-
-In Visual Studio 2026, place the caret on the root tag or a shorthand name (`Spacing`, `Bind`, `Call`, `SelectedItems`), press **Ctrl+.**, and choose **Open MyApp.csproj for compact settings** to disable implicit properties, implicit extensions, or the compact preset with one undoable edit.
-
-When a real member or custom extension owns a name, check [TX0235](Diagnostics.md#tx0235)
-and qualify the intended name. The [preview](Migration.md#preview-compact-syntax-conflicts)
-also checks proposed shortenings. It cannot prove every custom control safe.
-Build and exercise your views before removing prefixes across a project.
+For existing views, [shorten one spelling at a time](Migration.md#shorten-an-existing-view).
+On a stock `ListBox` or `DataGrid`, short `SelectedItems` requires a direct
+typed binding to a notifying collection. Keep the
+[explicit attached form](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid)
+for ordinary WPF bindings.
 
 ## Other 2.0 features
 
-- [Generate properties and view templates](Components.md) from C#.
-  Partial properties require C# 13 or newer.
+- [Generate properties and view templates](Components.md) from C#. Partial
+  properties require C# 13 or newer.
 - [Write back through a method](ControlFlow.md#two-way-function-bindings).
-  `BindBack` implies two-way binding when the mode is unspecified.
-- [Defer and repeat visuals](ControlFlow.md) with experimental `tx:Load`,
-  `tx:If` and `tx:For`. These create WPF template name scopes.
-  Use a virtualizing list for large collections.
+  `BindBack` implies two-way binding when the mode is omitted.
+- [Defer or repeat content](ControlFlow.md) with `tx:Load`, `tx:If` and
+  `tx:For`. Each template has its own WPF name scope. For large collections,
+  use a virtualizing list.
+
+For the original release and its full selection example, see the
+[2.0.0 guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/v2.0.0/docs/Upgrade2.md).

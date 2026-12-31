@@ -25,13 +25,18 @@ public sealed partial class Form
             RefreshActions();
         };
         IsEnabledChanged += (_, _) => RefreshActions();
-        DataContextChanged += (_, _) => ((FormCommand)SubmitCommand).Refresh();
+        DataContextChanged += (_, _) =>
+        {
+            ClearPendingRefresh();
+            RefreshActions();
+        };
         // An unselected tab unloads its form but keeps the draft in the window.
         Unloaded += (_, _) =>
         {
             if (ownerWindow == null || Window.GetWindow(this) != ownerWindow)
             {
-                saving?.Cancel();
+                CancelRequest(saving);
+                CancelRequest(refreshing);
                 SetOwner(null);
             }
             RefreshActions();
@@ -53,7 +58,7 @@ public sealed partial class Form
     private void OwnerClosing(object? sender, CancelEventArgs e)
     {
         if (e.Cancel || Window.GetWindow(this) != ownerWindow || !ConfirmDiscard) return;
-        if (IsSaving) { e.Cancel = true; return; }
+        if (Busy) { e.Cancel = true; return; }
         CheckPendingTemplates();
         var revisions = closingForms.GetOrCreateValue(e);
         revisions[this] = editRevision;
@@ -64,8 +69,10 @@ public sealed partial class Form
     }
 
     private bool ConfirmDiscardChanges(Dictionary<Form, int>? revisions = null)
-        => PromptChanges(() => (DiscardPrompt?.Invoke() ?? ConfirmButton.Ask(this, "Discard changes?",
-            "Your edits have not been saved.", "Discard", "Keep editing"))
+        => PromptChanges(() => (DiscardPrompt?.Invoke() ?? ConfirmButton.Ask(this,
+            ControlText.Get(this, "ConfirmDiscardTitle", "Discard changes?"),
+            ControlText.Get(this, "ConfirmDiscardMessage", "Your edits have not been saved."),
+            ControlText.Get(this, "Discard", "Discard"), ControlText.Get(this, "KeepEditing", "Keep editing")))
             ? FormSelectionChoice.Discard : FormSelectionChoice.KeepEditing, revisions) == FormSelectionChoice.Discard;
 
     private FormSelectionChoice PromptChanges(Func<FormSelectionChoice> ask, Dictionary<Form, int>? revisions = null)
@@ -119,7 +126,7 @@ public sealed partial class Form
         try
         {
             var choice = ask();
-            return ConfirmDiscard && ReferenceEquals(draft, Edit) && !IsSaving && Unchanged(values) &&
+            return ConfirmDiscard && ReferenceEquals(draft, Edit) && !Busy && Unchanged(values) &&
                 editRevision == revisions[this] && Window.GetWindow(this) == owner
                 ? choice : FormSelectionChoice.KeepEditing;
         }

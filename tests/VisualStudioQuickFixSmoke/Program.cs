@@ -182,6 +182,7 @@ internal static partial class Program
             var reference = new AnalyzerImageReference(ImmutableArray.Create(analyzer));
             await VerifyNotificationsAsync(reference).ConfigureAwait(false);
             await VerifyControlDebugAsync().ConfigureAwait(false);
+            await VerifyLanguage311Async().ConfigureAwait(false);
             await VerifyGenericTypesAsync(reference).ConfigureAwait(false);
             await VerifyLiveDataAsync().ConfigureAwait(false);
             VerifyCompletionCommitOwnership();

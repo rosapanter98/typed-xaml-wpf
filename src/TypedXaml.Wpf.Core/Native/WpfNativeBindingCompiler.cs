@@ -51,9 +51,10 @@ public sealed class WpfNativeBindingCompiler
     internal bool DirectTwoWayBindings { get; init; }
     internal bool DirectBindingsReport { get; init; }
     internal const string ActiveBranchesSymbol = "TYPEDXAML_WPF_ACTIVE_BRANCHES";
-    internal static bool UseActiveBranches(Compilation compilation) =>
+    internal IReadOnlyDictionary<string, bool>? PageBranchSettings { get; init; }
+    internal static bool UseActiveBranches(Compilation compilation, bool? pageOverride = null) =>
         compilation.SyntaxTrees.FirstOrDefault()?.Options is CSharpParseOptions parse &&
-        parse.PreprocessorSymbolNames.Contains(ActiveBranchesSymbol) && !HotReloadExpressionEmitter.IsEnabled(parse);
+        (pageOverride ?? parse.PreprocessorSymbolNames.Contains(ActiveBranchesSymbol)) && !HotReloadExpressionEmitter.IsEnabled(parse);
     private readonly bool implicitProperties;
     private readonly bool implicitExtensions;
     private readonly string? sharedSupportOwner;
@@ -167,11 +168,11 @@ public sealed class WpfNativeBindingCompiler
 
     internal static ImmutableArray<WpfNativePathCorrection> FindPathCorrections(XamlFileInput input, Compilation compilation,
         GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions, bool implicitProperties,
-        bool supportsEditor310 = true)
+        bool supportsEditor310 = true, bool supportsEditor311 = true)
     {
         var corrections = ImmutableArray.CreateBuilder<WpfNativePathCorrection>();
         CollectPathMembers(input, compilation, options, namespaceOnly,
-            new WpfNativePathQuery { Corrections = corrections, SupportsEditor310 = supportsEditor310 },
+            new WpfNativePathQuery { Corrections = corrections, SupportsEditor310 = supportsEditor310, SupportsEditor311 = supportsEditor311 },
             cancellationToken, implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
         return corrections.ToImmutable();
     }
@@ -352,8 +353,9 @@ public sealed class WpfNativeBindingCompiler
         var nativeStockBindings = preferStockBindings ? new Dictionary<(int Line, int Column), string>() : null;
         ImmutableDictionary<DiagnosticInfo, TextSpan>.Builder? diagnosticSpans = null;
         WpfBindingMigrationEdits? authoredValues = null;
+        var viewType = namespaceOnly ? null : compilation.GetTypeByMetadataName(document.ClassFullName!);
         var sharedDescriptors = sharedSupportOwner is not null && !includeDiagnosticSpans
-            ? new PropertyDescriptorEmitter.SharedScope(sharedSupportOwner)
+            ? new PropertyDescriptorEmitter.SharedScope(sharedSupportOwner, viewType)
             : null;
         WpfNativeDirectBindingPlanner? directPlanner = null;
         var notifications = checkNotifications ? new WpfNotificationAnalysis(compilation, cancellationToken) : null;
@@ -435,7 +437,8 @@ public sealed class WpfNativeBindingCompiler
         var nativeValues = new Dictionary<(int Line, int Column), string>();
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument =
             includeDiagnosticSpans ? RecordMarkupArgument : null;
-        var activeBranches = UseActiveBranches(compilation);
+        var activeBranches = UseActiveBranches(compilation,
+            PageBranchSettings?.TryGetValue(input.FilePath, out var enabled) == true ? enabled : null);
         var parseOptions = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
         var profiling = !namespaceOnly && sharedDescriptors is not null && WpfBindingProfileEmitter.Enabled(parseOptions);
         var planDirect = pathQuery is null ? DirectBindings : pathQuery.Explanations is not null ||
@@ -591,13 +594,19 @@ public sealed class WpfNativeBindingCompiler
                     CompiledBindingObjectShape);
                 continue;
             }
-            if (!WpfNativeBindingEmitter.TryLower(binding.ValueExpression, parseOptions, sharedDescriptors?.Owner, out var markupBinding))
+            if (!WpfNativeBindingEmitter.TryLower(binding.ValueExpression, parseOptions, sharedDescriptors, out var markupBinding))
             {
                 Report(diagnostics, input, binding.Line, binding.Column,
                     "Cannot lower the compiled binding to a native WPF binding object.");
                 continue;
             }
             var target = nativeMarkup.BindingTarget(binding, authored);
+            if (binding.FrameworkPayload is { BindingKind: WpfNativeSuggestions.DisplayKind })
+            {
+                // Keep the literal DisplayMemberPath in BAML for the WPF item containers.
+                target = new XAttribute("CompiledDisplayMember", "");
+                authored.Parent!.Add(target);
+            }
             if (nativeStockBindings is not null && nativeStockBindings.TryGetValue((binding.Line, binding.Column), out var stockMarkup) &&
                 target.Name.Namespace == XNamespace.None && target.Parent is { } targetElement &&
                 !IsCompiledBindingObject(targetElement.Name) && targetElement.GetDefaultNamespace() == WpfXmlNamespaces.Presentation)
@@ -678,7 +687,8 @@ public sealed class WpfNativeBindingCompiler
 
         var adapters = adapterAssignments?.ToImmutable() ?? ordered;
         var liveExpressions = !namespaceOnly && HotReloadExpressionEmitter.IsEnabled(parseOptions)
-            ? HotReloadExpressionEmitter.Lift(document, targets, markupBindings) : string.Empty;
+            ? HotReloadExpressionEmitter.Lift(document, targets, markupBindings, adapters,
+                parseOptions!.PreprocessorSymbolNames.Contains("TYPED_XAML_EXPRESSION_CHECK")) : string.Empty;
         if (adapters.Length != 0)
             xml.Root.SetAttributeValue(XNamespace.Xmlns + prefix, "clr-namespace:" + document.ClassNamespace);
         for (var index = 0; index < targets.Count; index++)
@@ -877,8 +887,7 @@ public sealed class WpfNativeBindingCompiler
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
         var survivingEvents = eventReceivers!.Surviving();
-        var requiresEventProof = !survivingEvents.IsEmpty ||
-            eventReceivers.MayMapDirectHook(compilation.GetTypeByMetadataName(document.ClassFullName!));
+        var requiresEventProof = !survivingEvents.IsEmpty || eventReceivers.MayMapDirectHook(viewType);
         return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, preparedXaml,
             generated, hint, ordered.Length + (directPlanner?.TotalEntryCount ?? 0) + (directDataTriggers?.TotalBindingCount ?? 0) + (compiledTemplates?.TotalBindingCount ?? 0) + (CompactPreviewLine is null ? localization?.Count ?? 0 : 0), diagnostics.ToImmutable())
         {
@@ -1350,7 +1359,7 @@ public sealed class WpfNativeBindingCompiler
             if (namespaceOnly && isControlTemplate)
                 inherited = inherited.WithoutCompiledBindings();
             var scope = WpfSemanticBinder.ResolveObjectScope(node, inherited, inferNativeDataTemplate: true,
-                nativeItemsSourceType: itemTemplateScope.ItemType, nativeObjectType: genericType);
+                nativeItemsSourceType: itemTemplateScope.ItemType, nativeObjectType: genericType, cancellationToken: cancellationToken);
             var context = nativeMarkup.ApplyLiveEditing(node, scope.Context);
             if (isControlTemplate && deferredLoad?.InheritsSource(node) == true)
                 context = context.WithDataType(inherited.DataType, inherited.MissingTypeReason);
@@ -1467,6 +1476,9 @@ public sealed class WpfNativeBindingCompiler
                 scope.Type?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
             var propertyGrid = optionalControl && node.XmlTypeName == "PropertyGrid";
             var editForm = optionalControl && node.XmlTypeName == "Form";
+            var suggestions = optionalControl && node.XmlTypeName is "AutoCompleteBox" or "MultiSelectComboBox" &&
+                context.NativePathQuery is not { SupportsEditor311: false }
+                ? new WpfNativeSuggestions(node, scope.Type!) : null;
             List<XamlPropertyAssignment>? rowBehaviors = null, collectionQuery = null, formHandlers = null;
             // Decide ItemsSource ownership before planning direct selection, regardless of XAML order.
             var assignments = node.PropertyAssignments;
@@ -1484,7 +1496,9 @@ public sealed class WpfNativeBindingCompiler
                 var assignment = nativeMarkup.ImplicitProperties?.Resolve(authored, node, scope.Type, context) ?? authored;
                 if (assignment.Value.IndexOf(context.ImplicitExtensions ? "Handler" : ":Handler", StringComparison.Ordinal) >= 0 &&
                     WpfNativeFormHandlers.TryCapture(node, assignment, context,
-                        editForm && !namespaceOnly && resourcePlacement == ResourcePlacement.None, ref formHandlers))
+                        (editForm && assignment.PropertyName is "Validator" or "SaveHandler" ||
+                         suggestions is not null && assignment.PropertyName == "SuggestAsync") &&
+                        !namespaceOnly && resourcePlacement == ResourcePlacement.None, ref formHandlers))
                     continue;
                 if (assignment is { PropertyName: "Bind", XmlNamespace.Length: 0 } &&
                     optionalControl && node.XmlTypeName == "Field")
@@ -1652,7 +1666,7 @@ public sealed class WpfNativeBindingCompiler
                 var count = bindings.Count;
                 Action<WpfCompiledBinding.BoundValueType>? captureValueType =
                     itemsSourceCapture is not null && ReferenceEquals(assignment, itemsSourceCapture.Assignment)
-                        ? itemsSourceCapture.Record : commandBindings?.For(assignment);
+                        ? itemsSourceCapture.Record : commandBindings?.For(assignment) ?? suggestions?.Capture(assignment, context);
                 if (assignment is { PropertyName: "Content", XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
                     (node.PropertyAssignments.Any(a => a.PropertyName == "ContentTemplate") ||
                      node.PropertyElements.Any(p => p.PropertyName.EndsWith("ContentTemplate", StringComparison.Ordinal))))
@@ -1708,6 +1722,18 @@ public sealed class WpfNativeBindingCompiler
             }
             if (attributesEvaluated)
                 WpfNativeCommandParameterValidation.Validate(commandBindings, context, firstAttributeDiagnostic, recordMarkupArgument);
+            if (attributesEvaluated && suggestions is not null)
+            {
+                try
+                {
+                    suggestions.Bind(context, formHandlers?.FirstOrDefault(), bindings, nativeMarkup.IsDesignerPreview);
+                }
+                catch (WpfPendingBindingValidationException pending) when (
+                    ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+                {
+                    attributesEvaluated = false;
+                }
+            }
             if (itemsSourceCapture?.ItemType is { } boundItemType)
             {
                 itemsSourceType = boundItemType;

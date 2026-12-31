@@ -12,6 +12,10 @@ on:
       vsix-sha256:
         required: true
         type: string
+      controls-artifact-id:
+        type: string
+      controls-sha256:
+        type: string
       visual-studio:
         required: true
         type: string
@@ -56,6 +60,12 @@ jobs:
           artifact-ids: ${{ inputs.artifact-id }}
           path: ${{ runner.temp }}/typed-xaml-live-inputs
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.visual-studio == '2026' && inputs.controls-artifact-id != ''
+        with:
+          artifact-ids: ${{ inputs.controls-artifact-id }}
+          path: ${{ runner.temp }}/typed-xaml-live-inputs/controls
+
       - name: Run live diagnostics, completion, Quick Actions, and Designer
         shell: pwsh
         env:
@@ -65,6 +75,7 @@ jobs:
           FIXTURE_SDK_VERSION: ${{ steps.fixture-sdk.outputs.dotnet-version }}
           PACKAGE_HASH: ${{ inputs.package-sha256 }}
           VSIX_HASH: ${{ inputs.vsix-sha256 }}
+          CONTROLS_HASH: ${{ inputs.controls-sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $bundle = Join-Path $env:RUNNER_TEMP 'typed-xaml-live-inputs'
@@ -80,6 +91,8 @@ jobs:
               [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.9.0' -and [version]$vsix.VsixVersion -ge [version]'3.9'
           $controlNavigation = $profileNavigation -and
               [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.10.0' -and [version]$vsix.VsixVersion -ge [version]'3.10'
+          $editor311 = $controlNavigation -and
+              [version]($package.PackageVersion.Split('-')[0]) -ge [version]'3.11.0' -and [version]$vsix.VsixVersion -ge [version]'3.11'
           if ($requireFloor) {
               if ($env:VISUAL_STUDIO -cne '2022' -or $env:FIXTURE_SDK_VERSION -cne '8.0.100') {
                   throw 'The minimum IDE check requires Visual Studio 2022 and SDK 8.0.100.'
@@ -110,6 +123,17 @@ jobs:
               RequireVisualStudioFloor = $requireFloor
               FixtureSdkVersion = $env:FIXTURE_SDK_VERSION
           }
+          if ($editor311) {
+              $controls = Join-Path $bundle 'controls'
+              $receiptPath = Join-Path $controls 'result.json'
+              $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+              if (!$env:CONTROLS_HASH -or $receipt.PackageSHA256 -cne $env:CONTROLS_HASH) {
+                  throw 'The editor did not receive the verified Controls receipt.'
+              }
+              $receipt.PackagePath = Join-Path $controls "feed/TypedXaml.Wpf.Controls.$($package.PackageVersion).nupkg"
+              $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptPath
+              $parameters.ControlsVerificationRoot = $controls
+          }
           & ./eng/Test-VisualStudioLive.ps1 @parameters
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           $designer = Get-Content -LiteralPath (Join-Path $output 'designer/result.json') -Raw | ConvertFrom-Json
@@ -122,6 +146,7 @@ jobs:
               ($parameters.IncludeNavigation -and $result.NavigationPassed -ne $true) -or
               ($profileNavigation -and $result.ProfileNavigationPassed -ne $true) -or
               ($controlNavigation -and ($result.ControlNavigationPassed -ne $true -or $result.ControlWatchPassed -ne $true)) -or
+              ($editor311 -and ($result.Editor311Passed -ne $true -or $result.ControlsSHA256 -cne $env:CONTROLS_HASH)) -or
               ($parameters.IncludeTypeViewPreview -and $result.TypeViewPreviewPassed -ne $true) -or
               ($parameters.IncludeTypeViewPreview -and $parameters.IncludeNavigation -and $result.TypeViewApplyPassed -ne $true) -or
               ($parameters.IncludeEditor38 -and ($result.EnumCasesPassed -ne $true -or $result.ModelPickerPassed -ne $true)) -or

@@ -27,7 +27,10 @@ public partial class ConfirmButton : Button
             asking = true;
             try
             {
-                if (!Ask(this, Title, Message, ConfirmText, "Cancel")) return;
+                if (!Ask(this, DefaultText(TitleProperty, "ConfirmAction", Title),
+                    DefaultText(MessageProperty, "ConfirmMessage", Message),
+                    DefaultText(ConfirmTextProperty, "Continue", ConfirmText),
+                    ControlText.Get(this, "Cancel", "Cancel"))) return;
             }
             finally { asking = false; }
             if (!IsEnabled || !IsLoaded || !ReferenceEquals(context, DataContext) ||
@@ -35,6 +38,10 @@ public partial class ConfirmButton : Button
         }
         base.OnClick();
     }
+
+    private string DefaultText(DependencyProperty property, string key, string value) =>
+        DependencyPropertyHelper.GetValueSource(this, property).BaseValueSource == BaseValueSource.Default
+            ? ControlText.Get(this, key, value) : value;
 
     internal static bool Ask(FrameworkElement source, string title, string message, string accept, string cancel)
     {

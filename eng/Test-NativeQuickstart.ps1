@@ -60,15 +60,15 @@ function Read-QuickstartSnippet([string]$Markdown, [string]$Language, [string]$S
 $readmeSection = [regex]::Match($readme, '(?ms)^## Start with one typed view\r?\n.*?(?=^#{1,2} |\z)')
 $xaml = Read-QuickstartSnippet $readmeSection.Value 'xml' 'The packaged README'
 $code = Read-QuickstartSnippet $readmeSection.Value 'csharp' 'The packaged README'
-$guide = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/NativeDevelopment.md') -Raw
-$guideSection = [regex]::Match($guide, '(?ms)^### Start with one typed view\r?\n.*?(?=^#{1,3} |\z)')
-$guideXaml = Read-QuickstartSnippet $guideSection.Value 'xml' 'The development guide'
-$guideCode = Read-QuickstartSnippet $guideSection.Value 'csharp' 'The development guide'
+$guide = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/Quickstart.md') -Raw
+$guideSection = [regex]::Match($guide, '(?ms)^## Start with one typed view\r?\n.*?(?=^#{1,2} |\z)')
+$guideXaml = Read-QuickstartSnippet $guideSection.Value 'xml' 'The quickstart'
+$guideCode = Read-QuickstartSnippet $guideSection.Value 'csharp' 'The quickstart'
 $lf = [string][char]10
 $crlf = [string][char]13 + $lf
 if ($xaml.Replace($crlf, $lf) -cne $guideXaml.Replace($crlf, $lf) -or
     $code.Replace($crlf, $lf) -cne $guideCode.Replace($crlf, $lf)) {
-    throw 'The packaged README quickstart snippets differ from the development guide.'
+    throw 'The packaged README snippets differ from docs/Quickstart.md.'
 }
 
 if (!$SdkVersion) { $SdkVersion = (Get-Content -LiteralPath (Join-Path $verifiedRoot 'sdk.log') -Raw).Trim() }
@@ -78,7 +78,7 @@ $projectName = 'NameDemo'
 $member = 'Name'
 $typo = 'Naem'
 if ($Toolkit) {
-    $quickstart = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/Quickstart.md') -Raw
+    $quickstart = [regex]::Match($guide, '(?ms)^## Use the MVVM Toolkit\r?\n.*?(?=^#{1,2} |\z)').Value
     $xaml = Read-QuickstartSnippet $quickstart 'xml' 'The MVVM Toolkit quickstart'
     $code = Read-QuickstartSnippet $quickstart 'csharp' 'The MVVM Toolkit quickstart'
     $toolkitVersion = [regex]::Match($quickstart, '(?m)^dotnet add package CommunityToolkit\.Mvvm --version ([\d.]+)\r?$').Groups[1].Value
@@ -146,6 +146,22 @@ function Read-BindingDiagnostic([string]$Step, [string]$Source, [string]$Binding
         throw "Expected one diagnostic covering '$Binding' in the authored XAML. See $Step.log."
     }
     $lines[0]
+}
+
+function Test-CheckoutView {
+    # This guide replaces both window files in the Toolkit example. Run it
+    # before the separate picker fixtures introduce their own Loan model.
+    $example = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/CheckoutView.md') -Raw
+    try {
+        [IO.File]::WriteAllText($view, (Read-QuickstartSnippet $example 'xml' 'The checkout guide'))
+        [IO.File]::WriteAllText("$view.cs", (Read-QuickstartSnippet $example 'csharp' 'The checkout guide'))
+        Invoke-QuickstartDotNet 'checkout' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false')
+        Invoke-QuickstartDotNet 'runtime-checkout' @($probeDll, $appAssembly, 'checkout')
+        (Get-Content -LiteralPath (Join-Path $run 'runtime-checkout.log') -Raw).Trim()
+    } finally {
+        [IO.File]::WriteAllText($view, $xaml)
+        [IO.File]::WriteAllText("$view.cs", $code)
+    }
 }
 
 function Test-ToolkitBindings {
@@ -384,6 +400,7 @@ try {
         }
         Invoke-QuickstartDotNet 'repair' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false')
         Invoke-QuickstartDotNet 'runtime-repaired' @($probeDll, $appAssembly)
+        $checkout = if ($Toolkit) { Test-CheckoutView }
         $toolkitBindings = if ($Toolkit -and [version]($version.Split('-')[0]) -ge [version]'3.10.0') {
             Test-ToolkitBindings
         }
@@ -411,6 +428,7 @@ try {
         AddedRuntimeDlls = 0
         Runtime = $runtime
         TypoDiagnostic = $errors[0]
+        Checkout = $checkout
         ToolkitBindings = $toolkitBindings
         GenericPickers = $genericPickers
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'result.json')

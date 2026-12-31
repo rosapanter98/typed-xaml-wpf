@@ -15,12 +15,13 @@ internal static class GalleryRuntime
         try
         {
             CheckGrids();
+            CheckForm();
             CheckExpressions();
             CheckRows();
             CheckResources();
             CheckVisibility();
             CheckCorrectedBinding();
-            Console.WriteLine("Gallery runtime: 6 checks passed.");
+            Console.WriteLine("Gallery runtime: 7 checks passed.");
             return 0;
         }
         catch (Exception error)
@@ -44,6 +45,34 @@ internal static class GalleryRuntime
         static (int Row, int Column, int RowSpan, int ColumnSpan)[] Cells(Grid grid) =>
             grid.Children.Cast<UIElement>().Select(child =>
                 (Grid.GetRow(child), Grid.GetColumn(child), Grid.GetRowSpan(child), Grid.GetColumnSpan(child))).ToArray();
+    }
+
+    private static void CheckForm()
+    {
+        var model = new FormModel { ReturnDate = new DateTime(2027, 1, 12) };
+        var view = new Forms_typed { DataContext = model };
+        var panel = (StackPanel)view.Content;
+        var save = panel.Children.OfType<Button>().Single();
+        var editor = (Grid)view.FindName("Editor");
+        Pump();
+        var input = Find<TextBox>(editor);
+        Require(Find<ComboBox>(editor).Items.Count == 2 && Find<DatePicker>(editor).SelectedDate == model.ReturnDate &&
+                input.Text == "2" && ReferenceEquals(save.Command, model.SaveCommand) && save.IsEnabled,
+            "The responsive form must populate the fields and bind the save command.");
+        input.SetCurrentValue(TextBox.TextProperty, "invalid");
+        Pump();
+        Require(Validation.GetHasError(input) && !save.IsEnabled && model.Quantity == 2,
+            "Invalid live input must block Save without overwriting the quantity.");
+        input.SetCurrentValue(TextBox.TextProperty, "4");
+        Pump();
+        Require(model.Quantity == 4 && save.IsEnabled, "Correcting the quantity must re-enable Save.");
+
+        static T Find<T>(DependencyObject parent) where T : DependencyObject
+        {
+            var match = LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>()
+                .Select(child => child as T ?? Find<T>(child)).FirstOrDefault(child => child != null);
+            return match;
+        }
     }
 
     private static void CheckExpressions()

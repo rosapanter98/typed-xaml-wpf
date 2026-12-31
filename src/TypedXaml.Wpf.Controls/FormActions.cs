@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 
 namespace TypedXaml.Wpf.Controls;
 
@@ -30,8 +31,15 @@ public sealed partial class Section : StackPanel
 /// <summary>Default buttons. Use SubmitCommand and DiscardCommand directly for a custom layout.</summary>
 public sealed class FormActions : StackPanel
 {
-    private readonly Button save = new() { Content = "Save" };
-    private readonly Button cancel = new() { Content = "Cancel", Margin = new Thickness(8, 0, 0, 0) };
+    private Form? attached;
+    private readonly Button save = new();
+    private readonly Button cancel = new() { Margin = new Thickness(8, 0, 0, 0) };
+    private readonly Button retry = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(8, 0, 0, 0) };
+    private readonly TextBlock notice = new()
+    {
+        Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap,
+        VerticalAlignment = VerticalAlignment.Center, MaxWidth = 180
+    };
 
     public FormActions()
     {
@@ -39,13 +47,36 @@ public sealed class FormActions : StackPanel
         HorizontalAlignment = HorizontalAlignment.Right;
         save.SetResourceReference(StyleProperty, Theme.Key("PrimaryButton"));
         cancel.SetResourceReference(StyleProperty, Theme.Key("Button"));
+        retry.SetResourceReference(StyleProperty, Theme.Key("Button"));
+        ControlText.Bind(save, ContentControl.ContentProperty, "Save", "Save");
+        ControlText.Bind(cancel, ContentControl.ContentProperty, "Cancel", "Cancel");
+        ControlText.Bind(retry, ContentControl.ContentProperty, "RetryRefresh", "Retry refresh");
+        AutomationProperties.SetLiveSetting(notice, AutomationLiveSetting.Polite);
         Children.Add(save);
         Children.Add(cancel);
+        Children.Add(notice);
+        Children.Add(retry);
     }
 
     internal void Attach(Form? owner)
     {
+        if (attached != null) attached.RetryRefreshCommand.CanExecuteChanged -= Refresh;
+        attached = owner;
         save.Command = owner?.SubmitCommand;
         cancel.Command = owner?.DiscardCommand;
+        retry.Command = owner?.RetryRefreshCommand;
+        notice.SetBinding(TextBlock.TextProperty, new Binding(nameof(Form.RefreshMessage)) { Source = owner });
+        if (owner != null) owner.RetryRefreshCommand.CanExecuteChanged += Refresh;
+        Refresh(null, EventArgs.Empty);
+    }
+
+    private void Refresh(object? sender, EventArgs args)
+    {
+        // Never label newer edits as saved. Restore the ordinary buttons as
+        // soon as there is a new change to persist or discard.
+        var pending = attached is { IsRefreshPending: true, IsDirty: false };
+        if (pending == (retry.Visibility == Visibility.Visible)) return;
+        notice.Visibility = retry.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+        save.Visibility = cancel.Visibility = pending ? Visibility.Collapsed : Visibility.Visible;
     }
 }

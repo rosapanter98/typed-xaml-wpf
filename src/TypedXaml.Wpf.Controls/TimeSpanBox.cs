@@ -24,7 +24,7 @@ public sealed partial class TimeSpanBox : TextBox, IPendingInputEditor
     public bool HasPendingInput => pending;
     internal bool InvalidInput { get; private set; }
     bool IPendingInputEditor.InvalidInput => InvalidInput;
-    string IPendingInputEditor.InvalidMessage => "a duration such as 01:30:00";
+    string IPendingInputEditor.InvalidMessage => ControlText.Get(this, "ValidDuration", "a duration such as 01:30:00");
     public event EventHandler? PendingChanged;
 
     public void CommitInput() => Commit();

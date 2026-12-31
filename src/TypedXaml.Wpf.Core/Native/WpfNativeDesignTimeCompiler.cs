@@ -280,7 +280,8 @@ public sealed class WpfNativeDesignTimeCompiler
             {
                 if (WpfDataGridRowType.IsDataGridColumn(type, current))
                     current = current.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
-                var scope = WpfSemanticBinder.ResolveObjectScope(node, current, nativeObjectType: type, nativeDesignTime: true);
+                var scope = WpfSemanticBinder.ResolveObjectScope(node, current, nativeObjectType: type, nativeDesignTime: true,
+                    cancellationToken: cancellationToken);
                 current = scope.Context;
                 inheritedScope = scope.InheritedContext;
             }

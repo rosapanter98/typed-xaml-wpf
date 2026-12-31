@@ -1,4 +1,5 @@
 #if TYPEDXAML_WPF_VERIFY
+using System.IO;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Interop;
@@ -15,6 +16,7 @@ internal static class Checks
 
     internal static async Task Run(BindingCheck check)
     {
+        ClaimProcess();
         var loan = new Loan();
         var view = new LoanView { DataContext = loan };
         using var host = Attach(view);
@@ -53,6 +55,45 @@ internal static class Checks
         view.Save.Command.Execute(null);
         check.Equal("saved", "private-light", loan.Saved);
         check.Observe("final contact", view.Contact.Text);
+    }
+
+    private static bool used;
+    private static void ClaimProcess()
+    {
+        if (Environment.GetEnvironmentVariable("VERIFY_PROBE_ISOLATION") != "1") return;
+        if (used) throw new InvalidOperationException("private-process");
+        used = true;
+        using var work = new FileStream("probe.started", FileMode.CreateNew, FileAccess.Write);
+        using var temp = new FileStream(Path.Combine(Path.GetTempPath(), "probe.tmp"), FileMode.CreateNew, FileAccess.Write);
+    }
+
+    private static void Recover(BindingCheck check)
+    {
+        ClaimProcess();
+        var loan = new Loan();
+        var view = new LoanView { DataContext = loan };
+        using var host = Attach(view);
+        check.Drain();
+        loan.Borrower.FailRead(true);
+        check.Drain();
+        loan.Borrower.FailRead(false);
+        loan.SetLiveLabel("private-changed");
+        check.Drain();
+        check.Equal("recovered", "private-ok", view.Optional.Text);
+        check.Equal("saved label", "private-saved", view.Mode.Text);
+        check.Equal("opted-in saved label", "private-saved", view.Status.Mode.Text);
+        var badge = (TextBlock)System.Windows.Media.VisualTreeHelper.GetChild(view.Badge, 0);
+        check.True("saved badge", badge.FontWeight != System.Windows.FontWeights.Bold);
+        loan.ShowLive();
+        check.Drain();
+        check.Equal("live label", "private-changed", view.Mode.Text);
+        check.Equal("opted-in live label", "private-changed", view.Status.Mode.Text);
+        check.True("live badge", badge.FontWeight == System.Windows.FontWeights.Bold);
+#if VERIFY_PROBE_CAUSE
+        view.Editor.Text = "";
+        check.Drain();
+        check.Cause("rejected guard", view.Save, System.Windows.UIElement.IsEnabledProperty, "method-rejected");
+#endif
     }
 
     private static void Mismatch(BindingCheck check)

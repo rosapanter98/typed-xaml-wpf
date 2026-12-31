@@ -16,7 +16,7 @@ internal static partial class Program
             public decimal? Milliseconds(long? ticks) => 1000m * ticks / TimestampFrequency;
 
             public Metrics Measure(Site site) => new(site.Notifications, site.Evaluations, site.Writes, site.Failures,
-                site.Transitions, Milliseconds(site.ElapsedTicks));
+                site.Transitions, Milliseconds(site.ElapsedTicks), site.BranchSignals, site.SkippedSignals);
 
             public object Row(Site site) => SchemaVersion == 1 ? new
             {
@@ -27,6 +27,7 @@ internal static partial class Program
             {
                 site.File, site.Line, site.Column, site.Member, site.Target, site.Engine, site.DocumentHash, site.SiteId,
                 site.Notifications, site.Evaluations, site.Writes, site.Failures, site.Transitions, site.ElapsedTicks,
+                site.BranchSignals, site.SkippedSignals, site.ActiveBranches, site.Recommendation, site.Status,
                 elapsedMilliseconds = Milliseconds(site.ElapsedTicks)
             };
 
@@ -38,7 +39,7 @@ internal static partial class Program
             decimal? WaitMilliseconds, long[] WaitBuckets, long? WaitTicks);
 
         private sealed record Metrics(long? Notifications, long? Evaluations, long? Writes, long? Failures,
-            long? Transitions, decimal? ElapsedMilliseconds)
+            long? Transitions, decimal? ElapsedMilliseconds, long? BranchSignals, long? SkippedSignals)
         {
             public decimal? SortKey(string sort) => sort switch
             {
@@ -48,6 +49,7 @@ internal static partial class Program
                 "writes" => Writes,
                 "failures" => Failures,
                 "transitions" => Transitions,
+                "skipped" => SkippedSignals,
                 _ => ElapsedMilliseconds
             };
         }
@@ -91,15 +93,25 @@ internal static partial class Program
 
         private sealed record Site(string File, int Line, int Column, string Member, string Target, string Engine,
             long? Notifications, long? Evaluations, long? Writes, long? Failures, long? ElapsedTicks,
-            string? DocumentHash, string? SiteId, long? Transitions)
+            string? DocumentHash, string? SiteId, long? Transitions, long? BranchSignals, long? SkippedSignals, bool? ActiveBranches)
         {
+            internal string Status => Engine == "wpf" ? "unobserved" : Evaluations == 0 ? "untouched" : "measured";
+            // A gap between notifications and writes can have unrelated causes.
+            // Only a compiler-confirmed inactive input is evidence for this hint.
+            internal string? Recommendation => ActiveBranches == false && SkippedSignals > 0
+                ? "try-active-branches" : null;
+
             public void Validate(int version)
             {
                 if (!Label(File) || File.Contains(':') || File.Replace('\\', '/').Split('/').Any(p => p is "" or "." or "..") ||
                     !Label(Member) || !Label(Target) || Line <= 0 || Column <= 0)
                     throw new InvalidDataException("A profile entry has an invalid source location, member or target.");
-                if (version == 2 && (!Hash(DocumentHash) || !Hash(SiteId)))
+                if (version >= 2 && (!Hash(DocumentHash) || !Hash(SiteId)))
                     throw new InvalidDataException("A profile entry has an invalid document or site identity.");
+                if ((BranchSignals != null || SkippedSignals != null || ActiveBranches != null) &&
+                    !(version == 3 && (Engine == "direct-trigger" || Engine == "direct" && Member == "expression") && BranchSignals > 0 &&
+                      SkippedSignals >= 0 && SkippedSignals <= BranchSignals && ActiveBranches != null))
+                    throw new InvalidDataException("Invalid branch counters.");
 
                 bool valid = Engine switch
                 {
@@ -109,7 +121,7 @@ internal static partial class Program
                         Writes >= 0 && Writes <= Evaluations && Failures >= 0 && Failures <= Evaluations &&
                         ElapsedTicks >= 0 && (Evaluations != 0 || ElapsedTicks == 0) &&
                         (Engine == "direct-trigger"
-                            ? version == 2 && Transitions >= 0 && Transitions <= Evaluations
+                            ? version >= 2 && Transitions >= 0 && Transitions <= Evaluations
                             : Transitions is null),
                     "wpf" => Notifications is null && Evaluations is null && Writes is null &&
                         Failures is null && ElapsedTicks is null && Transitions is null,
@@ -142,7 +154,7 @@ internal static partial class Program
                 else if (args[i] == "--compare" && compare is null && i + 1 < args.Length && FileArgument(args[i + 1]))
                     compare = args[++i];
                 else if (args[i] == "--sort" && sort is null && i + 1 < args.Length &&
-                    args[i + 1] is "time" or "notifications" or "evaluations" or "writes" or "failures" or "transitions" or "source")
+                    args[i + 1] is "time" or "notifications" or "evaluations" or "writes" or "failures" or "transitions" or "skipped" or "source")
                     sort = args[++i];
                 else if (args[i] == "--top" && top is null && i + 1 < args.Length &&
                     int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count > 0)
@@ -162,7 +174,7 @@ internal static partial class Program
             static bool FileArgument(string value) => !string.IsNullOrWhiteSpace(value) && !value.StartsWith('-');
             static int BadArguments()
             {
-                Console.Error.WriteLine(Usage);
+                Console.Error.WriteLine(ToolHelp.Profile);
                 return 2;
             }
         }
@@ -170,17 +182,45 @@ internal static partial class Program
         private static Capture Read(string path, CancellationToken token)
         {
             using var file = File.OpenRead(path);
+            return Read(file, token);
+        }
+
+        // Only export validated raw profiles. The private scenario result contains
+        // comparison data and must never be copied into a public capture.
+        internal static void Export(string path, string directory, string name, string mode, VerifyResults results,
+            CancellationToken token)
+        {
+            using var input = File.OpenRead(path);
+            var capture = Read(input, token);
+            if (capture.SchemaVersion < 2 || !directory.Equals(ResolveDirectory(directory), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Invalid scenario profile.");
+            _ = Summary(capture);
+            var locations = capture.Bindings.Where(s => s.Engine != "wpf")
+                .OrderBy(s => s.File, StringComparer.Ordinal).ThenBy(s => s.Line).ThenBy(s => s.Column)
+                .Select(s => new VerifyResults.Location(s.File, s.Line, s.Column, s.Target, s.Evaluations!.Value,
+                    s.Failures!.Value, s.BranchSignals, s.SkippedSignals, s.ActiveBranches, s.Recommendation))
+                .ToArray();
+            results.AttachCapture(mode, name, capture.Bindings.Length - locations.Length, locations, capture.Truncated, () =>
+            {
+                input.Position = 0;
+                using var output = new FileStream(Path.Combine(directory, name), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                input.CopyTo(output);
+            });
+        }
+
+        private static Capture Read(Stream file, CancellationToken token)
+        {
             if (file.Length > 16 * 1024 * 1024)
                 throw new InvalidDataException("The profile exceeds the 16 MiB size limit.");
             using var document = JsonDocument.Parse(file, new JsonDocumentOptions { MaxDepth = 5 });
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schemaVersion", out var schema) ||
-                !schema.TryGetInt32(out var version) || version is not (1 or 2) ||
+                !schema.TryGetInt32(out var version) || version is not (1 or 2 or 3) ||
                 !root.TryGetProperty("bindings", out var sites) || sites.ValueKind != JsonValueKind.Array ||
                 sites.GetArrayLength() > 4096 || !root.TryGetProperty("truncated", out _))
                 throw Invalid();
             CheckObject(root, version == 1 ? 4 : 5);
-            if (version == 2)
+            if (version >= 2)
             {
                 if (!root.TryGetProperty("dispatcher", out var queue) || queue.ValueKind != JsonValueKind.Object ||
                     !queue.TryGetProperty("waitBuckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array ||
@@ -191,7 +231,11 @@ internal static partial class Program
             foreach (var entry in sites.EnumerateArray())
             {
                 token.ThrowIfCancellationRequested();
-                CheckObject(entry, version == 2 ? 14 : null);
+                if (entry.ValueKind != JsonValueKind.Object) throw Invalid();
+                var branch = entry.TryGetProperty("branchSignals", out var signals) ||
+                    entry.TryGetProperty("skippedSignals", out _) || entry.TryGetProperty("activeBranches", out _);
+                if (branch && (version != 3 || signals.ValueKind != JsonValueKind.Number)) throw Invalid();
+                CheckObject(entry, branch ? 17 : version >= 2 ? 14 : null);
                 if (version == 1 && (entry.TryGetProperty("siteId", out _) || entry.TryGetProperty("documentHash", out _) ||
                     entry.TryGetProperty("transitions", out _))) throw Invalid();
             }
@@ -208,7 +252,7 @@ internal static partial class Program
                 if (element.ValueKind != JsonValueKind.Object) throw Invalid();
                 var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var property in element.EnumerateObject())
-                    if (!names.Add(property.Name) || names.Count > 14) throw Invalid();
+                    if (!names.Add(property.Name) || names.Count > 17) throw Invalid();
                 if (count != null && names.Count != count) throw Invalid();
             }
         }
@@ -242,7 +286,10 @@ internal static partial class Program
             } : new
             {
                 observed, unobserved, notifications, evaluations, writes, failures, elapsedMilliseconds,
-                transitions = Sum(sites.Select(s => s.Transitions))
+                measured = sites.Count(s => s.Evaluations > 0), untouched = sites.Count(s => s.Evaluations == 0),
+                transitions = Sum(sites.Select(s => s.Transitions)), branchSignals = Sum(sites.Select(s => s.BranchSignals)),
+                potentialSkips = Sum(sites.Where(s => s.ActiveBranches == false).Select(s => s.SkippedSignals)),
+                actualSkips = Sum(sites.Where(s => s.ActiveBranches == true).Select(s => s.SkippedSignals))
             };
         }
 
@@ -269,27 +316,40 @@ internal static partial class Program
             }
 
             var text = new StringBuilder();
-            var observed = snapshot.Bindings.Count(s => s.Engine != "wpf");
+            var measured = snapshot.Bindings.Count(s => s.Evaluations > 0);
+            var untouched = snapshot.Bindings.Count(s => s.Evaluations == 0);
+            var pending = untouched == 0 ? "" : $"{untouched} untouched, ";
             var failureCount = Sum(snapshot.Bindings.Select(s => s.Failures));
-            var failures = failureCount == null && snapshot.SchemaVersion == 2 ? "failures unobserved" :
+            var failures = failureCount == null && snapshot.SchemaVersion >= 2 ? "failures unobserved" :
                 failureCount == 1 ? "1 failure" : $"{failureCount ?? 0} failures";
-            text.AppendLine($"{observed} measured, {snapshot.Bindings.Length - observed} unobserved WPF, {failures}. " +
+            text.AppendLine($"{measured} measured, {pending}{snapshot.Bindings.Length - measured - untouched} unobserved WPF, {failures}. " +
                 $"Showing {selected.Length} of {snapshot.Bindings.Length} sites.");
             if (snapshot.Truncated) text.AppendLine("The capture reached the site limit. Totals cover recorded sites only.");
             if (snapshot.Queue() is { } d) AppendDispatch(text, d, false);
             if (selected.Length != 0)
             {
                 text.AppendLine(" Notifications  Evaluations      Writes    Failures          ms" +
-                    (snapshot.SchemaVersion == 2 ? "  Transitions" : "") + "  Binding");
+                    (snapshot.SchemaVersion >= 2 ? "  Transitions" : "") + "  Binding");
                 foreach (var site in selected)
                 {
                     text.Append($"{Number(site.Notifications),14} {Number(site.Evaluations),12} {Number(site.Writes),11} " +
                         $"{Number(site.Failures),11} {Duration(snapshot.Milliseconds(site.ElapsedTicks)),11}");
-                    if (snapshot.SchemaVersion == 2) text.Append($" {Number(site.Transitions),12}");
-                    text.AppendLine($"  {Location(site)} {site.Member} → {site.Target} [{site.Engine}]");
+                    if (snapshot.SchemaVersion >= 2) text.Append($" {Number(site.Transitions),12}");
+                    text.Append($"  {Location(site)} {site.Member} → {site.Target} [{site.Engine}]");
+                    if (site.Evaluations == 0) text.Append(" untouched");
+                    AppendBranch(text, site);
+                    text.AppendLine();
                 }
             }
             return text.ToString().TrimEnd();
+        }
+
+        private static void AppendBranch(StringBuilder text, Site site, bool recommend = true)
+        {
+            if (site.BranchSignals is null) return;
+            text.Append($" {site.SkippedSignals}/{site.BranchSignals} ")
+                .Append(site.ActiveBranches == true ? "skipped" : "potential skips");
+            if (recommend && site.Recommendation != null) text.Append(". Try TypedXamlActiveBranches=true on this view.");
         }
 
         private static string Location(Site site) => $"{site.File}({site.Line},{site.Column})";

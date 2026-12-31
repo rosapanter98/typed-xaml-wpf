@@ -24,6 +24,7 @@ public sealed class NativeFormHandlerTests
             public static readonly DependencyProperty SaveHandlerProperty = DependencyProperty.Register(nameof(SaveHandler),
                 typeof(Func<object, CancellationToken, Task<FormSaveResult>>), typeof(Form));
             public object Edit { get; set; }
+            public System.Windows.Input.ICommand SubmitCommand { get; }
             public Func<object, CancellationToken, Task<IEnumerable<FormError>>> Validator { get; set; }
             public Func<object, CancellationToken, Task<FormSaveResult>> SaveHandler { get; set; }
         }
@@ -78,6 +79,21 @@ public sealed class NativeFormHandlerTests
     private static NativeFixture Prepare(string body, bool compact = false, bool direct = false, string? model = "local:HandlerModel") =>
         NativeTestSchema.Prepare(body, model, """xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls" """,
             extraSource: Model, reference: Controls, implicitExtensions: compact, directBindings: direct);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Named_form_command_uses_the_form_instead_of_the_outer_view_model(bool direct)
+    {
+        var fixture = Prepare("""
+            <StackPanel>
+              <ui:Form x:Name="LoanForm" Edit="{Bind Draft}" SaveHandler="{Handler Save}"/>
+              <Button Command="{Bind #LoanForm.SubmitCommand}"/>
+            </StackPanel>
+            """, compact: true, direct: direct);
+        fixture.AssertSuccess(3);
+        Assert.Contains(".ElementName = \"LoanForm\";", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData(false, false, "Save")]
